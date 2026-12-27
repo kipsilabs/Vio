@@ -10,7 +10,6 @@ import {
   mentionsAtmos,
 } from "@/lib/mediaFormat";
 import { videoRangeLabel } from "@/lib/videoRange";
-import type { BrowserEngineOutput } from "./engine";
 import type { DeliveryV3, EffectiveRecipeV3, PlanV3, SourceDescriptorV3 } from "./protocol-v3";
 import {
   QUALITY_ORIGINAL_V3,
@@ -47,7 +46,6 @@ interface BuildPlaybackInfoSectionsInput {
   runtimeStats: RuntimePlaybackStats;
   /** True while the browser decode engine plays the stream instead of the media element. */
   browserEngine?: boolean;
-  browserOutput?: BrowserEngineOutput;
 }
 
 export function buildPlaybackInfoSections({
@@ -57,12 +55,9 @@ export function buildPlaybackInfoSections({
   requestedVersion,
   runtimeStats,
   browserEngine = false,
-  browserOutput,
 }: BuildPlaybackInfoSectionsInput): PlaybackInfoSection[] {
   const videoTrack = currentSourceVersion ? pickVideoTrack(currentSourceVersion) : undefined;
-  const audioTrack = currentSourceVersion
-    ? pickAudioTrack(currentSourceVersion, plan.selected_tracks.audio?.index)
-    : undefined;
+  const audioTrack = currentSourceVersion ? pickAudioTrack(currentSourceVersion) : undefined;
   const requestedSource =
     requestedVersion &&
     currentSourceVersion &&
@@ -75,22 +70,6 @@ export function buildPlaybackInfoSections({
       title: "Player",
       rows: [
         { label: "Player", value: browserEngine ? "Browser decoder" : "HTML Video Player" },
-        ...(browserOutput
-          ? [
-              {
-                label: "Video range type",
-                value: browserOutput.dynamicRange.toUpperCase(),
-              },
-              ...(browserOutput.audioChannels
-                ? [
-                    {
-                      label: "Audio codec",
-                      value: `PCM ${browserOutput.audioChannels === 8 ? "7.1" : browserOutput.audioChannels === 6 ? "5.1" : "2.0"}`,
-                    },
-                  ]
-                : []),
-            ]
-          : []),
         { label: "Play method", value: formatDelivery(plan.delivery) },
         { label: "Protocol", value: formatProtocol(streamUrl) },
         { label: "Stream type", value: formatStreamType(plan) },
@@ -557,13 +536,8 @@ function pickVideoTrack(version: PlayerFileVersion): PlayerVideoTrack | undefine
   return version.video_tracks?.[0];
 }
 
-function pickAudioTrack(
-  version: PlayerFileVersion,
-  selectedIndex?: number,
-): PlayerAudioTrack | undefined {
-  const tracks = version.audio_tracks;
-  if (selectedIndex != null && tracks?.[selectedIndex]) return tracks[selectedIndex];
-  return tracks?.find((track) => track.default) ?? tracks?.[0];
+function pickAudioTrack(version: PlayerFileVersion): PlayerAudioTrack | undefined {
+  return version.audio_tracks?.find((track) => track.default) ?? version.audio_tracks?.[0];
 }
 
 function displayValue(value?: string): string {

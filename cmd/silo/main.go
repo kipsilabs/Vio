@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,7 +17,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -53,7 +54,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/artworkurl"
 	"github.com/Silo-Server/silo-server/internal/audiobooks"
-	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/audiobooks/podcastfeed"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/autoscan"
@@ -75,12 +75,10 @@ import (
 	"github.com/Silo-Server/silo-server/internal/database/queryattr"
 	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/debugserver"
-	"github.com/Silo-Server/silo-server/internal/demomode"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
 	"github.com/Silo-Server/silo-server/internal/directconn"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	"github.com/Silo-Server/silo-server/internal/ebooks"
-	"github.com/Silo-Server/silo-server/internal/envutil"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/extrastills"
 	"github.com/Silo-Server/silo-server/internal/historyimport"
@@ -93,8 +91,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/libraryingest"
 	"github.com/Silo-Server/silo-server/internal/librarymonitor"
 	"github.com/Silo-Server/silo-server/internal/literaryworks"
-	"github.com/Silo-Server/silo-server/internal/livetv"
-	"github.com/Silo-Server/silo-server/internal/livetv/channellogo"
 	"github.com/Silo-Server/silo-server/internal/logfilter"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/logstream"
@@ -106,7 +102,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/metadata/tmdb"
 	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/netadmin"
-	"github.com/Silo-Server/silo-server/internal/netguard"
 	"github.com/Silo-Server/silo-server/internal/overlays"
 
 	// Built-in metadata providers self-register into the metadata package's
@@ -123,7 +118,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/noderecipe"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/nodesessions"
-	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/opslog"
 	"github.com/Silo-Server/silo-server/internal/partman"
@@ -133,8 +127,8 @@ import (
 	"github.com/Silo-Server/silo-server/internal/plugins"
 	"github.com/Silo-Server/silo-server/internal/policy"
 	"github.com/Silo-Server/silo-server/internal/procmem"
+	"github.com/Silo-Server/silo-server/internal/proxy"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
-	"github.com/Silo-Server/silo-server/internal/ratingsources"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/remotestream"
 	mediarequests "github.com/Silo-Server/silo-server/internal/requests"
@@ -157,11 +151,10 @@ import (
 	"github.com/Silo-Server/silo-server/internal/taskmanager/triggers"
 	"github.com/Silo-Server/silo-server/internal/tcpcongestion"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
+	"github.com/Silo-Server/silo-server/internal/themesongs"
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
-	"github.com/Silo-Server/silo-server/internal/transferlog"
 	"github.com/Silo-Server/silo-server/internal/trickplay"
 	"github.com/Silo-Server/silo-server/internal/tuning"
-	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/usercollections"
 	"github.com/Silo-Server/silo-server/internal/userdb"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -170,7 +163,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/watchlist"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
 	"github.com/Silo-Server/silo-server/internal/watchsync"
-	"github.com/Silo-Server/silo-server/internal/watchtogether"
 	"github.com/Silo-Server/silo-server/internal/worker"
 	"github.com/Silo-Server/silo-server/migrations"
 	siloweb "github.com/Silo-Server/silo-server/web"
@@ -183,6 +175,13 @@ const nodeBuildOnly = "this silo build runs only as a transcode node: install it
 // resolveNodeIdentity returns a stable node identifier used by the
 // heartbeat writer, reconciler, and shutdown cleanup. Resolution order:
 // SILO_NODE_NAME > NODE_NAME > os.Hostname().
+
+// sharedSecretKeyring adapts Vio's shared auth secret to nodeauth.Keyring.
+type sharedSecretKeyring string
+
+func (k sharedSecretKeyring) KeyFor(nodeauth.Target, string) (string, error) {
+	return string(k), nil
+}
 
 func resolveNodeIdentity() string {
 	if v := os.Getenv("SILO_NODE_NAME"); v != "" {
@@ -220,10 +219,7 @@ func resolveNodeIdentity() string {
 // contract. budget takes the node because the device set is a per-node
 // property: an hw_device override is exactly a node that probes a different
 // matrix from the one the cluster setting describes.
-//
-// The node's row says which kind of worker it is, and so which node's key
-// signs the request.
-func nodeCapabilityFetcher(keys nodeauth.Keyring, budget func(*nodepool.Node) time.Duration) nodepool.CapabilityFetcher {
+func nodeCapabilityFetcher(keys nodeauth.Keyring, jwtSecret string, budget func(*nodepool.Node) time.Duration) nodepool.CapabilityFetcher {
 	client := &http.Client{}
 	return func(ctx context.Context, node *nodepool.Node) ([]byte, string, error) {
 		if node == nil {
@@ -231,7 +227,11 @@ func nodeCapabilityFetcher(keys nodeauth.Keyring, budget func(*nodepool.Node) ti
 		}
 		ctx, cancel := context.WithTimeout(ctx, budget(node))
 		defer cancel()
-		info, payload, status, err := transcodenode.FetchHWCapabilitiesPayload(ctx, client, node.URL, node.SignTarget(), keys)
+		keyring := keys
+		if keyring == nil {
+			keyring = sharedSecretKeyring(jwtSecret)
+		}
+		info, payload, status, err := transcodenode.FetchHWCapabilitiesPayload(ctx, client, node.URL, nodeauth.TargetProxy, keyring)
 		if err != nil {
 			return nil, "", err
 		}
@@ -353,14 +353,7 @@ func clientIPResolverFromConfig(cfg *config.Config) (*clientip.Resolver, error) 
 	return clientip.NewResolver(cidrs), nil
 }
 
-// configChangeSource runs a callback when the configuration changed:
-// *nodeconfig.Watcher for a process that reads the database, and
-// *nodeconfig.Remote for a proxy that reads the core.
-type configChangeSource interface {
-	OnChange(fn func(old, updated *config.Config))
-}
-
-func registerClientIPConfigReload(watcher configChangeSource, resolver *clientip.Resolver) {
+func registerClientIPConfigReload(watcher *nodeconfig.Watcher, resolver *clientip.Resolver) {
 	watcher.OnChange(func(old, updated *config.Config) {
 		if old != nil && old.ClientIP.TrustedProxies == updated.ClientIP.TrustedProxies {
 			return
@@ -386,7 +379,7 @@ func registerClientIPConfigReload(watcher configChangeSource, resolver *clientip
 // a variable that only restates its own topology. Every process builds its
 // registry here, so the derivation belongs in this function rather than at the
 // call sites. It never falls back to LocalStore on a failed ping:
-// the Redis client is built lazily and never dials, and a Redis
+// cache.NewRedisClient builds a lazy client that never dials, and a Redis
 // restart mid-deploy must not strand a publisher local-only for the life of the
 // process.
 func newStreamTelemetryRegistry(ctx context.Context, nodeID string, redisClient *redis.Client) *streamtelemetry.Registry {
@@ -693,24 +686,6 @@ func convertLegacyAIProviders(ctx context.Context, settings *serversettings.Encr
 	}
 }
 
-// settingsLoadError formats a startup settings read failure. A SECRET_KEY
-// mismatch gets the fix and this key's check value, which the GCM error alone
-// does not point to.
-func settingsLoadError(err error, secretKey []byte) string {
-	if !errors.Is(err, serversettings.ErrSecretKeyMismatch) {
-		return fmt.Sprintf("loading settings: %v", err)
-	}
-	check, cerr := secret.KeyCheckValue(secretKey)
-	if cerr != nil {
-		check = "unavailable"
-	}
-	return fmt.Sprintf("loading settings: %v\n"+
-		"This server's SECRET_KEY has check value %s. "+
-		"Every server that uses this database needs the SECRET_KEY it was encrypted with; "+
-		"a proxy or transcode node's key is a different credential. Restore the original key and restart. "+
-		"To compare keys, run: printf %%s \"$SECRET_KEY\" | silo secret check (or: silo secret check --file \"$SECRET_KEY_FILE\")", err, check)
-}
-
 func runCredentialBackfills(ctx context.Context, pool *pgxpool.Pool, cipher *secret.Cipher, settings *serversettings.EncryptedSettingsRepo) {
 	settingsN, err := settings.BackfillSensitiveSettings(ctx)
 	if err != nil {
@@ -784,46 +759,13 @@ func runCompatWebCommand(ctx context.Context, args []string) error {
 	}
 }
 
-// normalizeLoadedConfig repairs derived config values after every load: a
-// stored FFmpeg path may name an install default that is absent (the first
-// schema seeded one), so resolve it through the same discovery the playback
-// pipeline uses. Registered as an
+// normalizeLoadedConfig repairs derived config values after every load: the
+// DB-seeded default is Jellyfin's Linux-only ffmpeg path, so resolve it
+// through the same discovery the playback pipeline uses. Registered as an
 // OnLoad hook on both config watchers so hot reloads cannot restore the
 // seeded value, and applied to the startup snapshot before the watchers run.
 func normalizeLoadedConfig(cfg *config.Config) {
-	// Every FFmpeg this process starts inherits its environment; settle the
-	// hardware runtimes' variables before anything runs one.
-	playback.PrepareFFmpegEnvironment(slog.Default())
 	cfg.Playback.FFmpegPath = playback.ResolveFFmpegPath(cfg.Playback.FFmpegPath)
-}
-
-// Keep Live TV sources away from this node's own services even when
-// their configured ports differ from the defaults.
-func reserveLiveTVPorts(ctx context.Context, cfg *config.Config, db *pgx.ConnConfig, searchURL string) {
-	addresses := []string{cfg.Server.Listen, cfg.JellyfinCompat.Listen, cfg.AudiobookshelfCompat.Listen, metricsListenAddress()}
-	for _, endpoint := range []string{searchURL, cfg.S3.Public.Endpoint, cfg.S3.Public.ReadEndpoint, cfg.S3.Private.Endpoint} {
-		if u, err := url.Parse(endpoint); err == nil && u.Hostname() != "" {
-			addresses = append(addresses, net.JoinHostPort(u.Hostname(), livetv.HTTPPort(u)))
-		}
-	}
-	if opts, failover, err := cfg.Redis.Options(); err == nil {
-		if failover != nil {
-			addresses = append(addresses, failover.SentinelAddrs...)
-			registerSentinelPorts(ctx, failover)
-		} else if opts != nil {
-			addresses = append(addresses, opts.Addr)
-		}
-	} else {
-		// The Redis event bus also accepts a bare host:port.
-		addresses = append(addresses, cfg.Redis.URL)
-	}
-	netguard.ReserveLocalPort(db.Port)
-	for _, fallback := range db.Fallbacks {
-		netguard.ReserveLocalPort(fallback.Port)
-	}
-	for _, address := range addresses {
-		netguard.ReserveLocalAddress(ctx, address)
-	}
 }
 
 // applyBootstrapOverrides replaces the settings the process environment owns
@@ -896,13 +838,6 @@ func main() {
 		return
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == "stream-keys" {
-		if err := runStreamKeysCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
-			log.Fatalf("stream-keys: %v", err)
-		}
-		return
-	}
-
 	if len(os.Args) > 1 && os.Args[1] == "postgres-tune-conf" {
 		if err := runPostgresTuneConfCommand(os.Args[2:], os.Stdout); err != nil {
 			log.Fatalf("postgres-tune-conf: %v", err)
@@ -959,36 +894,18 @@ func main() {
 		"definitions", len(contract.Definitions),
 		"etag", contractETag)
 
-	// A transcode node branches before the bootstrap: it has no DATABASE_URL
-	// or SECRET_KEY to load and takes everything else from the core.
 	serving := !*migrateOnly && !*migrateStatus && *migrateDownTo < 0
-	transcodeNode := transcodeNodeMode(*envFile) && serving
-	// After transcodeNodeMode, which loads .env: it can set GOGC and
-	// GOMEMLIMIT, for a migration too.
-	procmem.Configure()
-	if serving {
-		go procmem.ReleaseWhenQuiet(ctx)
-	}
-	if transcodeNode {
-		runTranscodeNode()
-		return
-	}
-	if nodebuild.Node {
-		log.Fatal(nodeBuildOnly)
-	}
-	// A proxy branches before the bootstrap too: it works from its node key
-	// and the core URL alone, and never opens a database or Redis.
-	if serving && proxyNodeMode() {
-		runProxyNode()
-		return
-	}
-
 	startupDone := procmem.BeginStartup()
 
 	// Step 1: Bootstrap from .env
 	bc, err := config.LoadBootstrap(*envFile)
 	if err != nil {
 		log.Fatalf("bootstrap: %v", err)
+	}
+	// LoadBootstrap reads .env, which can set GOGC and GOMEMLIMIT.
+	procmem.Configure()
+	if serving {
+		go procmem.ReleaseWhenQuiet(ctx)
 	}
 	// Disposable UI environments keep the precomputed catalog and run
 	// maintenance explicitly. Never persist this switch in the database.
@@ -1021,7 +938,6 @@ func main() {
 	// SILO_DB_MAX_CONNECTIONS sizes it.
 	isPrimaryNode := bc.Mode == "integrated" || bc.Mode == "api" || bc.Mode == ""
 	var envSettings config.EnvSettings
-	var syncEnabled bool
 	// The deployment document (SILO_CONFIG or SILO_CONFIG_FILE) is read with
 	// them: its AI providers are stored with the environment's settings, and
 	// its plugins section goes to the provisioning writer once plugins load.
@@ -1029,10 +945,6 @@ func main() {
 	var declaredAIProviders deploymentAIProviders
 	if isPrimaryNode && !*migrateOnly && !*migrateStatus && *migrateDownTo < 0 {
 		envSettings, err = config.ReadEnvSettings(os.Getenv, serversettings.SensitiveSettingKeys)
-		if err != nil {
-			log.Fatalf("%v", err)
-		}
-		syncEnabled, err = config.ReadSyncEnabled(os.Getenv)
 		if err != nil {
 			log.Fatalf("%v", err)
 		}
@@ -1136,6 +1048,28 @@ func main() {
 		log.Fatalf("loading settings: %v", err)
 	}
 
+	// Step 4: YAML import (one-time)
+	yamlPath := "silo.yaml"
+	if _, yamlErr := os.Stat(yamlPath); yamlErr == nil {
+		if settings["_yaml_imported"] == "" {
+			yamlSettings, importErr := config.YAMLToSettingsMap(yamlPath)
+			if importErr != nil {
+				log.Printf("WARN: could not import YAML config: %v", importErr)
+			} else {
+				for k, v := range yamlSettings {
+					if err := settingsRepo.Set(ctx, k, v); err != nil {
+						log.Printf("WARN: failed to import setting %s: %v", k, err)
+					}
+				}
+				if err := settingsRepo.Set(ctx, "_yaml_imported", "true"); err != nil {
+					slog.Warn("failed to set yaml import flag", "error", err)
+				}
+				log.Println("Imported config from silo.yaml — this file is no longer used")
+				settings, _ = settingsRepo.GetAll(ctx)
+			}
+		}
+	}
+
 	// The settings the environment sets win over the stored ones. Cluster-wide
 	// ones are stored so the admin UI and the other servers see the values in
 	// effect; per-process ones only overlay this process's settings.
@@ -1145,17 +1079,20 @@ func main() {
 		log.Fatalf("%v", err)
 	}
 
-	// Step 4: Auto-generate secrets
-	if strings.TrimSpace(settings[auth.JWTSecretSettingKey]) == "" {
+	// Step 5: Auto-generate secrets
+	if strings.TrimSpace(settings["auth.jwt_secret"]) == "" {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			log.Fatalf("generating jwt secret: %v", err)
+		}
+		encoded := base64.StdEncoding.EncodeToString(secret)
 		// Fatal, not a warning: every process, this one too once its config
 		// watcher starts, reads the secret from the database, so a secret
-		// held only in memory would leave them with none. Processes starting
-		// at once converge on the first secret stored (#3312).
-		jwtSecret, err := auth.EnsureJWTSecret(ctx, settingsRepo)
-		if err != nil {
-			log.Fatalf("provisioning JWT secret: %v", err)
+		// held only in memory would leave them with none.
+		if err := settingsRepo.Set(ctx, "auth.jwt_secret", encoded); err != nil {
+			log.Fatalf("persisting generated JWT secret: %v", err)
 		}
-		settings[auth.JWTSecretSettingKey] = jwtSecret
+		settings["auth.jwt_secret"] = encoded
 	}
 	if settings["jellyfin_compat.server_id"] == "" {
 		serverID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("https://silo.local/jellycompat")).String()
@@ -1165,22 +1102,17 @@ func main() {
 		settings["jellyfin_compat.server_id"] = serverID
 	}
 
-	// Step 5: Build config from DB
+	// Step 6: Build config from DB
 	cfg, err := config.LoadFromDB(settings)
 	if err != nil {
 		log.Fatalf("building config: %v", err)
 	}
-	// Keep the process's startup choice through every database reload.
-	normalizeServerConfig := func(c *config.Config) {
-		normalizeLoadedConfig(c)
-		c.SyncEnabled = syncEnabled
-	}
-	normalizeServerConfig(cfg)
+	normalizeLoadedConfig(cfg)
 
-	// Step 6: Apply bootstrap overrides
+	// Step 7: Apply bootstrap overrides
 	applyBootstrapOverrides(cfg, bc)
 
-	// Step 7: Recreate pool if max_connections differs from bootstrap default
+	// Step 8: Recreate pool if max_connections differs from bootstrap default
 	if cfg.Database.MaxConnections != bootstrapDBCfg.MaxConnections {
 		database.ClosePool(pool)
 		pool, err = database.NewPoolForRole(ctx, cfg.Database, "application")
@@ -1221,12 +1153,12 @@ func main() {
 	}
 	activeCatalogSearchProvider := catalog.ActiveCatalogSearchProvider(catalogSearchStartupSettings)
 
-	// Step 8: Validate
+	// Step 9: Validate
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("config validation: %v", err)
 	}
 
-	// Step 9: Configure log level. The level var and quiet filter are
+	// Step 10: Configure log level. The level var and quiet filter are
 	// shared with the operational-logging handler chain and hot-reloaded by
 	// the config watcher in integrated mode.
 	logLevelVar := new(slog.LevelVar)
@@ -1277,12 +1209,10 @@ func main() {
 
 	appCtx, appCancel := context.WithCancel(ctx)
 	defer appCancel()
-	reserveLiveTVPorts(appCtx, cfg, pool.Config().ConnConfig, catalogSearchStartupSettings.MeilisearchURL)
 	stopDebugOnCancel := context.AfterFunc(appCtx, stopDebugListener)
 	defer stopDebugOnCancel()
 	var streamTelemetryRegistry *streamtelemetry.Registry
 	var streamTelemetryViewCache *streamtelemetry.ViewCache
-	var transferRecorder *transferlog.Recorder
 	restartReqCh := make(chan struct{}, 1)
 	var restartRequested atomic.Bool
 	if mode == "integrated" || mode == "api" {
@@ -1327,8 +1257,6 @@ func main() {
 		switch event.Type {
 		case cache.EventScanComplete:
 			sections.InvalidateResolvedListCache()
-		case cache.EventMetadataUpdated:
-			sections.NoteResolvedListCatalogChange()
 		case cache.EventCatalogItemChanged:
 			sections.EvictResolvedListItems(event.Payload)
 		}
@@ -1345,9 +1273,6 @@ func main() {
 		fatalf("realtime hub start: %v", err)
 	}
 	eventsHub := realtimeHub.EventsHub()
-	// Matches, membership changes and per-item refreshes reach the cache only
-	// as realtime catalog events.
-	sections.WatchCatalogEvents(appCtx, eventsHub)
 	scanRegistry := evt.NewScanRegistry()
 	opsRepo, opsPM, stopOperationalLog := configureOperationalLogging(appCtx, pool, settingsRepo, logStreamHub, quietFilter, nodeID)
 	defer func() {
@@ -1375,6 +1300,149 @@ func main() {
 		Limits:     limits,
 	}
 
+	// Proxy and transcode modes run with DB + Redis for hot-reload.
+	if mode == "proxy" || mode == "transcode" {
+		// Delivery writes run in the background with a short deadline. Honor it
+		// on the sockets too, so a stalled Redis cannot retain their connections.
+		redisClient, err := cache.NewDeadlineRedisClientForRole(cfg.Redis, "worker")
+		if err != nil || redisClient == nil {
+			slog.Error("redis is required for this mode", "mode", mode, "error", err)
+			os.Exit(1)
+		}
+		streamTelemetryRegistry = newStreamTelemetryRegistry(appCtx, nodeID, redisClient)
+		streamTelemetryRegistry.Start(appCtx)
+
+		// Resolved before the watcher starts: NODE_URL is this process's
+		// stream_nodes identity, and the watcher needs it on its very first
+		// load to overlay the node's own acceleration overrides.
+		// config.LoadBootstrap refuses these modes without it.
+		nodeURL := os.Getenv("NODE_URL")
+		nodeName := os.Getenv("NODE_NAME")
+		if nodeName == "" {
+			nodeName = mode
+		}
+
+		bootstrap := nodeconfig.BootstrapOverrides{
+			Listen:      cfg.Server.Listen,
+			Mode:        cfg.Server.Mode,
+			DatabaseURL: cfg.Database.URL,
+			JFListen:    cfg.JellyfinCompat.Listen,
+			RedisURL:    bc.RedisURL,
+			NodeURL:     nodeURL,
+			NodeName:    nodeName,
+		}
+		watcher := nodeconfig.NewWatcher(pool, dataCipher, eventBus, bootstrap)
+		watcher.OnLoad(normalizeLoadedConfig)
+		if err := watcher.Start(appCtx); err != nil {
+			slog.Error("config watcher start failed", "error", err)
+			os.Exit(1)
+		}
+
+		tracker := nodesessions.NewTracker(redisClient, nodeURL, nodeName, mode)
+		tracker.StartRefresh(appCtx)
+		defer func() {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cleanupCancel()
+			tracker.Cleanup(cleanupCtx)
+		}()
+		defer func() {
+			telemetryCtx, telemetryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer telemetryCancel()
+			if stopErr := streamTelemetryRegistry.Stop(telemetryCtx); stopErr != nil {
+				slog.Error("stream telemetry shutdown error", "error", stopErr)
+			}
+		}()
+
+		var handler http.Handler
+		var shutdownStandalone func(context.Context) error
+		var standaloneHooks standaloneServerHooks
+		if mode == "proxy" {
+			srv := proxy.NewServer(watcher, tracker)
+			srv.SetDownloadBandwidth(pool, redisClient)
+			proxyIPResolver, resolverErr := clientIPResolverFromConfig(watcher.Config())
+			if resolverErr != nil {
+				log.Fatalf("load trusted CIDRs: %v", resolverErr)
+			}
+			registerClientIPConfigReload(watcher, proxyIPResolver)
+			srv.SetClientIPResolver(proxyIPResolver)
+			srv.SetStreamTelemetry(streamTelemetryRegistry)
+			// Network access providers run on this proxy too, one instance per
+			// node with its own overlay identity; see newProxyPluginHost.
+			pluginCacheDir, cacheDirErr := resolvePluginCacheDir()
+			if cacheDirErr != nil {
+				log.Fatalf("plugin cache: %v", cacheDirErr)
+			}
+			proxyPlugins := newProxyPluginHost(appCtx, pool, dataCipher, eventBus, watcher, nodeName, cfg.Server.Listen, pluginCacheDir)
+			srv.SetIngressTokens(proxyPlugins.broker.Registry)
+			srv.SetNetworkAccessStatus(proxyPlugins.broker.Status)
+			srv.SetNetworkAccessProviderHost(proxyPlugins.service)
+			standaloneHooks = proxyPlugins.hooks()
+			// Serve header-authenticated sessions: the recipe comes from the
+			// shared grant store central wrote at plan time, and the caller's
+			// own access token is re-checked against the live login session in
+			// Postgres, so a revoked login stops streaming here immediately.
+			srv.SetMediaGrantAuthority(noderecipe.NewProxyGrantStore(redisClient, 0), auth.NewSessionRepository(pool))
+			// Consult the session-deny marker central writes on stop, expiry,
+			// and admin terminate before serving media, so a revoked stream
+			// token or grant stops here instead of at its 24h TTL.
+			srv.SetStreamDeny(playback.NewStreamDeny(redisClient))
+			// Follow a Jellyfin-compatible transcode that the API moved off a
+			// transcode node this proxy cannot reach: the shared recipe store
+			// names the node it runs on now, and the event bus carries the
+			// request to move it.
+			srv.SetTranscodeMoveFollower(noderecipe.NewStore(redisClient, 0), eventBus)
+			srv.SetRemoteArtifactMissReporter(downloads.NewArtifactManager(
+				downloads.NewArtifactRepository(pool),
+				downloads.NewRepository(pool),
+				nil,
+				downloads.NewPlaybackPreparer(),
+				nodeID,
+				watcher.Config,
+				nil,
+			))
+			// Keep the capability hash /health advertises current, so the API's
+			// sweep refetches this proxy's inventory only when it actually changed.
+			srv.StartCapabilitySnapshots(appCtx)
+			// Sample host and GPU resources so /health, /status and /metrics can
+			// report them without doing any work on the request.
+			srv.StartMetricsSampler(appCtx)
+			handler = srv.Handler()
+		} else {
+			srv := transcodenode.NewServer(watcher, tracker)
+			srv.SetInputPathAuthorizer(transcodenode.NewCatalogPathAuthorizer(scanner.NewFileRepository(pool)))
+			srv.SetThemeInputAuthorizer(transcodenode.NewThemeInputAuthorizer(themesongs.NewRepository(pool)))
+			// Consult the session-deny marker central writes on stop, expiry,
+			// and admin terminate before serving or reconstructing a session,
+			// so a revoked stream token stops here instead of at its 24h TTL.
+			srv.SetStreamDeny(playback.NewStreamDeny(redisClient))
+			srv.SetFFmpegLogSink(playback.NewSlogFFmpegLogSink(slog.Default(), nodeID))
+			// Read jellycompat reconstruction recipes central wrote at transcode
+			// start, so this node can rebuild a Jellyfin transcode after its own
+			// restart (the node hop token is recipe-less). Shares the offload Redis.
+			srv.SetRecipeStore(noderecipe.NewStore(redisClient, 0))
+			srv.SetStreamTelemetry(streamTelemetryRegistry)
+			// The first capability snapshot waits on warmup so it measures a
+			// primed encoder rather than racing it into a probe failure.
+			srv.StartCapabilitySnapshots(appCtx, srv.StartHardwareEncoderWarmup(appCtx))
+			// Sample host and GPU resources so /health, /status and /metrics can
+			// report them without doing any work on the request.
+			srv.StartMetricsSampler(appCtx)
+			// Reclaim orphaned transcode dirs at boot and hourly thereafter, bound
+			// to appCtx so it stops on shutdown.
+			srv.StartOrphanSweeper(appCtx)
+			// SIGTERM drains the node before it shuts down, and every drain
+			// change is announced so placement reacts before the next sweep.
+			srv.SetDrainAnnouncer(nodeDrainAnnouncer(appCtx, eventBus, watcher))
+			standaloneHooks.drain = newTranscodeNodeDrain(srv)
+			handler = srv.Handler()
+			shutdownStandalone = srv.Shutdown
+		}
+
+		_ = opsRepo
+		startStandaloneServer(mode, cfg.Server.Listen, handler, appCancel, shutdownStandalone, standaloneHooks, opts)
+		return
+	}
+
 	// Keep the administrator defaults fresh without waiting for a request.
 	// Started past the proxy/transcode return: those nodes never resolve a
 	// viewer's settings, so polling there would read for nothing.
@@ -1383,7 +1451,9 @@ func main() {
 	// Hot-reload config watcher for integrated/api mode. Reloads on
 	// EventSettingsChanged (Redis) with a 60s poll fallback, so settings
 	// changes apply without restart even on Redis-less deployments. The
-	// watcher's config supersedes the startup snapshot from here on.
+	// watcher's config supersedes the startup snapshot from here on. No
+	// NodeURL: an API host is not a stream node and has no row whose
+	// acceleration overrides could apply to it.
 	configWatcher := nodeconfig.NewWatcher(pool, dataCipher, eventBus, nodeconfig.BootstrapOverrides{
 		Listen:      bc.Listen,
 		Mode:        bc.Mode,
@@ -1392,7 +1462,7 @@ func main() {
 		ABSListen:   bc.ABSListen,
 		RedisURL:    bc.RedisURL,
 	})
-	configWatcher.OnLoad(normalizeServerConfig)
+	configWatcher.OnLoad(normalizeLoadedConfig)
 	if err := configWatcher.Start(appCtx); err != nil {
 		fatalf("config watcher start: %v", err)
 	}
@@ -1478,13 +1548,6 @@ func main() {
 		streamTelemetryRegistry = newStreamTelemetryRegistry(appCtx, nodeID, apiRedisClient)
 		streamTelemetryRegistry.Start(appCtx)
 		streamTelemetryViewCache = newStreamTelemetryViewCache(streamTelemetryRegistry)
-		if pool != nil {
-			transferlog.StartMaintenance(appCtx, pool)
-			if streamTelemetryRegistry.Enabled() {
-				transferRecorder = transferlog.NewRecorder(pool, streamTelemetryViewCache)
-				transferRecorder.Start(appCtx)
-			}
-		}
 	}
 
 	// Assigned below once the trusted-proxy config is seeded; captured by the
@@ -1492,7 +1555,6 @@ func main() {
 	// startup completes.
 	var ipResolver *clientip.Resolver
 	var directConn *directconn.Service
-	var directCoordination *directconn.Coordination
 	// Assigned below when recommendations start; nil (a no-op) otherwise.
 	var settingsRecWorker *recommendations.Worker
 	// Assigned below with the marker plugin providers; nil without plugins.
@@ -1514,18 +1576,11 @@ func main() {
 	subtitlePlaySync := &subtitles.PlaySyncHook{}
 	// Set when shutdown begins; /api/v1/ready fails from then on.
 	var shuttingDown atomic.Bool
-	// The administrator's rating-source choice, read once for the native API,
-	// the section rails, the collection readers and the Jellyfin routes.
-	ratingSources := ratingsources.NewPolicy(settingsRepo, func(ctx context.Context) ([]ratingsources.DeclaredSource, error) {
-		return metadata.DeclaredRatingSources(ctx, pool)
-	})
 	// One statement a second tells every worker below whether its durable
 	// queue holds work, in place of a poll by each.
 	workQueues := workpoll.Start(appCtx, pool)
 	deps := api.Dependencies{
 		WorkQueues:                   workQueues,
-		DemoMode:                     demomode.New(settingsRepo),
-		RatingSources:                ratingSources,
 		ShuttingDown:                 shuttingDown.Load,
 		AdminDefaults:                adminDefaults,
 		SubtitlePlaySync:             subtitlePlaySync,
@@ -1611,12 +1666,6 @@ func main() {
 			configWatcher.RequestReload()
 		},
 	}
-	// One deny marker store and one registry of responses in flight for the
-	// native, Jellyfin-compatible and node-control serve paths, so a stop on
-	// any of them, or on another server, ends this process's open responses.
-	var closeStreamDenyRedis func()
-	deps.StreamDeny, deps.OpenStreams, closeStreamDenyRedis = newStreamRevocation(appCtx, cfg.Redis)
-	defer closeStreamDenyRedis()
 	accessGroupStore := access.NewGroupStore(pool)
 	audiobooksService := audiobooks.New(&audiobooksSettingsAdapter{repo: settingsRepo})
 	absCompatEnabled, err := audiobooksService.ABSCompatEnabled(appCtx)
@@ -1726,27 +1775,11 @@ func main() {
 		}
 		nodeKeys.Start(appCtx)
 		deps.NodeKeyRegistry = nodeKeys
-		// Requests to a stream node are signed with its own key. A node
-		// without a usable key stays listed and health-checked but takes no
-		// work.
-		nodeKeyring := nodeKeys.Keyring()
-		deps.NodeKeys = nodeKeyring
-		// Every piece of transcode-node work carries a source grant, signed
-		// with a key derived from the same secret as stream tokens.
-		deps.SourceGrants = nodesource.NewGrants(func() string { return configWatcher.Config().Auth.JWTSecret })
-		transcodePool.SetKeyCheck(nodeKeys.HasKey)
-		// One service mints and verifies stream tokens for the native API,
-		// the Jellyfin-compatible API and the node control routes. Its
-		// Ed25519 keys, which every token bound to a proxy is signed with,
-		// are created by the primary and kept current by the keeper.
-		deps.StreamTokens = auth.NewStreamTokens(func() string { return configWatcher.Config().Auth.JWTSecret }, nodeKeys.ProxyKey)
-		startStreamSigningKeys(appCtx, &streamSigningKeeper{tokens: deps.StreamTokens, store: settingsRepo, primary: isPrimaryNode}, eventBus)
-
+		deps.NodeKeys = nodeKeys.SharedFallbackKeyring(func() string { return cfg.Auth.JWTSecret })
 		planner := nodepool.NewPlanner(proxyPool, transcodePool)
 		deps.NodePlanner = planner
 
 		healthChecker := nodepool.NewHealthChecker(proxyPool, transcodePool, nodeRepo)
-		healthChecker.SetKeyUnreadableCheck(nodeKeys.KeyUnreadable)
 		planner.SetUnreachableHandler(healthChecker.ReportUnreachable)
 		healthChecker.SetUnreachableBroadcast(func(payload string) {
 			// Off the request path: the caller is a playback request that has
@@ -1760,7 +1793,7 @@ func main() {
 			}()
 		})
 		capabilityBudget := nodeCapabilityProbeBudget(configWatcher.Config)
-		healthChecker.SetCapabilityFetcher(nodeCapabilityFetcher(deps.NodeKeys, capabilityBudget))
+		healthChecker.SetCapabilityFetcher(nodeCapabilityFetcher(deps.NodeKeys, cfg.Auth.JWTSecret, capabilityBudget))
 		// The sweep's backstop is derived from the same budget, so it can never
 		// be the deadline that fires first on a node with many devices.
 		healthChecker.SetCapabilityFetchBudget(capabilityBudget)
@@ -2281,8 +2314,8 @@ func main() {
 		defer dispatcher.Stop()
 		// Rerun the lifecycle hooks registered so far. PreloadEnabled ran them
 		// before PublishLifecycleChanges was registered, so this call is the
-		// first plugins_changed this API server publishes: the other API
-		// replicas reconcile when it comes up instead of on their next poll. The event
+		// first plugins_changed this API server publishes: proxy nodes
+		// reconcile when it comes up instead of on their next poll. The event
 		// dispatcher does not need the call; it builds its subscriber index
 		// from the store on the first event.
 		pluginService.OnLifecycleChange(appCtx)
@@ -2469,13 +2502,10 @@ func main() {
 		// Scans and the scheduled refresh re-apply local NFO and artwork
 		// metadata whose sidecar files changed.
 		metadataService.SetLocalSidecarStore(metadata.NewLocalSidecarRepository(deps.DB))
-		applyMetadataLanguages := func(_, current *config.Config) {
-			metadataService.SetFallbackLanguage(current.Metadata.FallbackLanguage)
-			metadataService.SetSavedLanguages(current.Metadata.SavedLanguages)
-		}
-		configWatcher.OnChange(applyMetadataLanguages)
-		// After registering, so a change saved during startup isn't missed.
-		applyMetadataLanguages(nil, configWatcher.Config())
+		metadataService.SetFallbackLanguage(cfg.Metadata.FallbackLanguage)
+		configWatcher.OnChange(func(_, updated *config.Config) {
+			metadataService.SetFallbackLanguage(updated.Metadata.FallbackLanguage)
+		})
 
 		// Wire the image cacher whenever object storage is available so explicit
 		// admin image applies can succeed even if automatic metadata caching is off.
@@ -2545,7 +2575,7 @@ func main() {
 			matchWorker.SetMovieFileClaimer(movieQueueRepo)
 		}
 		if seriesQueueRepo != nil {
-			matchWorker.SetSeriesRootClaimer(seriesQueueRepo, cfg.Matcher.EnableTVSeriesRootQueue)
+			matchWorker.SetSeriesRootClaimer(seriesQueueRepo, cfg.Matcher.TVSeriesRootQueueEnabled())
 		}
 		if deps.FolderRepo != nil {
 			backgroundInit = append(backgroundInit, func(ctx context.Context) {
@@ -2715,21 +2745,18 @@ func main() {
 				DataDir:     "/var/lib/silo/userdb",
 			}
 			pool := userdb.NewUserDBPool(poolConfig)
-			sqlite := userdb.NewSQLiteProvider(pool).WithProfileDefaults(settingsRepo)
+			sqlite := userdb.NewSQLiteProvider(pool)
 			if deps.DB != nil {
 				sqlite.WithPlaybackClock(func(ctx context.Context) (time.Time, error) {
 					var now time.Time
 					err := deps.DB.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now)
 					return now, err
 				})
-				sqlite.WithPartyCleanup(appCtx, watchtogether.NewRepository(deps.DB))
 			}
 			userStoreProvider = sqlite
 			slog.Info("user store initialized", "backend", "sqlite", "max_open", poolConfig.MaxOpen)
 		default: // "postgres"
-			// The stores judge a setting edit on the effective value the
-			// settings routes answer, administrator defaults included.
-			userStoreProvider = pgstore.NewPostgresProvider(deps.DB).WithAdminDefaults(adminDefaults)
+			userStoreProvider = pgstore.NewPostgresProvider(deps.DB)
 			slog.Info("user store initialized", "backend", "postgres")
 		}
 		defer func() { _ = userStoreProvider.Close() }()
@@ -2817,10 +2844,6 @@ func main() {
 		)
 		userStoreProvider = notifications.WrapUserStoreProvider(userStoreProvider, notificationSystem)
 		deps.Notifications = notificationSystem
-		deps.ProfileEditsWaker = notificationSystem.WakeProfileSetDevices
-		if pluginService != nil {
-			notificationSystem.SetPluginChannelHost(pluginChannelHost{plugins: pluginService})
-		}
 
 		if libraryIngestExecutor != nil {
 			libraryIngestExecutor.SetAvailabilityDetector(notificationSystem.Detector)
@@ -2896,17 +2919,12 @@ func main() {
 			slog.Warn("redis client init failed; node delivery will not keep playback sessions alive", "error", deliveryRedisErr)
 		} else if deliveryRedisClient != nil {
 			defer func() { _ = cache.CloseRedisClient(deliveryRedisClient) }()
-			sessionMgr.SetDeliveryActivityReader(func(ctx context.Context, sessions []playback.Session) (map[string]playback.NodeDelivery, error) {
+			sessionMgr.SetDeliveryActivityReader(func(ctx context.Context, sessions []playback.Session) (map[string]time.Time, error) {
 				ids := make([]string, len(sessions))
 				for i := range sessions {
 					ids[i] = sessions[i].ID
 				}
-				recent, err := nodesessions.RecentDeliveries(ctx, deliveryRedisClient, ids)
-				deliveries := make(map[string]playback.NodeDelivery, len(recent))
-				for id, delivery := range recent {
-					deliveries[id] = playback.NodeDelivery(delivery)
-				}
-				return deliveries, err
+				return nodesessions.RecentDeliveries(ctx, deliveryRedisClient, ids)
 			})
 		}
 	}
@@ -2956,23 +2974,9 @@ func main() {
 					return
 				}
 			}
-			sweep := func() {
-				if err := watchProviderService.SweepOpenScrobbles(ctx); err != nil {
-					slog.WarnContext(ctx, "failed to sweep open watch provider scrobbles", "component", "app", "error", err)
-				}
+			if err := watchProviderService.SweepOpenScrobbles(ctx); err != nil {
+				slog.WarnContext(ctx, "failed to sweep open watch provider scrobbles", "component", "app", "error", err)
 			}
-			// Plays this restart cut off have not ended yet. The delay counts
-			// from here, so a slow first sweep does not hold them past the
-			// window in which they may still be sent.
-			resweep := time.After(watchsync.OpenScrobbleResweepDelay)
-			sweep()
-			go func() {
-				select {
-				case <-resweep:
-					sweep()
-				case <-ctx.Done():
-				}
-			}()
 		})
 	}
 	// Auto-remove fully-watched movies from the watchlist (standalone behavior,
@@ -3265,24 +3269,6 @@ func main() {
 		})
 
 		deps.DirectConnections = directConn
-		deps.DirectState = directConn
-		// The store stays off, and with it enrollment, when its client cannot be
-		// built: the direct gate already fails closed on the same Redis config.
-		if coordinationStore, closeCoordinationStore, storeErr := newDirectCoordinationStore(cfg.Redis, apiReplicaPresence.ID()); storeErr != nil {
-			slog.ErrorContext(appCtx, "direct connections: coordination store unavailable", "component", "directconn", "error", storeErr)
-		} else {
-			defer closeCoordinationStore()
-			directCoordination = newDirectCoordination(appCtx, deps.DB, userStoreProvider, directconn.CoordinationConfig{
-				Store: coordinationStore, AuthSecret: cfg.Auth.JWTSecret, Logger: slog.Default(),
-				Host: directConn, TLSPin: lanTLS.Pin(), ACKDecimation: tuningCfg.DirectACKDecimation, ReceiveWindowMiB: tuningCfg.DirectReceiveWindowMiB,
-			})
-		}
-		if directCoordination != nil {
-			deps.DirectCoordination = directCoordination
-			deps.DirectRevoker = directCoordination
-			// Attach before the first settings read starts the engine.
-			directConn.SetCoordination(directCoordination)
-		}
 		// Subscribe before the initial read: Subscribe returns once Redis
 		// confirms it, so a change another replica commits after that point
 		// reaches this service, and one committed before it is in the read.
@@ -3386,14 +3372,9 @@ func main() {
 	// shares one budget per profile even with ratelimit.backend at its memory
 	// default, and is process-local only on a Redis-less deployment.
 	deps.ProfilePINAttempts = ratelimit.NewProfilePINAttemptLimiter(apiRedisClient)
-	// A session another app's key opened counts its PIN attempts apart, on
-	// the same terms.
-	deps.GrantedAppPINAttempts = ratelimit.NewGrantedAppPINAttemptLimiter(apiRedisClient)
 	// The Quick Connect code budget per account follows the same rule, and
 	// the native approval routes and Jellyfin's Authorize share it.
 	deps.QuickConnectCodeAttempts = ratelimit.NewQuickConnectCodeAttemptLimiter(apiRedisClient)
-	// So does the wrong-secret budget of each pre-approved device sign-in.
-	deps.DevicePreapprovalAttempts = ratelimit.NewDevicePreapprovalAttemptLimiter(apiRedisClient)
 	// The per-name password sign-in budget follows the same rule. One
 	// limiter serves the native, Jellyfin and Audiobookshelf auth services,
 	// so no listener gets its own allowance.
@@ -3768,14 +3749,10 @@ func main() {
 			if kept := keptSubtitleStore(deps.Blobs, deps.S3Public); kept != nil {
 				keptFiles.Store, keptStreams.Store = kept, kept
 			}
-			// TV images in object storage (channellogo.Shared) go when nothing names them.
-			mediaImages := []blobgc.Namespace{chapterthumbs.BlobNamespace(), trickplay.BlobNamespace(), keptFiles, channellogo.BlobNamespace()}
+			mediaImages := []blobgc.Namespace{chapterthumbs.BlobNamespace(), trickplay.BlobNamespace(), keptFiles}
 			// Replaced chapter images and kept subtitle tracks are queued by key;
 			// the sweep lists by file.
-			// Uploaded logos of channels a live source's refresh removed are
-			// queued by directory.
-			collected := append([]blobgc.Namespace{chapterthumbs.ImageBlobNamespace(), keptStreams, handlers.TVChannelImageBlobNamespace()},
-				mediaImages...)
+			collected := append([]blobgc.Namespace{chapterthumbs.ImageBlobNamespace(), keptStreams}, mediaImages...)
 			if collector := blobgc.NewCollector(deps.DB, deps.Blobs.Assets, collected...); collector != nil {
 				taskMgr.Register(tasks.NewCleanupRemovedMediaImagesTask(collector))
 			}
@@ -3784,9 +3761,6 @@ func main() {
 			}
 			trickplayExtractor := trickplay.NewNodeExtractor(trickplay.NewLocalExtractor(settingsRepo), deps.NodePlanner, settingsRepo, nil)
 			if trickplayService := trickplay.NewService(deps.DB, deps.Blobs.Assets, settingsRepo, trickplayExtractor, deps.NodeID); trickplayService != nil {
-				if libraryIngestExecutor != nil {
-					libraryIngestExecutor.SetTrickplaySidecarChecker(trickplayService)
-				}
 				trickplayReader := trickplay.NewReader(deps.DB, deps.Blobs.Assets, trickplayURLResolver(&deps))
 				if checker, ok := deps.Blobs.Assets.(trickplay.DeliveryChecker); ok && deps.ArtworkDelivery.External {
 					// Sheets confirmed fetchable through the external endpoint
@@ -3807,19 +3781,6 @@ func main() {
 		}
 		taskMgr.Register(tasks.NewSyncCatalogSearchIndexTask(catalogSearchIndexer))
 		taskMgr.Register(tasks.NewRebuildCatalogSearchIndexTask(catalogSearchIndexer))
-		// Scheduled TV channels: every API server schedules the task and one
-		// runs each firing. It does nothing while tv.enabled is off.
-		tvSettingsReader := tv.NewSettingsReader(settingsRepo)
-		var tvEvents *tv.Events
-		if deps.EventsHub != nil {
-			tvEvents = tv.NewEvents(deps.EventsHub, tvSettingsReader)
-		}
-		taskMgr.Register(tv.NewScheduleTask(
-			tvSettingsReader,
-			tv.NewMaterializer(tv.NewRepository(deps.DB),
-				tv.NewCatalogCandidates(catalog.NewBrowseRepository(deps.DB), deps.DB), slog.Default()),
-			tvEvents,
-		))
 		maintenanceSteps = append(maintenanceSteps, tasks.NewCatalogSearchEventRetentionTask(catalog.NewSearchIndexEventRepository(deps.DB)))
 		if deps.IntroAnalyzer != nil {
 			taskMgr.Register(tasks.NewDetectIntroMarkersTask(deps.DB, deps.IntroAnalyzer, settingsRepo))
@@ -3844,9 +3805,6 @@ func main() {
 		}
 		maintenanceSteps = append(maintenanceSteps, tasks.NewActivityLogCleanupTask(deps.DB, settingsRepo, activityPM))
 		taskMgr.Register(tasks.NewOperationalLogCleanupTask(deps.DB, settingsRepo, opsPM))
-		// Registered on its own, not as a maintenance step, so its hourly
-		// trigger applies: challenges live two minutes.
-		taskMgr.Register(tasks.NewAppKeyChallengeCleanupTask(auth.NewKeyChallenges(deps.DB), auth.NewAppKeyRepository(deps.DB)))
 		taskMgr.Register(tasks.NewSummarizeAPIUsageTask(deps.APIUsage))
 		maintenanceSteps = append(maintenanceSteps,
 			tasks.NewTaskHistoryCleanupTask(historyRepo, settingsRepo),
@@ -4142,34 +4100,10 @@ func main() {
 			// their provider re-check runs on a schedule.
 			taskMgr.Register(tasks.NewRecheckExternalIdentitiesTask(deps.DB, deps.AuthProviderRecheck))
 		}
-		// Set when plugin tasks are wired.
-		requestPluginTaskSync := func() {}
 		if pluginInstallationStore != nil && pluginRuntimeConfigStore != nil && pluginService != nil {
 			pluginTasks := plugins.NewTaskRegistryWithTypedResolver(pluginInstallationStore, pluginRuntimeConfigStore, pluginService, taskMgr)
 			if err := pluginTasks.Sync(appCtx); err != nil {
 				fatalf("plugin task registry: %v", err)
-			}
-			// Plugin tasks follow this server's lifecycle changes and binding
-			// writes before their requests return, other servers' through
-			// plugins_changed and plugin_tasks_changed, and a missed
-			// announcement or failed sync
-			// through the periodic resync.
-			pluginService.AddLifecycleHook(pluginTasks.SyncNow)
-			if err := eventBus.Subscribe(appCtx, cache.ChannelAdmin, func(event cache.Event) {
-				if event.Type == cache.EventPluginsChanged || event.Type == cache.EventPluginTasksChanged {
-					pluginTasks.RequestSync()
-				}
-			}); err != nil {
-				slog.Warn("subscribe plugin task changes failed; other servers' changes apply at the next periodic resync", "error", err,
-					"resync_interval", plugins.TaskSyncInterval)
-			}
-			go pluginTasks.RunSyncs(appCtx, plugins.TaskSyncInterval, plugins.TaskSyncRetryWait)
-			requestPluginTaskSync = pluginTasks.RequestSync
-			deps.OnPluginTasksChanged = func(ctx context.Context) {
-				pluginTasks.SyncNow(ctx)
-				if err := eventBus.Publish(ctx, cache.ChannelAdmin, cache.Event{Type: cache.EventPluginTasksChanged}); err != nil {
-					slog.WarnContext(ctx, "publish plugin task binding change failed", "component", "plugins", "error", err)
-				}
 			}
 		}
 
@@ -4179,7 +4113,6 @@ func main() {
 		}
 
 		taskMgr.Start(appCtx)
-		requestPluginTaskSync()
 		defer taskMgr.Stop()
 		deps.TaskManager = taskMgr
 		if deps.Backups != nil {
@@ -4192,7 +4125,6 @@ func main() {
 	// available. Routes are mounted at the root level by NewRouter (not under
 	// /api/v1/) so ABS clients resolve /login, /api/*, /abs/api/*, and
 	// /abs/socket.io/* without path prefix hacks.
-	var absH *abs.Handler
 	if absCompatEnabled && deps.DB != nil {
 		absUserRepo := auth.NewUserRepository(deps.DB)
 		absSessionRepo := auth.NewSessionRepository(deps.DB)
@@ -4214,6 +4146,17 @@ func main() {
 			nil, // user store: not needed here
 		)
 		absAuthSvc.SetSignInAttempts(deps.SignInAttempts)
+		// The self-service password change reads the server's password policy,
+		// so it gets its own service carrying the settings store.
+		absPasswordSvc := auth.NewService(
+			auth.NewLocalProvider(absUserRepo, absSessionRepo),
+			absJWTService,
+			absSessionRepo,
+			absUserRepo,
+			nil,
+			settingsRepo,
+			nil,
+		)
 		// Audiobookshelf compatibility (beta) signs in local accounts only:
 		// its sessions refresh without the provider re-check, so directory
 		// users are not routed to their provider here.
@@ -4231,103 +4174,37 @@ func main() {
 		}
 		absScopeResolver := newViewerResolver(absUserRepo, nil)
 		absHDeps := audiobooks.ABSHandlerDeps{
-			Pool:         deps.DB,
-			Items:        absItemRepo,
-			Files:        deps.FileRepo,
-			Settings:     settingsRepo,
-			DemoSettings: deps.DemoMode,
+			Pool:            deps.DB,
+			Items:           absItemRepo,
+			Files:           deps.FileRepo,
+			Settings:        settingsRepo,
+			PasswordChanger: audiobooks.NewABSPasswordChanger(absPasswordSvc),
 			Auth: &audiobooks.SiloCredValidator{
 				Auth:        absAuthSvc,
 				Pool:        deps.DB,
 				Stores:      userStoreProvider,
 				PINAttempts: deps.ProfilePINAttempts,
 			},
-			AccessResolver: audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
-			Recs:           recommendations.NewRepo(deps.DB),
-			Detail:         absDetailSvc,
-			ArtworkStore:   deps.Blobs.Assets,
-			ArtworkSigner:  deps.ArtworkSigner,
-			SessionMgr:     sessionMgr,
-			SessionSyncer:  deps.SessionSyncer,
-			APIKeys:        auth.NewAPIKeyRepository(deps.DB),
-			Users:          absUserRepo,
-			Stores:         userStoreProvider,
-			LibraryWatcher: func(context.Context) bool { return configWatcher.Config().Scanner.RealtimeMonitoring },
-			Events:         deps.EventsHub,
-			People:         absPersonRepo,
-			Enricher:       audiobookEnricher,
-			ScanRuns:       scanqueue.NewRepository(deps.DB),
-			FFprobePath:    func() string { return scanner.FFprobePathFromFFmpeg(deps.CurrentConfig().Playback.FFmpegPath) },
-			EventBus:       deps.EventBus,
-			// The admin routes' writes join /api/v2's in the audit log.
-			Audit: abs.AuditLog{Writer: deps.ActivityLogWriter, NodeID: deps.NodeID, Tail: deps.LogStreamHub},
+			AccessResolver:      audiobooks.NewABSAccessResolver(absUserRepo, userStoreProvider, absScopeResolver, accessGroupStore),
+			Recs:                recommendations.NewRepo(deps.DB),
+			Detail:              absDetailSvc,
+			SessionMgr:          sessionMgr,
+			SessionSyncer:       deps.SessionSyncer,
+			APIKeyValidator:     auth.NewAPIKeyRepository(deps.DB),
+			APIKeyUserLoader:    absUserRepo,
+			UserStores:          userStoreProvider,
+			AdminAPIKeyLister:   auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyCreator:  auth.NewAPIKeyRepository(deps.DB),
+			AdminAPIKeyDeleter:  auth.NewAPIKeyRepository(deps.DB),
+			AdminUserLister:     absUserRepo,
+			AdminAccountCreator: absAccountCreator{handler: handlers.NewAdminHandler(absUserRepo, deps.DB, userStoreProvider)},
 		}
-		if apiRedisClient != nil {
-			absHDeps.ShareAttempts = ratelimit.NewRedisAttemptLimiter(apiRedisClient, abs.ShareAttemptPolicy)
-			absHDeps.FeedAttempts = ratelimit.NewRedisAttemptLimiter(apiRedisClient, abs.FeedAttemptPolicy)
+		if metadataService != nil {
+			absHDeps.MetadataSearcher = audiobooks.NewABSMetadataSearcher(metadataService)
 		}
-		if deps.LibraryScanQueue != nil {
-			absHDeps.CancelLibraryScan = func(ctx context.Context, libraryID int) error {
-				_, err := deps.LibraryScanQueue.CancelByLibrary(ctx, libraryID)
-				return err
-			}
-		}
-		// Covers and author photos set through the ABS API are cached as
-		// artwork, never written to the media folders.
-		if deps.Blobs.Assets != nil {
-			absImages := imagecache.New(deps.Blobs.Assets)
-			absImages.SetArtworkRevisionTracker(catalog.NewArtworkRevisionTracker(deps.DB))
-			absHDeps.Images = absImages
-		}
-		absH = audiobooksService.BuildABSHandler(absHDeps)
+		absH := audiobooksService.BuildABSHandler(absHDeps)
 		// Must precede Mount: Mount is what registers the observed handlers.
 		absH.SetStreamTelemetry(streamTelemetryRegistry)
-		// Transcoded (HLS) playback for books a client cannot play directly,
-		// on transcode nodes when there are any, placed as native playback
-		// places its streams.
-		var absHLSNodes *abs.HLSNodes
-		if deps.NodePlanner != nil && apiRedisClient != nil {
-			absHLSNodes = &abs.HLSNodes{
-				Planner: deps.NodePlanner,
-				Keys:    deps.NodeKeys,
-				Grants:  deps.SourceGrants,
-				Recipes: noderecipe.NewStore(apiRedisClient, 0),
-				RoutingPolicy: func() config.PlaybackRoutingPolicy {
-					return config.EffectivePlaybackRoutingPolicy(deps.CurrentConfig().Playback.Routing)
-				},
-			}
-		}
-		registerShutdownWork(absH.EnableHLS(appCtx, abs.HLSConfig{
-			Runtime: func() abs.HLSRuntime {
-				p := deps.CurrentConfig().Playback
-				return abs.HLSRuntime{
-					TranscodeEnabled:        p.TranscodeEnabled,
-					TranscodeDir:            p.TranscodeDir,
-					FFmpegPath:              p.FFmpegPath,
-					SegmentRetentionSeconds: p.SegmentRetentionSeconds,
-				}
-			},
-			ThrottleSettings: settingsRepo,
-			Nodes:            absHLSNodes,
-		}))
-		// Audiobookshelf admin routes: the catalog, folder browser, backups
-		// and log are wired now; the library editor, settings writer, item
-		// editor and test email come from the router once it builds them.
-		absAdmin := abs.AdminServices{
-			Catalog:     &audiobooks.ABSAdminStore{Pool: deps.DB},
-			Directories: absDirectoryBrowser{h: handlers.NewFilesystemHandler()},
-		}
-		if deps.Backups != nil {
-			absAdmin.Backups = absBackupAdmin{svc: deps.Backups}
-		}
-		if deps.OpsLogRepo != nil {
-			absAdmin.Logs = absLogReader{repo: deps.OpsLogRepo}
-		}
-		absH.SetAdmin(absAdmin)
-		deps.OnAdminHandlers = func(router api.AdminHandlers) {
-			absH.SetAdmin(absAdminServices(absAdmin, router, settingsRepo))
-			absH.SetActingAdminPolicy(absActingAdminPolicy(router.ActingAdmin))
-		}
 		deps.ABSHandler = absH
 	}
 	_ = audiobooksService
@@ -4336,23 +4213,10 @@ func main() {
 	// compatServer is populated after the compat server is constructed below;
 	// the closure captures the pointer so revocation calls reach the live instance.
 	var compatServer atomic.Pointer[jellycompat.Server]
-	// A revoked login session also loses the media responses it is still
-	// being sent: the next request fails authentication, but one direct-play
-	// response can run for the rest of the title.
-	recheckOpenStreams := func(int) {}
-	if deps.DB != nil {
-		loginSessions := auth.NewSessionRepository(deps.DB)
-		recheckOpenStreams = recheckLoginStreams(appCtx, deps.OpenStreams, func(ctx context.Context, loginSessionID string, userID int) (bool, error) {
-			_, active, err := loginSessions.ActiveSession(ctx, loginSessionID, userID)
-			return active, err
-		})
-		keepLoginStreamsChecked(appCtx, deps.OpenStreams, loginSessions.LiveSessions)
-	}
 	dropCompatSessions := func(userID int) {
 		if compat := compatServer.Load(); compat != nil {
 			compat.SessionStore().EvictUser(userID)
 		}
-		recheckOpenStreams(userID)
 	}
 	// The revoking transaction deletes the account's stored
 	// Jellyfin-compatible sessions. Persistent lookups always check those
@@ -4367,32 +4231,15 @@ func main() {
 	}); err != nil {
 		slog.Warn("subscribe session revocation failed", "error", err)
 	}
-	announceSessionsRevoked := func(ctx context.Context, userID int) {
+	deps.OnUserSessionsRevoked = func(ctx context.Context, userID int) {
+		dropCompatSessions(userID)
 		if err := eventBus.Publish(ctx, cache.ChannelAdmin, cache.Event{Type: cache.EventUserSessionsRevoked, Payload: strconv.Itoa(userID)}); err != nil {
 			slog.WarnContext(ctx, "publish session revocation failed", "user_id", userID, "error", err)
 		}
 	}
-	deps.OnUserSessionsRevoked = api.WithLiveSessionsEnded(accountSessionsRevoked(dropCompatSessions, directCoordination, announceSessionsRevoked))
-	// One session ending leaves the account signed in elsewhere, so it has an
-	// announcement of its own, which only the open responses act on.
-	deps.OnLoginSessionEnded = loginSessionEnded(eventBus, recheckOpenStreams)
-	if err := followLoginSessionEvents(appCtx, eventBus, recheckOpenStreams, cache.EventLoginSessionsEnded); err != nil {
-		slog.Warn("subscribe login session end failed; a signed-out session keeps the responses another server is sending it", "error", err)
-	}
-	// A password change that signs out the other sessions keeps the enrollment
-	// that the session which made it issued for its own device.
-	keptSessions := auth.NewSessionRepository(deps.DB)
-	deps.OnUserOtherSessionsRevoked = accountOtherSessionsRevoked(dropCompatSessions, directCoordination, announceSessionsRevoked,
-		func(ctx context.Context, userID int, sessionID string) (string, error) {
-			session, err := keptSessions.LiveSession(ctx, userID, sessionID)
-			if err != nil {
-				return "", err
-			}
-			return session.DeviceID, nil
-		})
-	// Jellyfin- and Audiobookshelf-compatible downloads go through the
-	// router's download service, so they meet the same policy and share its
-	// bandwidth limiters. Without a service both refuse them.
+	// Jellyfin-compatible downloads go through the router's download service,
+	// so they meet the same policy and share its bandwidth limiters. It stays
+	// a nil interface when the router builds no service, which refuses them.
 	var compatDownloads jellycompat.DownloadServer
 	deps.OnDownloadService = func(svc *downloads.Service) { compatDownloads = svc }
 
@@ -4414,7 +4261,6 @@ func main() {
 		overlayImageStore = deps.Blobs.Assets
 	}
 	deps.OverlayImages = overlays.NewImageLibrary(deps.DB, overlayImageStore)
-	deps.CustomOverlays = overlays.NewCustomStore(deps.DB, catalog.NewOverlayRefResolver(deps.DB))
 	var transitionPrivate blobstore.Store
 	if deps.S3Private != nil {
 		transitionPrivate = deps.Blobs.Operational
@@ -4484,19 +4330,11 @@ func main() {
 		)
 	}
 
-	// Dialogue transcripts are off unless the operator sets the variable; the
-	// index reader needs no kept-track store, so every API server gets one.
-	deps.DialogueEnabled = envutil.BoolDefault("SILO_DIALOGUE_ENABLED", false)
-	deps.DialogueIndex = keptsub.NewIndexReader(func() string { return deps.CurrentConfig().Playback.FFmpegPath })
-
 	router := api.NewRouter(deps)
 
 	// Step 8: Build the handler the primary port serves — the API router and
 	// frontend. Metrics use a separate opt-in listener; see newRootHandler.
 	rootHandler = newRootHandler(router)
-	if directConn != nil {
-		directConn.HandlerReady()
-	}
 	// This process observes the playback metrics below; export their series at
 	// 0 so the first observation after a start counts in rate() and increase().
 	playback.InitRouteEventMetrics()
@@ -4576,7 +4414,7 @@ func main() {
 			itemRefreshExecutor,
 			libraryRefreshExecutor,
 			adminjob.NewLibraryDeleteExecutor(deps.FolderRepo, sectionRepo,
-				librarySettingsCleaner(deps.DB, userStoreProvider), deps.EventBus),
+				librarySettingsCleaner(deps.DB, userStoreProvider)),
 			adminjob.NewImageCacheCleanupExecutor(deps.Blobs.Assets),
 			templateBundleApplyExecutor,
 			deps.RealtimeHub,
@@ -4662,26 +4500,19 @@ func main() {
 			ClientIPResolver:     ipResolver,
 			IngressTokens:        networkAccess.Registry,
 			ActivityLogWriter:    deps.ActivityLogWriter,
-			ProfileEditsWaker:    deps.ProfileEditsWaker,
 			NodeID:               deps.NodeID,
 			StreamTelemetry:      streamTelemetryRegistry,
 			NodePlanner:          deps.NodePlanner,
 			NodeKeys:             deps.NodeKeys,
 			EventBus:             eventBus,
 			JWTSecret:            cfg.Auth.JWTSecret,
-			StreamTokens:         deps.StreamTokens,
-			SourceGrants:         deps.SourceGrants,
 			RecWorker:            recWorker,
 			FrontendFS:           deps.FrontendFS,
 			ArtworkStore:         deps.Blobs.Assets,
 			AvatarStore:          handlers.NewProfileAvatarStore(deps.Blobs),
 			// Hand remote-transcode recipes to the shared recipe store so a dedicated
 			// transcode node that restarts can rebuild a jellycompat session.
-			RecipeNodeStore: noderecipe.NewStore(apiRedisClient, 0),
-			// The relays to transcode nodes check the same deny markers the
-			// native API's stops write.
-			StreamDeny:       deps.StreamDeny,
-			OpenStreams:      deps.OpenStreams,
+			RecipeNodeStore:  noderecipe.NewStore(apiRedisClient, 0),
 			SessionSyncer:    deps.SessionSyncer,
 			SubtitlePlaySync: subtitlePlaySync,
 			// One PIN budget per profile across the native and Jellyfin logins.
@@ -4815,13 +4646,10 @@ func main() {
 
 		// Wire direct dependencies when DB is available.
 		if deps.DB != nil {
-			compatDeps.RestoreReconstructedWatch = handlers.ReconstructedWatchRestorer(handlers.NewPGPlaybackAdminStore(deps.DB, nil))
-			compatDeps.StreamEnds = deps.StreamEnds
-			pageBookmarks := catalog.NewPageBookmarks()
-			browseRepo := catalog.NewBrowseRepository(deps.DB).WithPageBookmarks(pageBookmarks)
+			browseRepo := catalog.NewBrowseRepository(deps.DB)
 			itemRepo := catalog.NewItemRepository(deps.DB)
 			seasonRepo := catalog.NewSeasonRepository(deps.DB)
-			episodeRepo := catalog.NewEpisodeRepository(deps.DB).WithPageBookmarks(pageBookmarks)
+			episodeRepo := catalog.NewEpisodeRepository(deps.DB)
 			providerIDRepo := catalog.NewProviderIDRepository(deps.DB)
 			personRepo := catalog.NewPersonRepository(deps.DB)
 			folderRepo := deps.FolderRepo
@@ -4831,30 +4659,26 @@ func main() {
 				fileFetcher = deps.FileRepo
 			}
 
+			detailSvc := newCompatDetailService(&deps, itemRepo, episodeRepo, seasonRepo, personRepo, fileFetcher, userStoreProvider)
+
 			compatDeps.BrowseRepo = browseRepo
 			compatDeps.ItemRepo = itemRepo
 			compatDeps.SeasonRepo = seasonRepo
 			compatDeps.EpisodeRepo = episodeRepo
 			compatDeps.ProviderIDRepo = providerIDRepo
 			compatDeps.StableIdentityResolver = watchstate.NewStableIdentityResolver(itemRepo, episodeRepo, providerIDRepo)
+			compatDeps.DetailSvc = detailSvc
 			compatDeps.FolderRepo = folderRepo
 			compatDeps.SessionMgr = sessionMgr
 			if deps.MarkerPopulation != nil {
 				compatDeps.MarkerPopulation = deps.MarkerPopulation
 			}
 			compatDeps.UserStoreProvider = userStoreProvider
-			compatDeps.PersonRepo = personRepo
-			compatDeps.DetailSvc = newCompatDetailService(&compatDeps, fileFetcher, deps.ProbeEnsurer,
-				deps.ChapterThumbnailQueuer, deps.TrickplayReader, deps.ImageResolver)
 			compatDeps.WatchCompletionObserver = deps.WatchCompletionObserver
 			if eventsHub != nil {
 				compatDeps.UserStateEvents = eventsHub
 			}
 			compatDeps.SettingsRepo = settingsRepo
-			// The administrator's rating-source choice, read as the native
-			// API reads it, so Jellyfin clients get the Rotten Tomatoes
-			// critic score only while that source is shown.
-			compatDeps.RatingSources = deps.RatingSources
 			compatDeps.PersonRepo = personRepo
 			if deps.CollectionService != nil {
 				compatDeps.CollectionPosters = deps.CollectionService
@@ -5025,7 +4849,6 @@ func main() {
 		}
 		errCh <- fmt.Errorf("HTTP server listen: %w", apiListenErr)
 	} else {
-		netguard.ReserveLocalAddress(appCtx, apiListener.Addr().String())
 		go func() {
 			startupDone()
 			slog.Info("HTTP server listening", "addr", cfg.Server.Listen)
@@ -5153,25 +4976,9 @@ func main() {
 	}); err != nil {
 		slog.Error("playback cleanup did not finish before shutdown deadline", "error", err)
 	}
-	// The cleanup steps below get their own deadline each: when a request
-	// never finishes, the HTTP drain above uses all of shutdownCtx, and they
-	// must still run (#5094).
-	cleanupSteps := []shutdownCleanupStep{{
-		run: func(ctx context.Context) error {
-			if transferRecorder == nil {
-				return nil
-			}
-			return transferRecorder.Flush(ctx, streamTelemetryRegistry.Sweep())
-		},
-		logErr: func(err error) {
-			slog.Error("could not record the last media transfers", "error", err)
-		},
-	}, {
-		run: streamTelemetryRegistry.Stop,
-		logErr: func(err error) {
-			slog.Error("stream telemetry shutdown error", "error", err)
-		},
-	}}
+	if stopErr := streamTelemetryRegistry.Stop(shutdownCtx); stopErr != nil {
+		slog.Error("stream telemetry shutdown error", "error", stopErr)
+	}
 
 	// 2. Clean up stale sessions.
 	if sessionCleaner != nil {
@@ -5184,35 +4991,25 @@ func main() {
 	}
 
 	// 2b. Remove this node's heartbeat and sessions from shared state, after
-	// saving the sessions' watch time for whichever server rebuilds or stops
-	// them next. Both writers stop first so neither puts a removed row back
-	// (#5861). A Redis publish after a sync can ignore cancellation, so this
-	// step has a deadline like the others.
-	cleanupSteps = append(cleanupSteps, shutdownCleanupStep{
-		run: func(ctx context.Context) error {
-			stopped := make(chan struct{})
-			go func() {
-				defer close(stopped)
-				var writers sync.WaitGroup
-				if heartbeatWriter != nil {
-					writers.Go(heartbeatWriter.Stop)
-				}
-				if reconciler != nil {
-					writers.Go(reconciler.Stop)
-				}
-				writers.Wait()
-			}()
-			return waitForShutdownWork(ctx, []<-chan struct{}{stopped})
-		},
-		logErr: func(err error) {
+	// stopping the writers so neither puts a removed row back (#5861).
+	if reconciler != nil || heartbeatWriter != nil {
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			var writers sync.WaitGroup
+			if reconciler != nil {
+				writers.Go(reconciler.Stop)
+			}
+			if heartbeatWriter != nil {
+				writers.Go(heartbeatWriter.Stop)
+			}
+			writers.Wait()
+		}()
+		if err := runShutdownWorkWithTimeout(5*time.Second, func(cleanupCtx context.Context) error {
+			return waitForShutdownWork(cleanupCtx, []<-chan struct{}{stopped})
+		}); err != nil {
 			slog.Error("heartbeat and session writers did not stop in time", "error", err)
-		},
-	})
-	if reconciler != nil {
-		cleanupSteps = append(cleanupSteps, shutdownCleanupStep{
-			run:    reconciler.SaveWatch,
-			logErr: func(err error) { slog.Error("watch time save error", "error", err) },
-		})
+		}
 	}
 	if heartbeatWriter != nil {
 		if err := heartbeatWriter.CleanupSelf(shutdownCtx); err != nil {
@@ -5230,6 +5027,8 @@ func main() {
 	// 4. (match worker is now managed by the task manager — no separate cancel needed)
 
 	// Suppress unused variable warnings for workers used only in deferred calls.
+	_ = reconciler
+	_ = heartbeatWriter
 	_ = refreshWorker
 	_ = adminJobRunner
 
@@ -5307,41 +5106,21 @@ func runShutdownWorkWithTimeout(timeout time.Duration, work func(context.Context
 	return work(ctx)
 }
 
-// shutdownCleanupStepTimeout bounds each cleanup step that runs after the
-// HTTP servers stop.
-const shutdownCleanupStepTimeout = 5 * time.Second
-
-// shutdownCleanupStep is one step of the shutdown cleanup; logErr reports
-// its failure.
-type shutdownCleanupStep struct {
-	run    func(context.Context) error
-	logErr func(error)
-}
-
-// runShutdownCleanupSteps runs the steps in order, each with a fresh deadline
-// of its own, so a step is not handed a context the HTTP drain already
-// expired and a slow step does not use up the next one's time.
-func runShutdownCleanupSteps(timeout time.Duration, steps []shutdownCleanupStep) {
-	for _, step := range steps {
-		if err := runShutdownWorkWithTimeout(timeout, step.run); err != nil {
-			step.logErr(err)
-		}
-	}
-}
-
-// standaloneServerHooks is what a standalone mode adds to its server. drain,
-// when set, runs first on SIGTERM: the node stops taking new work and
+// standaloneServerHooks lets a standalone mode run work that must bracket the
+// listener's lifetime: afterListen runs once the address is bound (resident
+// plugins reverse-proxy to it, so they start only then), beforeDrain runs
+// before the HTTP server drains (their overlay ingress goes away first).
+// drain, when set, runs first on SIGTERM: the node stops taking new work and
 // finishes what it has while everything keeps running.
 type standaloneServerHooks struct {
-	// listener, when set, is the port the caller bound already; it is
-	// served instead of binding addr.
-	listener net.Listener
-	drain    *nodeDrain
+	afterListen func()
+	beforeDrain func(context.Context)
+	drain       *nodeDrain
 }
 
 // startStandaloneServer runs a standalone HTTP server for proxy/transcode modes.
 // It listens on the given address, handles graceful shutdown on SIGTERM/SIGINT.
-func startStandaloneServer(addr string, handler http.Handler, appCancel context.CancelFunc, shutdownWork func(context.Context) error, hooks standaloneServerHooks) {
+func startStandaloneServer(mode, addr string, handler http.Handler, appCancel context.CancelFunc, shutdownWork func(context.Context) error, hooks standaloneServerHooks, opts tcpcongestion.Options) {
 	srv := &http.Server{
 		Addr:         addr,
 		Handler:      handler,
@@ -5351,9 +5130,13 @@ func startStandaloneServer(addr string, handler http.Handler, appCancel context.
 	}
 
 	errCh := make(chan error, 1)
-	listener := hooks.listener
+	// Bind before serving so the after-listen hook runs against a listener
+	// that exists.
+	var listener net.Listener
 	var listenErr error
-	if listener == nil {
+	if mode == "proxy" {
+		listener, _, listenErr = tcpcongestion.Listen(context.Background(), "tcp", addr, tcpcongestion.ListenerProxy, opts)
+	} else {
 		var config net.ListenConfig
 		listener, listenErr = config.Listen(context.Background(), "tcp", addr)
 	}
@@ -5367,6 +5150,9 @@ func startStandaloneServer(addr string, handler http.Handler, appCancel context.
 				errCh <- fmt.Errorf("HTTP server error: %w", err)
 			}
 		}()
+		if hooks.afterListen != nil {
+			hooks.afterListen()
+		}
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -5386,6 +5172,11 @@ func startStandaloneServer(addr string, handler http.Handler, appCancel context.
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if hooks.beforeDrain != nil {
+		drainCtx, drainCancel := context.WithTimeout(shutdownCtx, 10*time.Second)
+		hooks.beforeDrain(drainCtx)
+		drainCancel()
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("HTTP shutdown error", "error", err)
 	}
@@ -6271,40 +6062,6 @@ func directConnectionListener(result tcpcongestion.Result) directconn.Listener {
 	return directconn.Listener{Listener: result.Listener, Requested: result.Requested, Granted: result.Granted, State: result.State, Reason: result.Reason, Errno: result.Errno, SendBuffer: directconn.SendBuffer{Requested: result.SendBuffer.Requested, Granted: result.SendBuffer.Granted, State: result.SendBuffer.State, Reason: result.SendBuffer.Reason, Errno: result.SendBuffer.Errno}}
 }
 
-// newDirectCoordination builds direct-connection enrollment from cfg. With a
-// database, enrollments write their audit rows to db and check their login
-// session there after they write; with a user store provider they also check
-// that their household profile still exists. A build failure is logged and
-// returns nil: the server then runs without enrollment.
-func newDirectCoordination(ctx context.Context, db *pgxpool.Pool, users userstore.UserStoreProvider, cfg directconn.CoordinationConfig) *directconn.Coordination {
-	if db != nil {
-		cfg.Audit = directconn.NewEnrollmentAudit(db)
-		cfg.SessionActive = auth.NewSessionRepository(db).IsValid
-	}
-	if users != nil {
-		cfg.ProfileActive = profileExists(users)
-	}
-	coordination, err := directconn.NewCoordination(cfg)
-	if err != nil {
-		slog.ErrorContext(ctx, "direct connections: enrollment unavailable", "component", "directconn", "error", err)
-		return nil
-	}
-	if db != nil {
-		// Redis can still hold direct enrollments from before the v2 migration.
-		// Withdraw by session owner before attaching the engine. A newer
-		// enrollment for the same device belongs to its own session.
-		cleanup, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		ended, err := auth.NewAppKeyRepository(db).RetiredKeySessions(cleanup, directconn.EnrollmentLease)
-		if err != nil {
-			slog.WarnContext(ctx, "direct connections: could not read retired key sessions", "error", err)
-		} else {
-			auth.WithdrawSessions(cleanup, coordination, ended)
-		}
-	}
-	return coordination
-}
-
 // absAccountCreator adapts the admin handler for the ABS admin user routes.
 // It keeps the HTTP status of an account refusal, which the ABS adapter maps
 // to its own AdminError without importing the handler package.
@@ -6353,81 +6110,3 @@ type absAccountStatusError struct {
 func (e absAccountStatusError) Error() string { return e.message }
 
 func (e absAccountStatusError) AdminStatus() (int, string) { return e.status, e.message }
-
-// newDirectCoordinationStore builds the coordination store on a Redis client that
-// honors context deadlines at the socket, as the engine's client does. Every
-// coordination read and write, and each read of the revocation sweep, is bounded
-// by a context deadline, which a plain client does not enforce: it holds a
-// stalled connection for the URL's read timeout, which may be unlimited. Without
-// a Redis URL the store is the in-process memory store. The returned function
-// closes the client.
-func newDirectCoordinationStore(cfg config.RedisConfig, fence string) (directconn.CoordinationStore, func(), error) {
-	client, err := cache.NewDeadlineRedisClientForRole(cfg, "api")
-	if err != nil {
-		return nil, nil, fmt.Errorf("build coordination Redis client: %w", err)
-	}
-	closeClient := func() {
-		if client != nil {
-			_ = cache.CloseRedisClient(client)
-		}
-	}
-	return directconn.NewCoordinationStore(client, fence), closeClient, nil
-}
-
-// profileExists reports whether a household profile of an account still exists.
-// A store that returns no profile and no error means the profile was deleted.
-func profileExists(users userstore.UserStoreProvider) func(ctx context.Context, userID int, profileID string) (bool, error) {
-	return func(ctx context.Context, userID int, profileID string) (bool, error) {
-		store, err := users.ForUser(ctx, userID)
-		if err != nil {
-			return false, fmt.Errorf("open user store: %w", err)
-		}
-		profile, err := store.GetProfile(ctx, profileID)
-		if err != nil {
-			return false, fmt.Errorf("get profile: %w", err)
-		}
-		return profile != nil, nil
-	}
-}
-
-// accountSessionsRevoked is the hook that runs after every login session of an
-// account ended. It drops the account's cached Jellyfin-compatible sessions,
-// withdraws every direct-connection entry the account holds (direct may be nil
-// when enrollment is unavailable), then announces the revocation to the other
-// replicas.
-func accountSessionsRevoked(dropCompat func(userID int), direct *directconn.Coordination, announce func(ctx context.Context, userID int)) func(ctx context.Context, userID int) {
-	return func(ctx context.Context, userID int) {
-		dropCompat(userID)
-		if direct != nil {
-			direct.RevokeAccount(ctx, userID)
-		}
-		announce(ctx, userID)
-	}
-}
-
-// accountOtherSessionsRevoked is the hook that runs after a password change
-// signed the account out of its other login sessions. It drops the same
-// compatible sessions and announces the same event as accountSessionsRevoked,
-// but withdraws every direct-connection entry except the one that the kept
-// session issued for the device it was opened from. keptDevice reads that device
-// ID; when it fails or returns "", the hook withdraws every entry, so a read
-// failure never leaves a signed-out device enrolled.
-func accountOtherSessionsRevoked(
-	dropCompat func(userID int),
-	direct *directconn.Coordination,
-	announce func(ctx context.Context, userID int),
-	keptDevice func(ctx context.Context, userID int, sessionID string) (string, error),
-) func(ctx context.Context, userID int, keptSessionID string) {
-	return func(ctx context.Context, userID int, keptSessionID string) {
-		dropCompat(userID)
-		if direct != nil {
-			device, err := keptDevice(ctx, userID, keptSessionID)
-			if err != nil {
-				slog.WarnContext(ctx, "direct connections: kept session device unreadable, withdrawing every entry", "component", "directconn", "user_id", userID, "error", err)
-				device = ""
-			}
-			direct.RevokeAccountExceptSession(ctx, userID, keptSessionID, device)
-		}
-		announce(ctx, userID)
-	}
-}

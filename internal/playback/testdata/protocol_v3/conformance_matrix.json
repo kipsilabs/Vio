@@ -492,7 +492,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -714,10 +715,10 @@
       },
       "expected": {
         "outcome": "playable",
-        "delivery": "original_http",
-        "decision_reason": "validated_original_playback",
-        "plan_id": "plan:112292a396dba70825480f538c5e1ab3",
-        "plan_attempt_key": "v3:407f095ab06f0d06",
+        "delivery": "server_remux_progressive",
+        "decision_reason": "container_normalization",
+        "plan_id": "plan:03d3d4ece0c19ea961519c3e57fa857c",
+        "plan_attempt_key": "v3:d8fc69b0207dcaf7",
         "selected_tracks": {
           "audio": {
             "id": "file:42:audio:0",
@@ -1015,7 +1016,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -1211,7 +1213,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -2256,7 +2259,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -2483,7 +2487,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -3047,7 +3052,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -3282,7 +3288,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -4301,8 +4308,8 @@
         "outcome": "playable",
         "delivery": "server_remux_progressive",
         "decision_reason": "audio_adaptation",
-        "plan_id": "plan:4f78d95e9fdd6e085ec79506894da894",
-        "plan_attempt_key": "v3:4979cff59d1f3068",
+        "plan_id": "plan:26544ac16052fa5a2206b35eefc6c49a",
+        "plan_attempt_key": "v3:5935094d303fa65b",
         "selected_tracks": {
           "audio": {
             "id": "file:42:audio:0",
@@ -4588,7 +4595,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -5595,7 +5603,8 @@
           "subtitles": {
             "ass_styling_preserved": false,
             "bitmap_overlay": false,
-            "bitmap_sidecar": false
+            "bitmap_sidecar": false,
+            "reason": "inventory_unavailable"
           }
         },
         "available_qualities": [
@@ -7171,7 +7180,9 @@
             "authorized_media_origins_v1",
             "software_video_decode_v1",
             "plan_invalidated_v1",
-            "plan_source_duration_v1"
+            "default_audio_reconcile_response_v1",
+            "plan_source_duration_v1",
+            "audio_track_unverified_v1"
           ],
           "outcome": "adaptation_unavailable",
           "terminal": {

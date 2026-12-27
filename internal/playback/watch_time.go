@@ -54,10 +54,6 @@ type WatchTime struct {
 // state the player was in during it, which is the state the previous sample
 // reported.
 func (w *WatchTime) Observe(position float64, paused bool, now time.Time) {
-	w.observeAtRate(position, paused, now, watchTimeMaxRate)
-}
-
-func (w *WatchTime) observeAtRate(position float64, paused bool, now time.Time, maxRate float64) {
 	if position < 0 {
 		position = 0
 	}
@@ -86,7 +82,7 @@ func (w *WatchTime) observeAtRate(position float64, paused bool, now time.Time, 
 	if w.lastPaused {
 		w.PausedSeconds += elapsed
 	} else if advance := position - w.lastPosition; advance > 0 &&
-		advance <= elapsed*maxRate+watchTimeSlackSeconds {
+		advance <= elapsed*watchTimeMaxRate+watchTimeSlackSeconds {
 		w.PlayedSeconds += advance
 	}
 	// A rewind, or an advance too large to have been played, is a seek:

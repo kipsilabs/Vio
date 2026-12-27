@@ -5,14 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
@@ -76,6 +77,74 @@ func TestCompatWorkerHLSRouteAllowedHonorsHardExecutionBoundaries(t *testing.T) 
 			}
 			if got := compatWorkerHLSRouteAllowed(test.workload, policy); got != test.want {
 				t.Fatalf("compatWorkerHLSRouteAllowed() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+// A progressive remux is the last resort, offered only when a source that
+// needs a remux has no TranscodingUrl (#2645).
+func TestBuildPlaybackSourceHonorsProgressiveRemuxRoutingPolicy(t *testing.T) {
+	version := catalog.FileVersion{
+		FileID: 1, Container: "mkv", CodecVideo: "h264", CodecAudio: "aac",
+		VideoTracks: []models.VideoTrack{{Codec: "h264", Width: 1920, Height: 1080}},
+		AudioTracks: []models.AudioTrack{{Codec: "aac", Channels: 2, Default: true}},
+	}
+	profile := DeviceProfile{
+		DirectPlayProfiles: []DirectPlayProfile{{
+			Type: "Video", Container: "mp4", VideoCodec: "h264", AudioCodec: "aac",
+		}},
+		TranscodingProfiles: []TranscodingProfile{{
+			Type: "Video", Protocol: "hls", Container: "ts", VideoCodec: "h264", AudioCodec: "aac",
+		}},
+	}
+
+	tests := []struct {
+		name             string
+		execution        config.PlaybackExecutionPreference
+		egress           config.PlaybackEgressPreference
+		wantDirectStream bool
+	}{
+		{
+			name:      "API execution with API egress keeps progressive remux",
+			execution: config.PlaybackExecutionAPIOnly, egress: config.PlaybackEgressAPIOnly,
+			wantDirectStream: true,
+		},
+		{
+			name:      "transcode preference does not rewrite the requested Jellyfin transport",
+			execution: config.PlaybackExecutionPreferTranscode, egress: config.PlaybackEgressPreferProxy,
+			wantDirectStream: true,
+		},
+		{
+			name:      "worker execution with API egress offers no progressive remux",
+			execution: config.PlaybackExecutionWorkerOnly, egress: config.PlaybackEgressAPIOnly,
+			wantDirectStream: false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			policy := config.DefaultPlaybackRoutingPolicy()
+			policy.RemuxExecution = test.execution
+			policy.RemuxEgress = test.egress
+			handler := &PlaybackHandler{
+				codec:     NewResourceIDCodec(),
+				JWTSecret: "test-secret",
+				PlaybackConfig: func() config.PlaybackConfig {
+					return config.PlaybackConfig{Routing: policy}
+				},
+			}
+
+			source := handler.buildPlaybackSource("item", "play", version, profile, playbackInfoRequest{EnableTranscoding: new(false)}, true)
+			if source.SupportsDirectPlay {
+				t.Fatal("SupportsDirectPlay = true, want false for MKV source and MP4 profile")
+			}
+			if source.SupportsDirectStream != test.wantDirectStream {
+				t.Fatalf("SupportsDirectStream = %v, want %v", source.SupportsDirectStream, test.wantDirectStream)
+			}
+
+			dto := handler.mediaSourceDTO("item", "play", "", source)
+			if (dto.DirectStreamURL != "") != test.wantDirectStream {
+				t.Fatalf("DirectStreamURL = %q, advertised direct stream = %v", dto.DirectStreamURL, test.wantDirectStream)
 			}
 		})
 	}
@@ -157,89 +226,72 @@ func TestCompatChildHLSRoutesRequireBoundPolicyCompliantTransport(t *testing.T) 
 	}
 }
 
-// TestSourceSwitchReplacesTheUpstream covers a play that moves to another
-// version of its item with the same play method: the upstream session bound
-// to the first version's file must not serve the second.
-func TestSourceSwitchReplacesTheUpstream(t *testing.T) {
-	for _, method := range []string{"direct", "remux", "transcode"} {
+func TestEnsureUpstreamPlaybackClearsStaleHLSRouteOnMethodSwitch(t *testing.T) {
+	for _, method := range []string{"direct", "remux"} {
 		t.Run(method, func(t *testing.T) {
-			codec := NewResourceIDCodec()
-			first := testCompatSource(codec, testCompatVersion())
-			secondVersion := testCompatVersion()
-			secondVersion.FileID = 43
-			second := testCompatSource(codec, secondVersion)
+			source := testCompatSource(NewResourceIDCodec(), testCompatVersion())
+			recipe := playback.NewRecipeCard(7, "profile-1", source.FileID, "", playback.TranscodeOpts{SessionID: "old-upstream"})
+			assignment := playback.NodeRoutingAssignment{
+				Workload: string(noderouting.WorkloadVideoTranscode), Execution: string(noderouting.ExecutionAPI),
+				Egress: string(noderouting.EgressAPI),
+			}
 			store := NewPlaybackSessionStore(time.Hour, nil)
 			store.Put(PlaybackSession{
 				ID: "play-1", CompatToken: "compat-token", RouteItemID: "item-1",
-				UpstreamSessionID: "old-upstream", UpstreamPlayMethod: method, UpstreamMediaFileID: first.FileID,
-				MediaSources: []PlaybackMediaSource{first, second},
+				UpstreamSessionID: "old-upstream", UpstreamPlayMethod: "transcode",
+				MediaSources: []PlaybackMediaSource{source}, Recipe: &recipe, RoutingAssignment: &assignment,
 			})
 			manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
-				"old-upstream": {ID: "old-upstream", UserID: 7, ProfileID: "profile-1", MediaFileID: first.FileID, PlayMethod: compatPlayMethod(method), Position: 300},
+				"old-upstream": {ID: "old-upstream", UserID: 7, MediaFileID: source.FileID, PlayMethod: playback.PlayTranscode},
 			}}
 			handler := &PlaybackHandler{playbackStore: store, sessionMgr: manager, tm: playback.NewTranscodeManager()}
 
-			updated, err := handler.ensureUpstreamPlayback(t.Context(),
-				&Session{Token: "compat-token", StreamAppUserID: 7, ProfileID: "profile-1"}, "play-1", second, method)
+			updated, err := handler.ensureUpstreamPlayback(
+				t.Context(),
+				&Session{Token: "compat-token", StreamAppUserID: 7, ProfileID: "profile-1"},
+				"play-1", source, method,
+			)
 			if err != nil {
-				t.Fatalf("switch source: %v", err)
+				t.Fatalf("switch upstream method: %v", err)
 			}
-			if updated.UpstreamSessionID == "old-upstream" || updated.UpstreamMediaFileID != second.FileID {
-				t.Fatalf("upstream = %q for file %d, want a fresh session for file %d",
-					updated.UpstreamSessionID, updated.UpstreamMediaFileID, second.FileID)
+			if updated.UpstreamPlayMethod != method || updated.UpstreamSessionID == "old-upstream" {
+				t.Fatalf("updated upstream = %q/%q, want fresh %s session", updated.UpstreamPlayMethod, updated.UpstreamSessionID, method)
 			}
-			if started := manager.sessions[updated.UpstreamSessionID]; started == nil || started.MediaFileID != second.FileID {
-				t.Fatalf("started session = %+v, want one for file %d", started, second.FileID)
+			if updated.Recipe != nil || updated.RoutingAssignment != nil {
+				t.Fatalf("stale HLS route survived method switch: recipe=%#v assignment=%#v", updated.Recipe, updated.RoutingAssignment)
 			}
-			if !slices.Contains(manager.stopCalls, "old-upstream") {
-				t.Fatalf("stopped sessions = %v, want the first version's session stopped", manager.stopCalls)
-			}
-			if len(manager.detached) != 1 || manager.detached[0].session.ID != "old-upstream" ||
-				manager.detached[0].reason != playback.EndReasonReplaced {
-				t.Fatalf("detached ends = %+v, want the first version's session recorded as replaced", manager.detached)
-			}
-		})
-	}
-}
 
-// TestConcurrentVersionStartsAdoptOnlyTheSameFile covers two requests that
-// start one play with different versions at once: the one that loses the
-// attach may take over the winner's session only when it streams the version
-// the loser was asked for.
-func TestConcurrentVersionStartsAdoptOnlyTheSameFile(t *testing.T) {
-	codec := NewResourceIDCodec()
-	first := testCompatSource(codec, testCompatVersion())
-	secondVersion := testCompatVersion()
-	secondVersion.FileID = 43
-	second := testCompatSource(codec, secondVersion)
-	for _, tc := range []struct {
-		name      string
-		requested PlaybackMediaSource
-		wantAdopt bool
-	}{
-		{name: "same version adopts the winner", requested: first, wantAdopt: true},
-		{name: "other version refuses the winner", requested: second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := NewPlaybackSessionStore(time.Hour, nil)
-			store.Put(PlaybackSession{
-				ID: "play-1", CompatToken: "compat-token", RouteItemID: "item-1",
-				MediaSources: []PlaybackMediaSource{first, second},
-			})
-			manager := &racingStartSessionManager{store: store, winnerMethod: "direct", winnerFileID: first.FileID, winnerLocal: true}
-			handler := &PlaybackHandler{playbackStore: store, sessionMgr: manager, tm: playback.NewTranscodeManager()}
-
-			updated, err := handler.ensureUpstreamPlayback(t.Context(),
-				&Session{Token: "compat-token", StreamAppUserID: 7, ProfileID: "profile-1"}, "play-1", tc.requested, "direct")
-			if tc.wantAdopt {
-				if err != nil || updated.UpstreamSessionID != "upstream-winner" {
-					t.Fatalf("result = %+v, %v; want the winner adopted", updated, err)
-				}
-			} else if !errors.Is(err, errUpstreamReplaced) {
-				t.Fatalf("result = %v, want errUpstreamReplaced instead of adopting %+v", err, updated)
-			}
-			if !slices.Contains(manager.stopCalls, "upstream-started") {
-				t.Fatalf("stopped sessions = %v, want the losing start stopped", manager.stopCalls)
+			for _, endpoint := range []struct {
+				name    string
+				segment bool
+			}{
+				{name: "manifest"},
+				{name: "segment", segment: true},
+			} {
+				t.Run(endpoint.name, func(t *testing.T) {
+					request := httptest.NewRequest(http.MethodGet, "/Videos/item-1/hls/play-1/stream.m3u8", nil)
+					routeCtx := chi.NewRouteContext()
+					routeCtx.URLParams.Add("id", "item-1")
+					routeCtx.URLParams.Add("playlistId", "play-1")
+					if endpoint.segment {
+						routeCtx.URLParams.Add("segmentId", "0")
+						routeCtx.URLParams.Add("segmentContainer", "ts")
+					}
+					ctx := context.WithValue(t.Context(), chi.RouteCtxKey, routeCtx)
+					ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "compat-token", StreamAppUserID: 7})
+					recorder := httptest.NewRecorder()
+					if endpoint.segment {
+						handler.HandleHLSSegment(recorder, request.WithContext(ctx))
+					} else {
+						handler.HandleHLSManifest(recorder, request.WithContext(ctx))
+					}
+					if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"Error":"`+compatPlaybackRouteUnboundCode+`"`) {
+						t.Fatalf("child response = %d %s, want unbound-route conflict", recorder.Code, recorder.Body.String())
+					}
+					if manager.startCalls != 1 {
+						t.Fatalf("upstream starts = %d, want only the method-switch start", manager.startCalls)
+					}
+				})
 			}
 		})
 	}

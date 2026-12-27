@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Silo-Server/silo-server/internal/ai/jobrunner"
 	"github.com/Silo-Server/silo-server/internal/ai/llm"
 	aitranslate "github.com/Silo-Server/silo-server/internal/ai/translate"
 	"github.com/Silo-Server/silo-server/internal/ai/usage"
@@ -75,17 +74,7 @@ func (t *LLMTranslator) Translate(ctx context.Context, req TranslateRequest, onB
 	srcName := aitranslate.LanguageDisplayName(req.SourceLanguage)
 	tgtName := aitranslate.LanguageDisplayName(req.TargetLanguage)
 
-	// Between two provider calls the job hands its AI slot to jobs queued
-	// behind it, so a long translation cannot hold the shared bound for its
-	// whole length. Yield only acts inside a dispatched job.
-	calls := 0
 	chat := func(ctx context.Context, system, user string) (string, error) {
-		if calls > 0 {
-			if err := jobrunner.Yield(ctx); err != nil {
-				return "", err
-			}
-		}
-		calls++
 		messages := []llm.Message{
 			{Role: "system", Content: system},
 			{Role: "user", Content: user},

@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/Silo-Server/silo-server/internal/settingscontract"
-	"github.com/Silo-Server/silo-server/internal/settingsresolve"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -28,8 +26,6 @@ type preferenceSettingsExecutor interface {
 type preferenceSettingsTx struct {
 	exec   preferenceSettingsExecutor
 	userID int
-	// defaults is the store's administrator defaults (adminDefaults).
-	defaults settingsresolve.ServerSettings
 }
 
 var _ userstore.PreferenceSettingsTransactioner = (*PostgresUserStore)(nil)
@@ -73,7 +69,7 @@ func (s *PostgresUserStore) WithPreferenceSettingsTransaction(
 		return fmt.Errorf("locking preference settings transaction: %w", err)
 	}
 
-	if err := fn(&preferenceSettingsTx{exec: tx, userID: s.userID, defaults: s.adminDefaults}); err != nil {
+	if err := fn(&preferenceSettingsTx{exec: tx, userID: s.userID}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -96,23 +92,6 @@ func (tx *preferenceSettingsTx) GetProfile(ctx context.Context, id string) (*use
 	return getProfile(ctx, tx.exec, tx.userID, id)
 }
 
-func (tx *preferenceSettingsTx) ListProfileNames(ctx context.Context) ([]userstore.ProfileName, error) {
-	rows, err := tx.exec.Query(ctx, "SELECT id, name FROM user_profiles WHERE user_id = $1 ORDER BY created_at, id", tx.userID)
-	if err != nil {
-		return nil, fmt.Errorf("listing profile names: %w", err)
-	}
-	defer rows.Close()
-	var out []userstore.ProfileName
-	for rows.Next() {
-		var p userstore.ProfileName
-		if err := rows.Scan(&p.ID, &p.Name); err != nil {
-			return nil, fmt.Errorf("scanning profile name: %w", err)
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
 func (tx *preferenceSettingsTx) ListProfileIDs(ctx context.Context) ([]string, error) {
 	rows, err := tx.exec.Query(ctx,
 		"SELECT id FROM user_profiles WHERE user_id = $1 ORDER BY created_at, id", tx.userID)
@@ -129,12 +108,6 @@ func (tx *preferenceSettingsTx) ListProfileIDs(ctx context.Context) ([]string, e
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
-}
-
-func (tx *preferenceSettingsTx) NewProfileSubtitles(ctx context.Context) (string, error) {
-	var raw string
-	err := tx.exec.QueryRow(ctx, "SELECT COALESCE((SELECT value FROM server_settings WHERE key = $1), '')", settingscontract.NewProfileSubtitlesKey).Scan(&raw)
-	return raw, err
 }
 
 func (tx *preferenceSettingsTx) CreateProfile(ctx context.Context, profile userstore.Profile) error {
@@ -257,11 +230,11 @@ func (tx *preferenceSettingsTx) UpsertSettingValue(
 	id userstore.SettingIdentity,
 	value json.RawMessage,
 ) (*userstore.SettingValue, error) {
-	return upsertSettingValue(ctx, tx.exec, tx.userID, tx.defaults, id, value)
+	return upsertSettingValue(ctx, tx.exec, tx.userID, id, value)
 }
 
 func (tx *preferenceSettingsTx) DeleteSettingValue(ctx context.Context, id userstore.SettingIdentity) (bool, error) {
-	return deleteSettingValue(ctx, tx.exec, tx.userID, tx.defaults, id)
+	return deleteSettingValue(ctx, tx.exec, tx.userID, id)
 }
 
 func (tx *preferenceSettingsTx) CheckProfilePINRevision(ctx context.Context, id string, revision int64) (bool, error) {

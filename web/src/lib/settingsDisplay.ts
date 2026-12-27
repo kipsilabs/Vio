@@ -4,7 +4,7 @@ import {
   type SettingKey,
 } from "@/lib/settingsContract";
 import { formatBitrateKbps } from "@/lib/bitrateOptions";
-import { languageOptionsFor, languagePickerValue, type SettingOption } from "@/lib/languageOptions";
+import { languageOptionsFor, type SettingOption } from "@/lib/languageOptions";
 import { t } from "@/i18n";
 import { settingOptionLabel, settingUnsetLabel } from "@/lib/settingsText";
 
@@ -51,18 +51,10 @@ export function controlKindFor(definition: SettingDisplay): SettingControlKind {
   return "text";
 }
 
-/**
- * Whether a definition is edited through a bespoke panel or the raw value
- * editor rather than an inline control.
- *
- * An open string (a time zone name, a channel id, custom CSS) is one of them:
- * the contract lists no members for a select to offer, so an inline select
- * would be empty and would show a stored value as blank.
- */
+/** Whether a definition is edited through a bespoke panel or raw JSON. */
 export function isStructuredSetting(definition: SettingDisplay | null): boolean {
   if (!definition) return true;
-  if (definition.type === "object" || controlKindFor(definition) === "panel") return true;
-  return definition.type === "string" && !definition.values?.length;
+  return definition.type === "object" || controlKindFor(definition) === "panel";
 }
 
 /**
@@ -106,7 +98,6 @@ export function formatSettingValue(key: string, value: string | null | undefined
     return value === "true" ? t("web.settings.value.enabled") : t("web.settings.value.disabled");
   }
   if (definition.type === "language_tag") {
-    value = languagePickerValue(definition.key, value);
     const match = languageOptionsFor(definition.key, value).find(
       (option) => option.value === (value ?? ""),
     );
@@ -189,7 +180,6 @@ export function deviceSettingKeysForRevision(revision: number | undefined): Sett
     const definition = SETTING_DEFINITIONS[key];
     const scopeIndex = definition.scopes.indexOf("profile_device");
     return (
-      revision >= definition.introducedIn &&
       scopeIndex >= 0 &&
       (definition.scopeIntroducedIn[scopeIndex] ?? Number.POSITIVE_INFINITY) <= revision
     );

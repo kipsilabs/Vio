@@ -84,7 +84,6 @@ func (h *AdminPlaybackControlHandler) UseControlRelay(relay *playback.ControlRel
 		return
 	}
 	relay.Handle(h.ServeRelayed)
-	relay.ObserveReady(h.playback.controlConnectionRecorded)
 	h.relay = relay
 }
 

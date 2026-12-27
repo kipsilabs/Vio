@@ -174,7 +174,8 @@ func runtimeOf(installation *Installation) installationRuntime {
 func (s *Service) reconcileLifecycle(ctx context.Context, force bool) {
 	changed := s.reconcileInstallations(ctx)
 	if !changed && !force {
-		// Reconcile retries a resident whose manifest was unavailable.
+		// The proxy host gate and identity can change independently of plugin
+		// rows. Reconcile also retries a resident whose manifest was unavailable.
 		s.resident.Reconcile(ctx)
 	}
 	s.runLifecycleHooks(ctx, changed || force)

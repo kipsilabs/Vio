@@ -1,5 +1,5 @@
 import type { EpisodeListItem } from "@/api/types";
-import { useItemEpisodes, useSeasonEpisodes } from "@/hooks/queries/episodes";
+import { useItemEpisodes } from "@/hooks/queries/episodes";
 
 /**
  * The episodes playback picks from, for a list read under `libraryId`.
@@ -11,33 +11,15 @@ import { useItemEpisodes, useSeasonEpisodes } from "@/hooks/queries/episodes";
  * if it fails), and `episodes` falls back to the scoped list meanwhile.
  */
 export function useEpisodePlaybackList(
-  itemOrSeriesId: string | undefined,
-  libraryOrSeason: number | undefined,
-  episodesOrLibrary: EpisodeListItem[] | number | undefined,
-  maybeEpisodes?: EpisodeListItem[],
+  itemId: string | undefined,
+  libraryId: number | undefined,
+  episodes: EpisodeListItem[],
 ) {
-  const oldShape = Array.isArray(episodesOrLibrary);
-  const episodes = oldShape ? episodesOrLibrary : (maybeEpisodes ?? []);
-  const libraryId = oldShape ? libraryOrSeason : (episodesOrLibrary as number | undefined);
   const needsUnscopedFiles =
     libraryId !== undefined && episodes.some((episode) => (episode.files?.length ?? 0) === 0);
-  const oldQuery = useItemEpisodes(oldShape && needsUnscopedFiles ? itemOrSeriesId : undefined);
-  const seasonQuery = useSeasonEpisodes(
-    !oldShape && needsUnscopedFiles ? itemOrSeriesId : undefined,
-    !oldShape ? ((libraryOrSeason ?? 0) as number) : 0,
-  );
-  if (oldShape) {
-    return {
-      episodes: (needsUnscopedFiles ? oldQuery.data?.episodes : undefined) ?? episodes,
-      pending: needsUnscopedFiles && !oldQuery.data,
-    };
-  }
+  const { data } = useItemEpisodes(needsUnscopedFiles ? itemId : undefined);
   return {
-    episodes: (needsUnscopedFiles ? seasonQuery.data?.episodes : undefined) ?? episodes,
-    pending: needsUnscopedFiles && !seasonQuery.data,
-    retry:
-      needsUnscopedFiles && !seasonQuery.data && seasonQuery.isError
-        ? () => void seasonQuery.refetch()
-        : undefined,
+    episodes: (needsUnscopedFiles ? data?.episodes : undefined) ?? episodes,
+    pending: needsUnscopedFiles && !data,
   };
 }

@@ -19,7 +19,7 @@ it.each(["profile", "close"])(
       apiBaseUrl: "/api/v1",
       getAccessToken: () => "synthetic",
       getProfileId: () => profile,
-      getDeviceHeaders: () => ({ "X-Silo-Device-Id": "synthetic-device" }),
+      getDeviceId: () => "synthetic-device",
     };
     let finish!: (value: unknown) => void;
     const pending = new Promise((resolve) => {
@@ -82,7 +82,7 @@ it("hands the stored subtitle, including its pending sync, to the player", async
     apiBaseUrl: "/api/v1",
     getAccessToken: () => "synthetic",
     getProfileId: () => "profile-1",
-    getDeviceHeaders: () => ({ "X-Silo-Device-Id": "synthetic-device" }),
+    getDeviceId: () => "synthetic-device",
   };
   const subtitle = {
     id: "7",

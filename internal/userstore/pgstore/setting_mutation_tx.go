@@ -7,16 +7,14 @@ import (
 	"hash/fnv"
 	"strconv"
 
-	"github.com/Silo-Server/silo-server/internal/settingsresolve"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 const settingMutationAdvisoryClass int32 = 0x534d5554 // "SMUT"
 
 type postgresSettingMutationWriter struct {
-	exec     preferenceSettingsExecutor
-	userID   int
-	defaults settingsresolve.ServerSettings
+	exec   preferenceSettingsExecutor
+	userID int
 }
 
 var _ userstore.SettingMutationTransactioner = (*PostgresUserStore)(nil)
@@ -52,7 +50,7 @@ func (s *PostgresUserStore) WithSettingMutationTransaction(
 		}
 	}
 
-	writer := &postgresSettingMutationWriter{exec: tx, userID: s.userID, defaults: s.adminDefaults}
+	writer := &postgresSettingMutationWriter{exec: tx, userID: s.userID}
 	if err := fn(writer); err != nil {
 		return err
 	}
@@ -74,14 +72,14 @@ func (w *postgresSettingMutationWriter) UpsertSettingValue(
 	id userstore.SettingIdentity,
 	value json.RawMessage,
 ) (*userstore.SettingValue, error) {
-	return upsertSettingValue(ctx, w.exec, w.userID, w.defaults, id, value)
+	return upsertSettingValue(ctx, w.exec, w.userID, id, value)
 }
 
 func (w *postgresSettingMutationWriter) DeleteSettingValue(
 	ctx context.Context,
 	id userstore.SettingIdentity,
 ) (bool, error) {
-	return deleteSettingValue(ctx, w.exec, w.userID, w.defaults, id)
+	return deleteSettingValue(ctx, w.exec, w.userID, id)
 }
 
 func (w *postgresSettingMutationWriter) UpdateProfile(
@@ -98,7 +96,7 @@ func (w *postgresSettingMutationWriter) CompareAndSetSettingValue(
 	value json.RawMessage,
 	expectedRevision int64,
 ) (*userstore.SettingValue, error) {
-	return compareAndSetSettingValue(ctx, w.exec, w.userID, w.defaults, id, value, expectedRevision)
+	return compareAndSetSettingValue(ctx, w.exec, w.userID, id, value, expectedRevision)
 }
 
 func (w *postgresSettingMutationWriter) GetSettingMutation(

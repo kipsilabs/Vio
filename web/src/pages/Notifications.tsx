@@ -2,8 +2,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { notificationScope } from "@/api/v2/notifications";
 import { Fragment, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
-import { CheckCheck, Settings2 } from "lucide-react";
-import { PageHeader } from "@/components/page/PageHeader";
+import { Bell, CheckCheck, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -220,52 +219,31 @@ function NotificationsPage() {
   );
 
   return (
-    <div className="py-4 sm:py-6">
-      <PageHeader
-        className="mb-6"
-        title={t("web.notifications.inbox.title")}
-        actions={
-          <>
-            {!showSeries && (unreadCount ?? 0) > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground"
-                onClick={() => void markDisplayedRead()}
-                disabled={markAllRead.isPending || markAllRead.isError || !cutoff}
-              >
-                <CheckCheck className="h-4 w-4" />
-                {t("web.notifications.inbox.markAllRead")}
-              </Button>
-            )}
-            <NotificationPreferencesPopover
-              open={preferencesOpen}
-              onOpenChange={setPreferencesOpen}
-              onSeeSeries={openSeries}
-            />
-          </>
-        }
-      />
-
-      <div className="max-w-5xl">
-        {showSeries ? (
-          <NotifiedSeriesList
-            switcher={switcher}
-            canMute={capability?.series?.mute === true}
-            canBulkMute={capability?.series?.bulk_mute === true}
+    <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
+      <div className="mb-6 flex flex-wrap items-center gap-3">
+        <h1 className="flex items-center gap-2.5 text-2xl font-semibold sm:text-3xl">
+          <Bell className="h-6 w-6 sm:h-7 sm:w-7" />
+          {t("web.notifications.inbox.title")}
+        </h1>
+        <div className="ms-auto flex items-center gap-2">
+          {!showSeries && (unreadCount ?? 0) > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={() => void markDisplayedRead()}
+              disabled={markAllRead.isPending || markAllRead.isError || !cutoff}
+            >
+              <CheckCheck className="h-4 w-4" />
+              {t("web.notifications.inbox.markAllRead")}
+            </Button>
+          )}
+          <NotificationPreferencesPopover
+            open={preferencesOpen}
+            onOpenChange={setPreferencesOpen}
+            onSeeSeries={openSeries}
           />
-        ) : (
-          <NotificationInbox
-            switcher={switcher}
-            status={statusFilter}
-            onStatusChange={setStatusFilter}
-            list={list}
-            unreadCount={unreadCount}
-            markAllRead={markAllRead}
-            canMuteSeries={capability?.series?.bulk_mute === true}
-            onOpenSeries={openSeries}
-          />
-        )}
+        </div>
       </div>
 
       {showSeries ? (

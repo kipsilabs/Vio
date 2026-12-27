@@ -29,13 +29,6 @@ type mediaTitleResolver interface {
 	GetMediaTitles(ctx context.Context, mediaItemIDs []string) (map[string]MediaTitles, error)
 }
 
-func mediaTitleBudget(ctx context.Context) time.Duration {
-	if deadline, ok := ctx.Deadline(); ok {
-		return min(mediaTitleLookupTimeout, time.Until(deadline)/2)
-	}
-	return mediaTitleLookupTimeout
-}
-
 // mediaTitles loads display titles by media item id. A lookup failure is
 // logged and the events go out with their IDs alone, as they did before
 // titles were sent. The lookup takes at most half of the time ctx has left,
@@ -45,7 +38,11 @@ func (s *Service) mediaTitles(ctx context.Context, mediaItemIDs []string) map[st
 	if !ok || len(mediaItemIDs) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, mediaTitleBudget(ctx))
+	timeout := mediaTitleLookupTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline)/2)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	titles, err := resolver.GetMediaTitles(ctx, mediaItemIDs)
 	if err != nil {
@@ -67,12 +64,13 @@ func titlesFor(titles map[string]MediaTitles, mediaItemID, kind string) (MediaTi
 	return found, true
 }
 
-// A batch shares a single detached catalog read, even when its events join
-// different provider queues. Each dispatch decides how long it can wait.
-func (s *Service) startMediaTitles(ctx context.Context, ids []string) func() map[string]MediaTitles {
-	result := make(chan map[string]MediaTitles, 1)
-	go func() { result <- s.mediaTitles(context.WithoutCancel(ctx), ids) }()
-	return sync.OnceValue(func() map[string]MediaTitles { return <-result })
+// withScrobbleTitles fills the display titles of a playback event that does
+// not carry them yet.
+func (s *Service) withScrobbleTitles(ctx context.Context, event ScrobbleEvent) ScrobbleEvent {
+	if event.Title != "" || event.MediaItemID == "" {
+		return event
+	}
+	return scrobbleWithTitles(event, s.mediaTitles(ctx, []string{event.MediaItemID}))
 }
 
 // scrobbleWithTitles fills event's display titles from titles when it does not
@@ -94,29 +92,28 @@ func scrobbleWithTitles(event ScrobbleEvent, titles map[string]MediaTitles) Scro
 // ordered dispatch queue, so lookups for queued events overlap instead of
 // each waiting for the previous event's turn.
 func (s *Service) startScrobbleTitles(ctx context.Context, event ScrobbleEvent) func() ScrobbleEvent {
-	if event.Title != "" || event.MediaItemID == "" {
-		return func() ScrobbleEvent { return event }
-	}
-	titles := s.startMediaTitles(ctx, []string{event.MediaItemID})
-	return func() ScrobbleEvent { return scrobbleWithTitles(event, titles()) }
+	ctx = context.WithoutCancel(ctx)
+	result := make(chan ScrobbleEvent, 1)
+	go func() { result <- s.withScrobbleTitles(ctx, event) }()
+	return sync.OnceValue(func() ScrobbleEvent { return <-result })
 }
 
-// Keep at least half the dispatch deadline for provider work, even when
-// the optional lookup is shared with a caller that has more time.
+// titledWithin returns titled() if it finishes within half of the time left
+// before ctx's deadline, and event without titles otherwise. A confirmed stop
+// has already claimed its delivery and must keep its deadline for the
+// provider call; the lookup itself carries on and is shared through titled.
 func titledWithin(ctx context.Context, titled func() ScrobbleEvent, event ScrobbleEvent) ScrobbleEvent {
-	budget := mediaTitleBudget(ctx)
-	if budget <= 0 || ctx.Err() != nil {
-		return event
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return titled()
 	}
 	result := make(chan ScrobbleEvent, 1)
 	go func() { result <- titled() }()
-	timer := time.NewTimer(budget)
+	timer := time.NewTimer(time.Until(deadline) / 2)
 	defer timer.Stop()
 	select {
 	case titledEvent := <-result:
 		return titledEvent
-	case <-ctx.Done():
-		return event
 	case <-timer.C:
 		return event
 	}

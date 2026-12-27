@@ -1,7 +1,6 @@
 import { Fragment, useId, type ReactNode, type Ref } from "react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { keepToastsAbove } from "@/lib/toastClearance";
 import { useT, type MessageKey } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { SelectCheckbox } from "./SelectCheckbox";
@@ -76,10 +75,7 @@ export function SelectModeBar({
   const tooMany = count > limit;
   const disabled = busy || count === 0 || tooMany;
   return (
-    <div
-      ref={keepToastsAbove}
-      className="pointer-events-none fixed inset-x-0 bottom-(--playback-bar-clearance,0px) z-30 flex flex-col items-center gap-1.5 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] lg:start-[240px]"
-    >
+    <div className="pointer-events-none fixed inset-x-0 bottom-(--playback-bar-clearance,0px) z-30 flex flex-col items-center gap-1.5 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] lg:start-[240px]">
       <div
         role="group"
         aria-label={t(text.group)}

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -98,6 +99,7 @@ func seedBoxSetPageCollection(t *testing.T) (*ItemsHandler, string) {
 		userData:     &mockUserDataService{},
 		codec:        codec,
 		mapper:       newMapper(codec, &config.Config{}),
+		images:       NewImageCache(time.Hour, time.Now),
 		collections:  collections,
 		browseRepo:   browse,
 		accessFilter: viewer,

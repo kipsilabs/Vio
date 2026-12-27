@@ -477,15 +477,6 @@ export default function HeroBanner({
                 {episodeTitle}
               </p>
             )}
-            {episodeTitle && (
-              <p
-                className="bidi-text mb-4 text-lg font-semibold text-balance wrap-anywhere text-white/90 sm:text-xl lg:text-2xl"
-                data-cursive={hasArabicScript(episodeTitle) || undefined}
-                style={{ textShadow: "var(--hero-text-shadow, none)" }}
-              >
-                {episodeTitle}
-              </p>
-            )}
             {metadata.length > 0 && (
               <div className="hero-meta-track mb-5 text-white/85">
                 {metadata.map((entry) =>
@@ -525,7 +516,6 @@ export default function HeroBanner({
               </Link>
               <ViewTransitionLink
                 to={buildItemHref({ contentId: current.content_id, libraryId })}
-                itemType={current.type}
                 className="pill pill-glass transition-colors duration-(--duration-fast)"
               >
                 <Info className="h-4 w-4" />

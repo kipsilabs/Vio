@@ -387,3 +387,10 @@ export function getDefaultQuerySortOrder(field?: string | null): QuerySortOrder 
   }
   return QUERY_SORT_OPTION_MAP.get(normalized)?.defaultOrder ?? "desc";
 }
+
+export function isPersonalizedQuerySortField(field?: string | null): boolean {
+  const normalized = normalizeQuerySortField(field);
+  return normalized != null && normalized !== "relevance"
+    ? (QUERY_SORT_OPTION_MAP.get(normalized)?.personalized ?? false)
+    : false;
+}

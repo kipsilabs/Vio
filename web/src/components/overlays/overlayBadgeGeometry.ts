@@ -3,12 +3,11 @@ import type { CSSProperties } from "react";
 import { WORDMARK_TEXT, badgeFontWeight, formatOverlayLines } from "@/lib/overlays";
 import type {
   OverlayData,
+  OverlayDef,
   OverlayIconId,
   OverlayItemConfig,
   OverlayPreset,
   OverlayShadow,
-  RenderableOverlay,
-  OverlayId,
 } from "@/lib/overlays";
 
 import {
@@ -53,7 +52,7 @@ export const POSTER_VARS = {
 export type Rail = "left" | "right";
 
 export interface ResolvedBadge {
-  def: RenderableOverlay["def"];
+  def: OverlayDef;
   label: string;
   formatLines: string[];
   accentColor: string | undefined;
@@ -139,14 +138,11 @@ export function applyLegacyPosterScale(
   }
 }
 
-// imageOnly draws a custom overlay's default image in place of the whole
-// badge, the way a value image replaces it, rather than beside a label.
 export function resolveBadge(
-  def: RenderableOverlay["def"],
+  def: OverlayDef,
   data: OverlayData,
   preset: OverlayPreset,
   config: OverlayItemConfig | undefined,
-  imageOnly = false,
 ): ResolvedBadge | null {
   const label = def.getValue(data);
   if (!label) return null;
@@ -156,19 +152,16 @@ export function resolveBadge(
     def.iconCapable && candidateIcon !== null && (config?.showIcon ?? preset.preferIcon);
   const valueKey = def.getValueKey?.(data) ?? null;
   const score = def.getScore?.(data) ?? null;
-  const valueImage =
-    (valueKey !== null && config?.valueImages?.[valueKey]) ||
-    (imageOnly ? (config?.image ?? null) : null);
   return {
     def,
     label,
-    formatLines: formatOverlayLines(def.id as OverlayId, data),
+    formatLines: formatOverlayLines(def.id, data),
     // The viewer's own accent wins; a data-driven accent (amber for a title
     // that needs attention) comes before the badge's default.
     accentColor: config?.accentColor ?? def.getAccent?.(data) ?? def.defaultAccent,
     iconId: showIcon ? candidateIcon : null,
-    image: imageOnly ? null : (config?.image ?? null),
-    valueImage,
+    image: config?.image ?? null,
+    valueImage: (valueKey !== null && config?.valueImages?.[valueKey]) || null,
     valueKey,
     sourceMark: def.sourceMark && score !== null ? def.sourceMark : null,
     score,

@@ -8,7 +8,6 @@ export interface NativeOriginalSupport {
   containers: string[];
   videoCodecs: string[];
   audioCodecs: string[];
-  h264High10?: boolean;
 }
 
 export type OriginalPlaybackRoute =
@@ -73,60 +72,6 @@ export function engineTransferForPlan(plan: PlanV3): EngineTransfer | null {
   }
 }
 
-function isAbsoluteUrl(url: string): boolean {
-  return url.startsWith("http://") || url.startsWith("https://");
-}
-
-/**
- * The URL the engine stripes range reads on, or undefined for the stock
- * source. The server names it in `parallel_range_url`; a plan without one is
- * never striped.
- */
-function parallelRangeUrlFor(
-  plan: PlanV3,
-  streamUrl: string,
-  navigationProtocol: string,
-): string | undefined {
-  const named = plan.stream.parallel_range_url;
-  if (!named) return undefined;
-  if (!isAbsoluteUrl(named)) {
-    return !isAbsoluteUrl(streamUrl) && navigationProtocol === "http/1.1" ? streamUrl : undefined;
-  }
-  if (named === plan.stream.url) return streamUrl;
-  try {
-    new URL(named);
-  } catch {
-    return undefined;
-  }
-  return named;
-}
-
-/** The protocol the page's origin answers on. */
-export function pageOriginProtocol(
-  navigationProtocol: string,
-  resources: readonly {
-    name: string;
-    nextHopProtocol: string;
-    startTime: number;
-    redirectStart: number;
-  }[],
-  origin: string,
-): string {
-  if (navigationProtocol !== "") return navigationProtocol;
-  let newest: { nextHopProtocol: string; startTime: number } | undefined;
-  for (const resource of resources) {
-    if (resource.nextHopProtocol === "" || resource.redirectStart > 0) continue;
-    if (newest && resource.startTime <= newest.startTime) continue;
-    try {
-      if (new URL(resource.name).origin !== origin) continue;
-    } catch {
-      continue;
-    }
-    newest = resource;
-  }
-  return newest?.nextHopProtocol ?? "";
-}
-
 function unsupported(message: string): OriginalPlaybackRoute {
   return { kind: "unsupported", failure: { classification: ENGINE_UNSUPPORTED_SOURCE, message } };
 }
@@ -147,42 +92,30 @@ export function resolveOriginalPlaybackRoute(input: {
   native: NativeOriginalSupport;
   engine: EngineCapabilities | null;
   audioTracks: readonly PlayerAudioTrack[];
-  /** The protocol the page's origin answers on (see `pageOriginProtocol`); empty when unknown. */
-  navigationProtocol?: string;
 }): OriginalPlaybackRoute {
   const { plan, streamUrl, native, engine, audioTracks } = input;
-  const parallelRangeUrl = parallelRangeUrlFor(plan, streamUrl, input.navigationProtocol ?? "");
   const container = lower(plan.source.container || plan.stream.container);
   const videoCodec = lower(plan.effective_recipe.video_codec || plan.source.video_codec);
   const audioCodec = lower(plan.effective_recipe.audio_codec || plan.source.audio_codec);
   const defaultOrdinal = containerDefaultAudioOrdinal(audioTracks);
   const audioOrdinal = plan.selected_tracks.audio?.index ?? defaultOrdinal;
   const transfer = engineTransferForPlan(plan);
-  const high10 = videoCodec === "h264" && plan.source.bit_depth === 10;
 
-  // Native Dolby Vision is independent of base-layer compatibility (notably
-  // Profile 5). A promised native presentation must never fall through to
-  // an engine which discards its RPU.
+  // An HDR original the plan validated for this display plays natively, in
+  // HDR; the engine would tone-map it down to SDR.
   const claims = plan.claims.video;
-  const managed = plan.decision_reason === "client_managed_dynamic_range";
   const nativeRange =
-    !managed &&
-    (claims.dolby_vision ||
-      transfer === "sdr" ||
-      (transfer === "hlg" && claims.hlg) ||
-      (transfer === "pq" && (claims.hdr10 || claims.hdr10_plus)));
+    transfer === "sdr" ||
+    (transfer === "hlg" && claims.hlg) ||
+    (transfer === "pq" && (claims.hdr10 || claims.hdr10_plus || claims.dolby_vision));
   const nativePlays =
     native.containers.includes(container) &&
     native.videoCodecs.includes(videoCodec) &&
-    (!high10 || native.h264High10) &&
     nativeRange &&
     (audioCodec === "" || native.audioCodecs.includes(audioCodec)) &&
     audioOrdinal === defaultOrdinal;
   if (nativePlays) return { kind: "native" };
 
-  if (claims.dolby_vision) {
-    return unsupported("The selected tracks cannot play with native Dolby Vision.");
-  }
   if (!engine) return unsupported("The browser cannot play this file as it is.");
   if (!engine.containers.includes(container)) {
     return unsupported(`The browser engine cannot read ${container || "this"} containers.`);
@@ -196,9 +129,6 @@ export function resolveOriginalPlaybackRoute(input: {
   if (transfer === null) {
     return unsupported("The browser engine cannot present this dynamic range.");
   }
-  if ((high10 || transfer !== "sdr") && !engine.hdrVideoCodecs?.includes(videoCodec)) {
-    return unsupported("The browser decoder cannot handle this video profile.");
-  }
   if (transfer !== "sdr" && !engine.hdr) {
     return unsupported("HDR needs a working WebGPU presenter, which this browser does not have.");
   }
@@ -207,7 +137,6 @@ export function resolveOriginalPlaybackRoute(input: {
     kind: "engine",
     source: {
       url: streamUrl,
-      ...(parallelRangeUrl ? { parallelRangeUrl } : {}),
       headers: plan.stream.headers ?? {},
       container,
       durationSeconds: plan.source.duration_seconds ?? null,
@@ -217,8 +146,6 @@ export function resolveOriginalPlaybackRoute(input: {
         width: plan.source.width ?? 0,
         height: plan.source.height ?? 0,
         transfer,
-        transferUnknown: lower(plan.source.dynamic_range) === "hdr_unknown",
-        output: transfer !== "sdr" && engine.hdrOutput ? "hdr" : "sdr",
         stripDolbyVision: lower(plan.source.dynamic_range) === "dolby_vision",
       },
       audio:

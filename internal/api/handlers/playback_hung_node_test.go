@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 )
 
@@ -37,14 +39,9 @@ type hungNode struct {
 	released chan struct{}
 }
 
-func newHungNode(t *testing.T, freezeAt string, freezeDuringBody bool) *hungNode {
+func newHungNode(t *testing.T, freezeAt string) *hungNode {
 	t.Helper()
-	node := &hungNode{
-		freezeAt:         freezeAt,
-		freezeDuringBody: freezeDuringBody,
-		arrival:          make(chan struct{}),
-		released:         make(chan struct{}),
-	}
+	node := &hungNode{freezeAt: freezeAt, arrival: make(chan struct{}), released: make(chan struct{})}
 	node.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		segment := strings.TrimPrefix(r.URL.Path, "/transcode/"+rehomeTestTransport+"/segment/")
 		node.mu.Lock()
@@ -162,11 +159,10 @@ func fetchSegment(t *testing.T, api *httptest.Server, f *rehomeFixture, name str
 // numbering must continue at the requested segment, the frozen node must stop
 // being selected, and it must be told to drop the transport.
 func TestRelayMovesTranscodeOffHungNode(t *testing.T) {
-	t.Parallel()
 	for _, phase := range []string{"headers", "body"} {
 		t.Run(phase, func(t *testing.T) {
-			t.Parallel()
-			hung := newHungNode(t, "seg_00003.ts", phase == "body")
+			hung := newHungNode(t, "seg_00003.ts")
+			hung.freezeDuringBody = phase == "body"
 			healthy := newFakeRehomeNode(t, false)
 			f := newRehomeFixture(t, []*nodepool.Node{
 				pooledNode(1, hung.server.URL),
@@ -226,5 +222,80 @@ func TestRelayMovesTranscodeOffHungNode(t *testing.T) {
 				t.Fatalf("starts on the healthy node = %d, want 1", got)
 			}
 		})
+	}
+}
+
+// TestRelayFailsPromptlyWhenNoNodeReplacesHungNode covers a deployment with
+// nowhere to move: worker_only with a single node. The relay must answer 502
+// once the node is found hung instead of holding the request until the player
+// gives up.
+func TestRelayFailsPromptlyWhenNoNodeReplacesHungNode(t *testing.T) {
+	hung := newHungNode(t, "seg_00003.ts")
+	f := newRehomeFixture(t, []*nodepool.Node{pooledNode(1, hung.server.URL)}, writePlaybackTestFFmpegSleep(t, "30"))
+	previous := f.handler.PlaybackConfig
+	f.handler.PlaybackConfig = func() config.PlaybackConfig {
+		cfg := previous()
+		cfg.Routing = config.DefaultPlaybackRoutingPolicy()
+		cfg.Routing.VideoTranscodeExecution = config.PlaybackExecutionWorkerOnly
+		return cfg
+	}
+	api := serveRehomeFixture(t, f)
+
+	status, body, took, _ := fetchSegment(t, api, f, "seg_00003.ts")
+	if status != http.StatusBadGateway {
+		t.Fatalf("status = %d, body = %q after %v; want 502", status, body, took)
+	}
+	if took > 10*time.Second {
+		t.Fatalf("the relay answered after %v, want under 10s", took)
+	}
+	if f.handler.tm.GetTranscodeSession(f.session.ID) != nil {
+		t.Fatal("worker_only transcode was moved onto the API")
+	}
+	if f.planner.TranscodeNodeHealthy(hung.server.URL) {
+		t.Fatal("the hung node is still selectable")
+	}
+}
+
+// TestRelayWaitsOnSlowLiveNode pins the other side: a node that takes longer
+// than the liveness grace to answer, as during a rebuild, but still answers its
+// health endpoint, is waited on and keeps the session.
+func TestRelayWaitsOnSlowLiveNode(t *testing.T) {
+	// The segment is answered only once the watch has probed twice, after the
+	// grace and one interval, so the relay has had every chance to give up.
+	answer := make(chan struct{})
+	var probes atomic.Int32
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			_, _ = io.WriteString(w, `{"status":"ok"}`)
+			if probes.Add(1) == 2 {
+				close(answer)
+			}
+			return
+		}
+		select {
+		case <-answer:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "slow:"+strings.TrimPrefix(r.URL.Path, "/transcode/"+rehomeTestTransport+"/segment/"))
+	}))
+	t.Cleanup(slow.Close)
+	spare := newFakeRehomeNode(t, false)
+	f := newRehomeFixture(t, []*nodepool.Node{pooledNode(1, slow.URL), pooledNode(2, spare.server.URL)}, "ffmpeg")
+	api := serveRehomeFixture(t, f)
+
+	status, body, _, _ := fetchSegment(t, api, f, "seg_00003.ts")
+	if status != http.StatusOK || body != "slow:seg_00003.ts" {
+		t.Fatalf("status = %d, body = %q; want the slow node's answer", status, body)
+	}
+	if got := spare.starts.Load(); got != 0 {
+		t.Fatalf("starts on the spare node = %d, want 0", got)
+	}
+	session, err := f.sessions.GetSession(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.TranscodeNodeURL != slow.URL || !f.planner.TranscodeNodeHealthy(slow.URL) {
+		t.Fatalf("session moved to %q or the live node was marked unhealthy", session.TranscodeNodeURL)
 	}
 }

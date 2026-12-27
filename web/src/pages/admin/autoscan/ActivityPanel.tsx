@@ -533,7 +533,7 @@ function PollEventCard({
   );
 }
 
-function PollEventTable({
+export function PollEventTable({
   events,
   lookups,
   librariesByID,

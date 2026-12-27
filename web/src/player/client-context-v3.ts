@@ -16,7 +16,6 @@
 import {
   CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3,
   CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3,
-  FEATURE_H264_8BIT_ONLY_V3,
   FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3,
   PROTOCOL_V3,
   claimClientManagedDVBaseLayerV3,
@@ -26,11 +25,10 @@ import {
   type DeliveryClassV3,
   type DeliverySubtitleCapabilitiesV3,
   type HDRCapabilitiesV3,
-  type VideoDecodeCapabilityV3,
 } from "./protocol-v3";
 import { onMeteredConnection, readMeasuredBandwidthKbps } from "./bandwidth-probe";
 import { detectFormFactor } from "./form-factor";
-import { isSafariBrowserV3, selectHLSEngineV3 } from "./utils/hlsEngine";
+import { isSafariBrowserV3 } from "./utils/hlsEngine";
 import { isChromiumUserAgent } from "./utils/browser";
 import type { EngineCapabilities } from "./engine/capabilities";
 import { ENGINE_DV_BL_COMPAT_IDS } from "./engine/routing";
@@ -58,50 +56,31 @@ const WEB_SUBTITLE_CAPABILITIES: DeliverySubtitleCapabilitiesV3 = {
 export interface HLSSupportProbe {
   supported: boolean;
   native: boolean;
-  mse: boolean;
 }
 
-export function testMediaSourceType(mime: string): boolean {
-  try {
-    // Use the same MediaSource implementation that hls.js will attach.
-    const browser = globalThis as typeof globalThis & {
-      ManagedMediaSource?: typeof MediaSource;
-      WebKitMediaSource?: typeof MediaSource;
-      WebKitSourceBuffer?: typeof SourceBuffer;
-    };
-    const buffer = browser.SourceBuffer ?? browser.WebKitSourceBuffer;
-    if (
-      buffer &&
-      (typeof buffer.prototype?.appendBuffer !== "function" ||
-        typeof buffer.prototype?.remove !== "function")
-    )
-      return false;
-    const source = browser.ManagedMediaSource ?? browser.MediaSource ?? browser.WebKitMediaSource;
-    return source?.isTypeSupported(mime) ?? false;
-  } catch {
-    return false;
-  }
-}
-
+/** Detects whether HLS is available and whether the media element handles it natively. */
 export function detectHLSSupport(): HLSSupportProbe {
-  let native = false;
   if (typeof document !== "undefined") {
     try {
-      native = document.createElement("video").canPlayType("application/vnd.apple.mpegurl") !== "";
+      const video = document.createElement("video");
+      if (video.canPlayType("application/vnd.apple.mpegurl") !== "") {
+        return { supported: true, native: true };
+      }
     } catch {
-      // The browser may still support hls.js.
+      // Fall through to the hls.js/MSE probe.
     }
   }
-  // Match hls.js 1.7's startup probe without loading the player chunk.
-  // An empty list of tested codecs alone does not rule out MediaSource.
-  const mse = [
-    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-    "video/mp4;codecs=av01.0.01M.08",
-    "video/mp4;codecs=vp09.00.50.08",
-    "audio/mp4;codecs=mp4a.40.2",
-    "audio/mp4;codecs=fLaC",
-  ].some(testMediaSourceType);
-  return { supported: native || mse, native, mse };
+  if (typeof MediaSource === "undefined") return { supported: false, native: false };
+  try {
+    // hls.js muxes into fMP4/TS; the baseline it requires is an MSE that can
+    // take an mp4 segment at all.
+    return {
+      supported: MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+      native: false,
+    };
+  } catch {
+    return { supported: false, native: false };
+  }
 }
 
 export interface WebCapabilityProbe {
@@ -111,30 +90,25 @@ export interface WebCapabilityProbe {
   codecsVideo: string[];
   /** Video codecs supported specifically by direct media-element playback. */
   progressiveCodecsVideo: string[];
-  /** H.264 High 10 support in the media element and MediaSource respectively. */
-  h264High10?: boolean;
-  mseH264High10?: boolean;
+  /**
+   * Bit depths each probed codec decodes, for codecs whose deeper profile
+   * browsers often refuse (H.264 High 10). Absent codecs are unconstrained.
+   */
+  videoBitDepths?: Record<string, number[]>;
   /** Audio codec names the browser reported support for. */
   codecsAudio: string[];
-  /** Codecs accepted by MediaSource, independent of the media element. */
-  mseCodecsAudio?: string[];
-  mseCodecsVideo?: string[];
   /** Audio codecs supported specifically inside progressive MP4 delivery. */
   progressiveCodecsAudio: string[];
   /** Largest video size the browser decodes; never derived from the screen. */
   maxResolution: string;
   /** Best-effort HDR display detection. */
   hdr: boolean;
-  /** A high-range video plane alone cannot present an HDR canvas. */
-  graphicsHDR?: boolean;
   /** Structured HDR formats supported by the active browser output path. */
   hdrDetails: HDRCapabilitiesV3;
   /** Whether native HLS or hls.js can be used on this browser. */
   hls: boolean;
   /** Whether HLS is handled by the browser's native media element. */
   nativeHLS: boolean;
-  /** Whether hls.js can use MediaSource when native HLS is also available. */
-  mseHLS?: boolean;
 }
 
 function union(...lists: readonly (readonly string[])[]): string[] {
@@ -159,22 +133,20 @@ export function buildClientCapabilitiesV3(
   const codecsVideo = union(
     probe.codecsVideo,
     probe.progressiveCodecsVideo,
-    probe.mseCodecsVideo ?? [],
     engine?.videoCodecs ?? [],
   );
-  // Report all usable depths first. Each delivery then narrows this list.
-  const videoDecode: VideoDecodeCapabilityV3[] = [];
-  if (codecsVideo.includes("h264")) {
-    const high10 =
-      probe.h264High10 || probe.mseH264High10 || engine?.hdrVideoCodecs?.includes("h264");
-    videoDecode.push({ codec: "h264", bit_depths: high10 ? [8, 10] : [8], hardware: false });
-  }
+  // The server reads `hardware` only on the strict tiers.
+  const videoDecode = Object.entries(probe.videoBitDepths ?? {}).map(([codec, bitDepths]) => ({
+    codec,
+    bit_depths: bitDepths,
+    hardware: false,
+  }));
   return {
     video_evidence: "declared",
     audio_evidence: "declared",
     codecs_video: codecsVideo,
     codecs_video_hardware: codecsVideo,
-    codecs_audio: union(probe.codecsAudio, probe.mseCodecsAudio ?? [], engine?.audioCodecs ?? []),
+    codecs_audio: union(probe.codecsAudio, engine?.audioCodecs ?? []),
     containers: union(probe.containers, engine?.containers ?? []),
     max_resolution: probe.maxResolution,
     hdr: probe.hdr,
@@ -186,9 +158,7 @@ export function buildClientCapabilitiesV3(
 function buildDeliveryCapability(
   probe: WebCapabilityProbe,
   overrides: Partial<DeliveryCapabilityV3>,
-  high10 = probe.h264High10,
 ): DeliveryCapabilityV3 {
-  const video = overrides.video_codecs ?? probe.codecsVideo;
   return {
     enabled: true,
     supported_on_device: true,
@@ -200,19 +170,13 @@ function buildDeliveryCapability(
     audio_passthrough_codecs: [],
     hdr_details: probe.hdrDetails,
     subtitles: WEB_SUBTITLE_CAPABILITIES,
+    features: [],
     // The stream URL carries its own token; the player reloads the source
     // rather than refreshing headers in place.
     auth_header_refresh: false,
     validated_claims: [],
     transformations: [],
     ...overrides,
-    // Older clients used an empty list to inherit device-wide capabilities.
-    // Our probes distinguish a tested empty set from untested formats.
-    features: [
-      "explicit_codec_lists_v1",
-      ...(video.includes("h264") && !high10 ? [FEATURE_H264_8BIT_ONLY_V3] : []),
-      ...(overrides.features ?? []),
-    ],
   };
 }
 
@@ -291,26 +255,14 @@ export function buildDeliveriesV3(
   delete nonProgressiveHDRDetails.hdr10_max_frame_rate;
   delete nonProgressiveHDRDetails.hdr10_max_bitrate_kbps;
   const nativeHLSPreferred = probe.nativeHLS && isSafariBrowserV3(userAgent);
-  const useNativeHLS =
-    selectHLSEngineV3(undefined, probe.nativeHLS, probe.mseHLS ?? true, nativeHLSPreferred) ===
-    "native";
-  // Falling back to native HLS doesn't prove HDR support there. Keep
-  // non-Safari HDR evidence on the progressive route.
   const progressiveHDRDetails = nativeHLSPreferred ? nonProgressiveHDRDetails : probe.hdrDetails;
   const hlsHDRDetails = nativeHLSPreferred ? probe.hdrDetails : nonProgressiveHDRDetails;
-  const hlsVideoCodecs = useNativeHLS
-    ? probe.progressiveCodecsVideo
-    : (probe.mseCodecsVideo ?? probe.codecsVideo);
-  // WebKit rejects MP3 in fragmented MP4 HLS, whatever it says about MP4 files.
-  const hlsAudioCodecs = useNativeHLS
-    ? probe.progressiveCodecsAudio.filter((codec) => codec !== "mp3")
-    : (probe.mseCodecsAudio ?? probe.codecsAudio);
+  const hlsVideoCodecs = nativeHLSPreferred ? probe.progressiveCodecsVideo : probe.codecsVideo;
   const original: Partial<DeliveryCapabilityV3> = { hdr_details: nonProgressiveHDRDetails };
   return {
     original_http: buildDeliveryCapability(
       probe,
       engine ? engineOriginalOverrides(probe, original, engine) : original,
-      probe.h264High10 || engine?.hdrVideoCodecs?.includes("h264"),
     ),
     progressive: buildDeliveryCapability(probe, {
       video_codecs: probe.progressiveCodecsVideo,
@@ -324,19 +276,13 @@ export function buildDeliveriesV3(
           ? [FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3]
           : [],
     }),
-    hls: buildDeliveryCapability(
-      probe,
-      {
-        supported_on_device: probe.hls,
-        ...(probe.hls ? {} : { failure_reason: "media_source_extensions_unavailable" }),
-        containers: ["hls"],
-        video_codecs: hlsVideoCodecs,
-        audio_decode_codecs: hlsAudioCodecs,
-        features: useNativeHLS ? ["native_hls_playback_v1"] : [],
-        hdr_details: hlsHDRDetails,
-      },
-      useNativeHLS ? probe.h264High10 : probe.mseH264High10,
-    ),
+    hls: buildDeliveryCapability(probe, {
+      supported_on_device: probe.hls,
+      ...(probe.hls ? {} : { failure_reason: "media_source_extensions_unavailable" }),
+      containers: ["hls"],
+      video_codecs: hlsVideoCodecs,
+      hdr_details: hlsHDRDetails,
+    }),
   };
 }
 

@@ -1,5 +1,3 @@
-import { useId } from "react";
-
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useT } from "@/i18n";
@@ -19,7 +17,6 @@ export function SettingJsonDialog({
   value,
   description,
   saveLabel,
-  error,
   onValueChange,
   onCancel,
   onSave,
@@ -29,14 +26,11 @@ export function SettingJsonDialog({
   value: string;
   description: string;
   saveLabel: string;
-  /** Why the last save was refused; the dialog stays open on it. */
-  error?: string;
   onValueChange: (value: string) => void;
   onCancel: () => void;
   onSave: () => void;
 }) {
   const t = useT();
-  const errorId = useId();
   return (
     <Dialog
       open={settingKey !== null}
@@ -59,12 +53,6 @@ export function SettingJsonDialog({
             value={value}
             onChange={(event) => onValueChange(event.target.value)}
           />
-          {/* A toast would sit behind this modal's overlay, so the refusal is said here. */}
-          {error ? (
-            <p id={errorId} role="alert" className="text-destructive text-sm wrap-anywhere">
-              {error}
-            </p>
-          ) : null}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" size="sm" onClick={onCancel}>
               {t("common.cancel")}

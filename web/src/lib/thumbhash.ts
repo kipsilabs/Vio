@@ -7,22 +7,15 @@ export function decodeThumbhash(base64: string): string {
   if (!base64) return "";
 
   const cached = cache.get(base64);
-  // A hash that could not be decoded is remembered as "", and not tried again.
-  if (cached !== undefined) return cached;
+  if (cached) return cached;
 
-  // A hash that is not base64, or not a ThumbHash, is no placeholder; it must
-  // not take the card that draws it down.
-  let dataUrl = "";
-  try {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    dataUrl = thumbHashToDataURL(bytes);
-  } catch {
-    dataUrl = "";
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
   }
+
+  const dataUrl = thumbHashToDataURL(bytes);
   cache.set(base64, dataUrl);
   return dataUrl;
 }

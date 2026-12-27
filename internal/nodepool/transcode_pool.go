@@ -177,7 +177,7 @@ func (p *TranscodePool) Acquire() *Node {
 	now := p.poolClock()
 	var best *Node
 	for _, n := range p.nodes {
-		if !n.Healthy || !n.Enabled || !p.HasKey(n) {
+		if !n.Healthy || !n.Enabled {
 			continue
 		}
 		if p.suppressedLocked(n.URL, now) {

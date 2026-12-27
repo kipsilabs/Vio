@@ -1,4 +1,3 @@
-import { isRemoteBack } from "@/hooks/useRemoteBackKey";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Moon } from "lucide-react";
 import { numberText, useT } from "@/i18n";
@@ -36,12 +35,7 @@ export function SleepTimerMenu({ setting, remainingMs, onChange }: SleepTimerMen
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!isRemoteBack(e)) return;
-      // Claimed, so the page-level Back key doesn't also leave the page.
-      e.preventDefault();
-      setOpen(false);
-    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);

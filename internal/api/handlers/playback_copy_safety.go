@@ -98,6 +98,25 @@ func videoCopyReconstructRefused(ctx context.Context, files FilePathResolver, ra
 	return videoCopyRevivalRefused(ctx, racer, file, card.SessionID)
 }
 
+// reconstructTransportForServe rebuilds a lost local transport from the token
+// recipe for the manifest and segment serve routes. A nil card yields a nil
+// result, which is the caller's not-found: to a client, a recipe it cannot
+// present and a recipe that no longer rebuilds are the same thing.
+//
+// The copy-safety verdict is not consulted here. It is consulted in
+// loadTranscodeServeSession, which is the only producer of the cards that reach
+// this function and runs before the session is registered — see the file
+// comment for why the earlier point is the correct one.
+// The returned error carries a tone-map execution failure so the serve handler
+// can render it as a 422 instead of a generic not-found; it is nil for every
+// other rebuild outcome, including a plain miss.
+func (h *PlaybackHandler) reconstructTransportForServe(ctx context.Context, sessionID string, requestedSegment int, card *playback.RecipeCard) (*playback.TranscodeSession, error) {
+	if card == nil {
+		return nil, nil
+	}
+	return h.tm.ReconstructTranscodeWithError(ctx, sessionID, requestedSegment, *card)
+}
+
 func logVideoCopyRevivalRefusal(ctx context.Context, file *models.MediaFile, sessionID string) {
 	slog.InfoContext(ctx, "refusing to revive a copy-unsafe video stream-copy",
 		"component", "api",

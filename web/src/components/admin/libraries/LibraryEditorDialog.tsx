@@ -78,8 +78,6 @@ export interface LibraryEditorDialogProps {
   chapterThumbnailsSupported: boolean;
   /** Undefined when the server does not offer seek previews. */
   trickplaySupported?: boolean;
-  /** The server imports sidecar previews and takes trickplay_generate. */
-  trickplaySidecarsSupported?: boolean;
 }
 
 export function LibraryEditorDialog({
@@ -89,7 +87,6 @@ export function LibraryEditorDialog({
   initialSection = "general",
   chapterThumbnailsSupported,
   trickplaySupported,
-  trickplaySidecarsSupported,
 }: LibraryEditorDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -108,7 +105,6 @@ export function LibraryEditorDialog({
           initialSection={initialSection}
           chapterThumbnailsSupported={chapterThumbnailsSupported}
           trickplaySupported={trickplaySupported}
-          trickplaySidecarsSupported={trickplaySidecarsSupported}
           onClose={() => onOpenChange(false)}
         />
       </DialogContent>
@@ -121,15 +117,12 @@ function LibraryEditorBody({
   initialSection,
   chapterThumbnailsSupported,
   trickplaySupported,
-  trickplaySidecarsSupported,
   onClose,
 }: {
   library: Library | null;
   initialSection: LibraryEditorSection;
   chapterThumbnailsSupported: boolean;
   trickplaySupported?: boolean;
-  /** The server imports sidecar previews and takes trickplay_generate. */
-  trickplaySidecarsSupported?: boolean;
   onClose: () => void;
 }) {
   const t = useT();
@@ -264,7 +257,6 @@ function LibraryEditorBody({
                   form={form}
                   chapterThumbnailsSupported={chapterThumbnailsSupported}
                   trickplaySupported={trickplaySupported}
-                  trickplaySidecarsSupported={trickplaySidecarsSupported}
                 />
               )}
             </TabsContent>

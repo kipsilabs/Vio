@@ -112,6 +112,10 @@ func (item embyItem) retainedSize() int64 {
 	return size
 }
 
+type embyUser struct {
+	ID string `json:"Id"`
+}
+
 type embyLocalAuth struct {
 	BaseURL     string
 	UserID      string

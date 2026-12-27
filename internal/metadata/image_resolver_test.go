@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -81,7 +84,7 @@ func TestPluginImageResolverCacheLifetime(t *testing.T) {
 		t.Helper()
 		resolver := NewPluginImageResolver()
 		defer resolver.Close()
-		resolver.ReplaceSources([]PluginImageResolverSourceRegistration{{Scheme: "plug", Source: source}})
+		resolver.RegisterSource("plug", source)
 		got := resolver.ResolveImageURLWithExpiry(t.Context(), "plug://poster.jpg", "featured")
 		if source.err == nil && got.URL != "plugin:featured:poster.jpg" {
 			t.Fatalf("resolved URL = %q", got.URL)
@@ -120,6 +123,35 @@ func TestPluginImageResolverCacheLifetime(t *testing.T) {
 	}
 }
 
+func TestPluginImageResolverCoalescesConcurrentBatchMisses(t *testing.T) {
+	expiresAt := time.Now().Add(time.Hour)
+	source := &fakeExpiringImageSource{expiresAt: &expiresAt, delay: 50 * time.Millisecond}
+	resolver := NewPluginImageResolver()
+	defer resolver.Close()
+	resolver.RegisterSource("plug", source)
+
+	const workers = 24
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			resolved := resolver.ResolveImageURLsWithExpiry(context.Background(), []string{"plug://a.jpg", "plug://b.jpg"}, "featured")
+			if got := resolved["plug://a.jpg"].URL; got != "plugin:featured:a.jpg" {
+				t.Errorf("worker %d resolved a.jpg = %q", i, got)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if calls := source.calls.Load(); calls != 1 {
+		t.Fatalf("plugin calls = %d, want 1", calls)
+	}
+}
+
 // blockingImageSource answers once released and fails, as a gRPC plugin does,
 // when its context ends first.
 type blockingImageSource struct {
@@ -153,7 +185,7 @@ func TestPluginImageResolverFollowerSurvivesLeaderCancellation(t *testing.T) {
 		source := &blockingImageSource{release: make(chan struct{})}
 		resolver := NewPluginImageResolver()
 		defer resolver.Close()
-		resolver.ReplaceSources([]PluginImageResolverSourceRegistration{{Scheme: "plug", Source: source}})
+		resolver.RegisterSource("plug", source)
 		paths := []string{"plug://a.jpg", "plug://b.jpg"}
 
 		leaderCtx, cancelLeader := context.WithCancel(t.Context())
@@ -184,6 +216,100 @@ func TestPluginImageResolverFollowerSurvivesLeaderCancellation(t *testing.T) {
 			t.Fatalf("plugin calls = %d, want 1 shared call", calls)
 		}
 	})
+}
+
+// A plugin call that was in flight when the sources changed must not put its
+// URL back into the cache the change just cleared, and lookups after the
+// change must not wait on it.
+func TestPluginImageResolverReplacementDoesNotCacheOldFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldSource := &blockingImageSource{release: make(chan struct{})}
+		resolver := NewPluginImageResolver()
+		defer resolver.Close()
+		resolver.RegisterSource("plug", oldSource)
+
+		var oldResult catalog.ResolvedImageURL
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			oldResult = resolver.ResolveImageURLWithExpiry(t.Context(), "plug://a.jpg", "card")
+		}()
+		synctest.Wait() // the old source's plugin call is in flight
+
+		newSource := &fakeExpiringImageSource{}
+		resolver.ReplaceSources([]PluginImageResolverSourceRegistration{{Scheme: "plug", Source: newSource}})
+		// The old call is still blocked; this lookup must not join it.
+		if got := resolver.ResolveImageURLWithExpiry(t.Context(), "plug://a.jpg", "card"); got.URL != "plugin:card:a.jpg" {
+			t.Fatalf("resolved URL while the old call is blocked = %q", got.URL)
+		}
+		close(oldSource.release)
+		<-done
+		if oldResult.URL != "resolved:a.jpg" {
+			t.Fatalf("old flight resolved URL = %q", oldResult.URL)
+		}
+
+		got := resolver.ResolveImageURLWithExpiry(t.Context(), "plug://a.jpg", "card")
+		if got.URL != "plugin:card:a.jpg" {
+			t.Errorf("resolved URL after the old call finished = %q", got.URL)
+		}
+		if calls := newSource.calls.Load(); calls != 1 {
+			t.Fatalf("new source calls = %d, want 1", calls)
+		}
+	})
+}
+
+// A fallback URL served while the preferred source fails is not cached, so
+// the preferred source is asked again on the next lookup.
+func TestPluginImageResolverDoesNotCacheFallbackAfterFailure(t *testing.T) {
+	preferred := &fakeExpiringImageSource{err: errors.New("plugin unavailable")}
+	fallback := &fakeExpiringImageSource{}
+	resolver := NewPluginImageResolver()
+	defer resolver.Close()
+	resolver.ReplaceSources([]PluginImageResolverSourceRegistration{
+		{Scheme: "plug", Source: preferred, Kind: PluginImageResolverSourceExplicit, Priority: 10},
+		{Scheme: "plug", Source: fallback, Kind: PluginImageResolverSourceExplicit, Priority: 1},
+	})
+
+	for range 2 {
+		if got := resolver.ResolveImageURLWithExpiry(t.Context(), "plug://a.jpg", "card"); got.URL != "plugin:card:a.jpg" {
+			t.Fatalf("resolved URL = %q", got.URL)
+		}
+	}
+	if calls := preferred.calls.Load(); calls != 2 {
+		t.Fatalf("preferred source calls = %d, want 2", calls)
+	}
+}
+
+// A failing lower-priority source leaves the preferred source's URLs from the
+// same batch cached; only the URLs found after the failure are asked again.
+func TestPluginImageResolverCachesURLsResolvedBeforeFailure(t *testing.T) {
+	preferred := &fakeExpiringImageSource{only: map[string]bool{"a.jpg": true}}
+	failing := &fakeExpiringImageSource{err: errors.New("plugin unavailable")}
+	fallback := &fakeExpiringImageSource{}
+	resolver := NewPluginImageResolver()
+	defer resolver.Close()
+	resolver.ReplaceSources([]PluginImageResolverSourceRegistration{
+		{Scheme: "plug", Source: preferred, Kind: PluginImageResolverSourceExplicit, Priority: 10},
+		{Scheme: "plug", Source: failing, Kind: PluginImageResolverSourceExplicit, Priority: 5},
+		{Scheme: "plug", Source: fallback, Kind: PluginImageResolverSourceExplicit, Priority: 1},
+	})
+
+	got := resolver.ResolveImageURLsWithExpiry(t.Context(), []string{"plug://a.jpg", "plug://b.jpg"}, "card")
+	if got["plug://a.jpg"].URL != "plugin:card:a.jpg" || got["plug://b.jpg"].URL != "plugin:card:b.jpg" {
+		t.Fatalf("resolved URLs = %+v", got)
+	}
+	if url := resolver.ResolveImageURLWithExpiry(t.Context(), "plug://a.jpg", "card").URL; url != "plugin:card:a.jpg" {
+		t.Fatalf("resolved a.jpg = %q", url)
+	}
+	if calls := preferred.calls.Load(); calls != 1 {
+		t.Fatalf("preferred source calls after the cached lookup = %d, want 1", calls)
+	}
+	if url := resolver.ResolveImageURLWithExpiry(t.Context(), "plug://b.jpg", "card").URL; url != "plugin:card:b.jpg" {
+		t.Fatalf("resolved b.jpg = %q", url)
+	}
+	if calls := preferred.calls.Load(); calls != 2 {
+		t.Fatalf("preferred source calls after the uncached lookup = %d, want 2", calls)
+	}
 }
 
 // windowEndLinks hands out a link that works until a fixed instant, as a
@@ -226,6 +352,19 @@ func TestStoredArtworkMemoBoundsWindowOverlap(t *testing.T) {
 			t.Helper()
 			return resolver.ResolveImageURLWithExpiry(t.Context(), key, "card").URL
 		}
+		timeLeft := func(link string) time.Duration {
+			t.Helper()
+			parsed, err := url.Parse(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			until, err := strconv.ParseInt(parsed.Query().Get("until"), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return time.Until(time.Unix(until, 0))
+		}
+
 		first := resolve()
 		if links.calls.Load() != 1 {
 			t.Fatalf("resolver calls after the first resolve = %d, want 1", links.calls.Load())
@@ -240,6 +379,9 @@ func TestStoredArtworkMemoBoundsWindowOverlap(t *testing.T) {
 		second := resolve()
 		if second != first || links.calls.Load() != 1 {
 			t.Fatalf("second resolve = %q after %d calls, want the memoized %q", second, links.calls.Load(), first)
+		}
+		if floor := 4*time.Hour - (5*time.Minute + resolvedURLCacheSafetyMargin); timeLeft(second) < floor {
+			t.Fatalf("memoized link has %s left, want at least %s", timeLeft(second), floor)
 		}
 
 		// The memo holds for 5 minutes, so the next window's link comes soon.

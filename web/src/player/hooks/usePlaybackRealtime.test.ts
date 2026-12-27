@@ -25,7 +25,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "https://silo.example.test/api/v1",
   getAccessToken: () => "private-token",
   getProfileId: () => "profile",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
+  getDeviceId: () => "device",
 };
 const authority = { profileId: "profile" };
 class Socket extends EventTarget {

@@ -22,6 +22,7 @@ import type {
   SectionCollectionCard,
   SectionItem,
   SectionItemUpcomingEvent,
+  ServerVisibleUserCollection,
   SubtitleInfo,
 } from "@/api/types";
 import type { components } from "@/api/v2/schema";
@@ -41,6 +42,8 @@ type CuratedCollectionV2 = components["schemas"]["CuratedCollection"];
 type LibraryCollectionCardV2 = components["schemas"]["LibraryCollectionCard"];
 type LibraryCollectionGroupV2 = components["schemas"]["LibraryCollectionGroup"];
 type LibraryCollectionTabV2 = components["schemas"]["LibraryCollectionTab"];
+type UserCollectionV2 = components["schemas"]["UserCollection"];
+
 /** A card that satisfies both the section and browse card component props. */
 export type CatalogCardItem = SectionItem & BrowseItem;
 
@@ -216,6 +219,13 @@ export function libraryCollectionTabFromV2(tab: LibraryCollectionTabV2): Library
   };
 }
 
+export function userCollectionFromV2(collection: UserCollectionV2): ServerVisibleUserCollection {
+  return {
+    ...collection,
+    collection_type: collection.collection_type as ServerVisibleUserCollection["collection_type"],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Section catalog-items: item detail, children, files, people, and facets.
 // The detail and list pages take the v1 shapes below; the adapters spell v2's
@@ -308,7 +318,6 @@ export function catalogItemDetailFromV2(item: CatalogItemDetailV2): ItemDetail {
     studios: item.studios ?? [],
     networks: item.networks ?? [],
     countries: item.countries ?? [],
-    custom_tags: item.custom_tags,
     locked_fields: item.locked_fields,
     release_date: item.release_date ?? null,
     first_air_date: item.first_air_date ?? null,
@@ -385,7 +394,6 @@ export function episodeFromV2(episode: EpisodeV2): EpisodeListItem {
     overview: episode.overview ?? "",
     air_date: episode.air_date ?? null,
     release_state: episode.release_state ?? undefined,
-    spanned_episodes: episode.spanned_episodes,
     runtime: episode.runtime,
     imdb_id: episode.imdb_id,
     tmdb_id: episode.tmdb_id,

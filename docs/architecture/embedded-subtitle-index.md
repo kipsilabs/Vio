@@ -3,10 +3,8 @@
 A subtitle track's packets are spread through the whole media file, so
 extracting one with FFmpeg reads all of it: minutes on network storage.
 `internal/embeddedsub` reads only the track's packets, found through the
-file's own index. The server hands those packets to the same FFmpeg conversion,
-so the output bytes don't change. For on-demand HLS segments whose window
-contains only plain SubRip cues, the server writes the same WebVTT bytes itself
-without starting FFmpeg.
+file's own index, and hands them to the same FFmpeg conversion so the output
+bytes don't change.
 
 ## What it reads
 
@@ -30,6 +28,20 @@ without starting FFmpeg.
 The parsing primitives shared with `mediaprobe` and `playback/keyframes` live
 in `internal/matroska`.
 
+## Virtual and relay sources
+
+A virtual release reaches the server as a loopback HTTP URL
+(`http://127.0.0.1:<port>/source/<token>/<name>`), not a library path and not
+an `fspath`-registered transcode-node relay. The cache describes that URL with
+a HEAD (`embeddedsub.StatSource`) and reads it with HTTP range requests, so the
+index and its windows work without a local file. Only loopback HTTP URLs take
+this path; every other source still goes through `fspath`.
+
+A row probed from a virtual release usually records the FFmpeg subtitle
+ordinal but no container track ID. `playback.IndexedSubtitleTrack` resolves the
+index track from that ordinal, corroborating the codec and language. A
+container track ID the scanner did record is used directly.
+
 ## Completeness
 
 A Matroska track's cues are trusted only as far as the file can vouch for
@@ -51,8 +63,10 @@ Packets go back to FFmpeg as a one-track file on stdin, written by
 that copies the source's ftyp, mvhd, tkhd, edts, mdhd, hdlr and stsd boxes.
 `playback.StreamExtractSubtitle` (with `StreamExtractOpts.Packets`) and
 `ExtractSubtitlePacketsWithFormat` run the same output options on it as on
-the source. The tests compare the bytes against FFmpeg's extraction from the
-source for SubRip to WebVTT and SubRip, ASS to ASS and WebVTT, PGS to SUP,
+the source. `playback.convertPackets` clears the source path before calling
+the extract, so the conversion reads the packets it was given from stdin
+instead of demuxing the source a second time. The tests compare the bytes
+against FFmpeg's extraction from the source for SubRip to WebVTT and SubRip, ASS to ASS and WebVTT, PGS to SUP,
 and mov_text to WebVTT and SubRip. Invariants that keep them equal:
 
 - **Timestamps.** A demux of the source subtracts the source's start time
@@ -121,28 +135,12 @@ indexes and reads may hold is bounded as [Bounds](#bounds) lists.
 HLS streams read their on-demand subtitle renditions through it
 (`playback/subtitle_rendition_tracks.go`): one window per segment, from the
 track's kept copy when there is one (`playback.SetRenditionKeptTracks`, on
-servers that keep tracks) or else the source, through that `Cache`. When every
-cue in a segment's window is plain SubRip, the server writes the WebVTT itself
-(`playback/subtitle_plain_webvtt.go`) with the same bytes FFmpeg gives. No
-FFmpeg process starts for that segment.
-
-Plain means cues in time order, each with times in whole milliseconds and a
-duration of its own. Cue text has no markup except simple, closed, unnested
-`<i>`, `<b>` or `<u>` tags; no ampersand, braces, backslash or control
-characters; no blank line; and no space at the start or end of a line. One cue
-that isn't plain sends the whole window through
-`playback.ExtractSubtitlePacketsWebVTT` to FFmpeg with the options of the
-stream's own cue output. ASS, MP4 text and WebVTT tracks always take that
-FFmpeg path, and every path outside on-demand HLS segments uses FFmpeg.
-
-One stream can mix direct and FFmpeg segments, so both outputs must match.
-When `SILO_FFMPEG_VERSION` changes, run `TestPlainSubRipConvertsWithoutFFmpeg`
-with the new FFmpeg on `PATH`. It compares the two.
-
-The planner checks with `playback.CueIndexedSubtitleTracks` which tracks
-qualify before it lists them. Source-start probes share one run per file
-version, with at most eight runs in flight. An excess cold request answers 404
-for the player to retry.
+servers that keep tracks) or else the source, through that `Cache`, converted
+by `playback.ExtractSubtitlePacketsWebVTT`
+with the options of the stream's own cue output. The planner checks with
+`playback.CueIndexedSubtitleTracks` which tracks qualify before it lists them.
+Source-start probes share one run per file version, with at most eight runs
+in flight. An excess cold request answers 404 for the player to retry.
 
 Errors tell the caller what to do. `ErrNotSupportedContainer`, `ErrMalformed`,
 `ErrNoCues`, `ErrIncompleteCues`, `ErrUnsupported` and `ErrTooLarge` describe
@@ -204,9 +202,7 @@ index.
 
 The stored bytes are a subtitle-only stream FFmpeg converts in milliseconds,
 with the same output options as a demux of the source, so every format,
-window and offset comes from the existing FFmpeg conversion or, for plain
-SubRip on-demand HLS windows, from the direct WebVTT writer
-(`playback/subtitle_plain_webvtt.go`) that matches its bytes:
+window and offset comes from the existing conversion:
 
 - **Read through the index** (`method = cues`): `WriteKept`, which is
   `WriteStream` plus, for Matroska, a Cues element ahead of the clusters with

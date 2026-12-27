@@ -10,12 +10,7 @@ import (
 )
 
 // RecipeHandler exposes recipe-registry metadata over HTTP.
-type RecipeHandler struct {
-	// RequestsEnabled reports whether requests are on. While they are off,
-	// the gallery leaves out the request rows, which could only stay empty.
-	// Nil offers them.
-	RequestsEnabled func(context.Context) (bool, error)
-}
+type RecipeHandler struct{}
 
 // HandleList returns all recipe definitions grouped by category.
 // GET /api/sections/recipes

@@ -2,7 +2,6 @@ package apiv2
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -22,21 +21,23 @@ type fakeControlSocket struct {
 	identity     evt.SocketIdentity
 	session      string
 	installation string
-	// reach is the rule the last mint carried.
-	reach func(context.Context) error
-	err   error
+	err          error
+	served       int
 }
 
 func (f *fakeControlSocket) Available() bool { return f.available }
-func (f *fakeControlSocket) Mint(_ context.Context, identity evt.SocketIdentity, session, installation string, reach func(context.Context) error) (string, time.Time, error) {
+func (f *fakeControlSocket) Mint(_ context.Context, identity evt.SocketIdentity, session, installation string) (string, time.Time, error) {
 	f.calls++
-	f.identity, f.session, f.installation, f.reach = identity, session, installation, reach
+	f.identity, f.session, f.installation = identity, session, installation
 	if f.err != nil {
 		return "", time.Time{}, f.err
 	}
 	return strings.Repeat("b", 43), time.Now().Add(30 * time.Second), nil
 }
-func (f *fakeControlSocket) ServeHTTP(w http.ResponseWriter, _ *http.Request) { panic("unused") }
+func (f *fakeControlSocket) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	f.served++
+	http.Error(w, "invalid realtime credential", http.StatusUnauthorized)
+}
 
 const controlSocketSession = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
 
@@ -44,30 +45,19 @@ func controlSocketDeps(f *fakeControlSocket) Dependencies {
 	deps := pilotDeps(nil, nil)
 	deps.PlaybackControlSocket = f
 	claims := &auth.Claims{UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute))}}
-	granted := &auth.Claims{UserID: 1, Role: "user", SessionID: grantedAppSessionID, TokenType: auth.TokenTypeAccess, RegisteredClaims: claims.RegisteredClaims}
-	deps.Auth = apimw.NewAuthMiddleware(fakeTokens{map[string]*auth.Claims{memberToken: claims, grantedAppToken: granted, "tok-unbounded": {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess}}}, fakeSessions{map[string]string{"s1": "user"}}, nil, nil)
+	deps.Auth = apimw.NewAuthMiddleware(fakeTokens{map[string]*auth.Claims{memberToken: claims, "tok-unbounded": {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess}}}, fakeSessions{map[string]string{"s1": "user"}}, nil, nil)
 	return deps
 }
 
 func TestPlaybackControlSocketTicketDelegatesOwnerAuthority(t *testing.T) {
 	f := &fakeControlSocket{available: true}
-	deps := controlSocketDeps(f)
-	h := NewHandler(deps)
+	h := NewHandler(controlSocketDeps(f))
 	path := Prefix + "/playback/sessions/" + controlSocketSession + "/control/ws-ticket"
 	body := `{"installation_id":"` + playbackTestInstallation + `"}`
 
 	rec := do(t, h, http.MethodPost, path, body, profileOwner())
 	if rec.Code != 200 || f.calls != 1 || f.identity.UserID != 1 || f.identity.SessionID != "s1" || f.identity.ProfileID != "p-owner" || f.session != controlSocketSession || f.installation != playbackTestInstallation {
 		t.Fatalf("delegation: %d %s %+v", rec.Code, rec.Body.String(), f)
-	}
-	// The person's own session mints with no other-device rule; a session
-	// another app's key opened carries the rule, which refuses a stream
-	// another login session started.
-	if f.reach != nil {
-		t.Fatal("the person's own session carried an other-device rule")
-	}
-	if rec := do(t, h, http.MethodPost, path, body, with(bearer(grantedAppToken), "X-Profile-Id", "p-owner")); rec.Code != 200 || f.reach == nil || !errors.Is(f.reach(t.Context()), auth.ErrSessionNotAllowed) {
-		t.Fatalf("the mint did not carry another app's other-device rule: %d %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), `"protocol":"silo.playback-control.v2"`) || !strings.Contains(rec.Body.String(), `"max_connection_seconds":14400`) || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("ticket body/headers: %s %v", rec.Body.String(), rec.Header())
@@ -98,25 +88,14 @@ func TestPlaybackControlSocketTicketDelegatesOwnerAuthority(t *testing.T) {
 		want ProblemType
 	}{
 		{handlers.ErrPlaybackControlSocketNotOwner, TypePermissionDenied},
-		{auth.ErrSessionNotAllowed, TypePermissionDenied},
-		{auth.ErrSessionRevoked, TypeSessionExpired},
 		{playback.ErrSessionNotFound, TypeNotFound},
 		{handlers.ErrPlaybackControlSocketStale, TypeConflict},
 		{handlers.ErrPlaybackControlSocketInstallation, TypeConflict},
 		{handlers.ErrPlaybackControlSocketLaneHeld, TypeConflict},
 		{evt.ErrSocketTicket, TypePermissionDenied},
 		{handlers.ErrPlaybackControlSocketUnavailable, TypeDependencyUnavailable},
-		{handlers.ErrPlaybackControlSocketSessionEnded, TypePlaybackSessionEnded},
-		{handlers.ErrPlaybackControlSocketPausedTimeout, TypePlaybackSessionPausedTimeout},
-		{handlers.ErrPlaybackControlSocketSessionResuming, TypeDependencyUnavailable},
 	} {
 		f.err = mapping.err
 		requireProblem(t, do(t, h, http.MethodPost, path, body, profileOwner()), mapping.want)
-	}
-
-	// A live session this replica has not rebuilt yet says when to retry.
-	f.err = handlers.ErrPlaybackControlSocketSessionResuming
-	if rec := do(t, h, http.MethodPost, path, body, profileOwner()); rec.Header().Get("Retry-After") != "5" {
-		t.Fatalf("Retry-After = %q", rec.Header().Get("Retry-After"))
 	}
 }

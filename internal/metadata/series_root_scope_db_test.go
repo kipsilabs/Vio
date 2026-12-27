@@ -1,13 +1,91 @@
 package metadata
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// recordedSQLContaining returns the first statement the recorder saw that
+// contains marker, or "" when none did.
+func recordedSQLContaining(recorder *skippedRootQueryRecorder, marker string) string {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	for _, query := range recorder.queries {
+		if strings.Contains(query, marker) {
+			return query
+		}
+	}
+	return ""
+}
+
+// seedSeriesRootPlanFolder adds an enabled series folder with 10,000 eligible
+// files, 50 under each of 200 roots, and analyzes media_files so the planner
+// weighs the path index against a folder-wide scan.
+func seedSeriesRootPlanFolder(t *testing.T, pool *pgxpool.Pool) (folderID int, base string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO media_folders (name, type, enabled)
+		VALUES ($1, 'series', true)
+		RETURNING id
+	`, fmt.Sprintf("series-root-scope-plan-%d", time.Now().UnixNano())).Scan(&folderID); err != nil {
+		t.Fatalf("seed media folder: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM media_folders WHERE id = $1`, folderID)
+	})
+
+	base = fmt.Sprintf("/series-root-scope-plan-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO media_files (media_folder_id, file_path, observed_root_path, file_size)
+		SELECT $1,
+			$2 || '/show-' || (g / 50) || '/Season 01/episode-' || g || '.mkv',
+			$2 || '/show-' || (g / 50),
+			1024
+		FROM generate_series(0, 9999) g
+	`, folderID, base); err != nil {
+		t.Fatalf("seed folder files: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE media_files`); err != nil {
+		t.Fatalf("analyze media_files: %v", err)
+	}
+	return folderID, base
+}
+
+// TestSeriesRootSyncInScopeUsesPathRangeUnderGenericPlanDB pins the generic
+// query plan of the scoped series root upsert. Under a generic prepared plan
+// a path test that only LIKE and equality express cannot use
+// idx_media_files_folder_file_path_pattern, and the statement reads every
+// active file of the folder; bytewise ~>=~ / ~<~ bounds keep root discovery
+// on the path index, so a call reads the scope's files.
+// It takes more than a second because the planner needs analyzed statistics on
+// a folder large enough that a folder-wide scan costs more than the index
+// (10,000 files, as in TestUpsertObservedFileUsesPathRangeUnderGenericPlanDB).
+func TestSeriesRootSyncInScopeUsesPathRangeUnderGenericPlanDB(t *testing.T) {
+	ctx := t.Context()
+	pool, recorder := openSkippedRootPlanPool(t)
+	folderID, base := seedSeriesRootPlanFolder(t, pool)
+	repo := NewSeriesRootMatchQueueRepository(pool)
+
+	recorder.reset()
+	if err := repo.SyncInScope(ctx, folderID, base+"/show-7/Season 01"); err != nil {
+		t.Fatalf("sync series roots in scope: %v", err)
+	}
+	// The recorder also holds the transaction's begin and commit and the
+	// stale-row DELETE; only the upsert reads files to discover roots.
+	upsertSQL := recordedSQLContaining(recorder, "eligible_roots")
+	if upsertSQL == "" {
+		t.Fatal("query recorder captured no eligible_roots SQL for SyncInScope")
+	}
+
+	requireSkippedRootPathRangeIndexed(t, pool, upsertSQL)
+}
 
 // seriesRootScopeFile is one eligible file: a path relative to its root.
 type seriesRootScopeFile struct {
@@ -59,8 +137,7 @@ func TestSeriesRootSyncInScopeQueuesRootsUnderScopeDB(t *testing.T) {
 			folderID := insertTestFolder(t, pool, "series")
 			seedSeriesRootScopeFiles(t, pool, folderID, files)
 
-			queue := NewSeriesRootMatchQueueRepository(pool)
-			if err := queue.SyncInScope(t.Context(), folderID, tc.scope); err != nil {
+			if err := NewSeriesRootMatchQueueRepository(pool).SyncInScope(t.Context(), folderID, tc.scope); err != nil {
 				t.Fatalf("case %q: sync series roots in scope %q: %v", tc.name, tc.scope, err)
 			}
 
@@ -86,23 +163,43 @@ func TestSeriesRootSyncInScopeQueuesRootsUnderScopeDB(t *testing.T) {
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("case %q: scope %q queued %q, want %q", tc.name, tc.scope, got, tc.want)
 			}
-
-			// Flushing the same scope must reach the queued root even when
-			// the root is above it, without waking an unrelated show.
-			if err := queue.EnqueueSeriesRoot(t.Context(), folderID, showC); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := pool.Exec(t.Context(), `UPDATE series_root_match_queue
-				SET available_at = NOW() + INTERVAL '1 day' WHERE media_folder_id = $1`, folderID); err != nil {
-				t.Fatal(err)
-			}
-			if n, err := queue.FlushQuietWindow(t.Context(), folderID, tc.scope); err != nil || n != len(tc.want) {
-				t.Fatalf("flushed %d roots, want %d: %v", n, len(tc.want), err)
-			}
-			jobs, err := queue.ClaimByFolderAndPathPrefix(t.Context(), folderID, tc.scope, len(tc.want), time.Time{})
-			if err != nil || len(jobs) != len(tc.want) {
-				t.Fatalf("claimed %d roots, want %d: %v", len(jobs), len(tc.want), err)
-			}
 		})
+	}
+}
+
+// FlushQuietWindow makes only the never-attempted pending roots in the scan
+// scope due now; other roots keep their quiet window and attempted or leased
+// rows stay put.
+func TestSeriesRootFlushQuietWindowScopeDB(t *testing.T) {
+	pool := chainBuiltinTestPool(t)
+	base := fmt.Sprintf("/series-root-flush-%d", time.Now().UnixNano())
+	showA := base + "/Group/Show A (2001)"
+	showB := base + "/Group/Show B (2002)"
+	folderID := insertTestFolder(t, pool, "series")
+	seedSeriesRootScopeFiles(t, pool, folderID, []seriesRootScopeFile{
+		{showA, "Season 01/ep1.mkv"},
+		{showB, "Season 01/ep1.mkv"},
+	})
+	repo := NewSeriesRootMatchQueueRepository(pool)
+	if err := repo.SyncInScope(t.Context(), folderID, base); err != nil {
+		t.Fatalf("sync series roots: %v", err)
+	}
+	// Mark showB as already attempted, so even a whole-folder flush leaves it.
+	if _, err := pool.Exec(t.Context(), `UPDATE series_root_match_queue SET attempt_count = 1 WHERE media_folder_id = $1 AND observed_root_path = $2`, folderID, showB); err != nil {
+		t.Fatal(err)
+	}
+	flushed, err := repo.FlushQuietWindow(t.Context(), folderID, showA)
+	if err != nil || flushed != 1 {
+		t.Fatalf("flush scope %q: %d, %v; want 1", showA, flushed, err)
+	}
+	var dueA, dueB bool
+	if err := pool.QueryRow(t.Context(), `SELECT available_at <= NOW() FROM series_root_match_queue WHERE media_folder_id = $1 AND observed_root_path = $2`, folderID, showA).Scan(&dueA); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), `SELECT available_at <= NOW() FROM series_root_match_queue WHERE media_folder_id = $1 AND observed_root_path = $2`, folderID, showB).Scan(&dueB); err != nil {
+		t.Fatal(err)
+	}
+	if !dueA || dueB {
+		t.Fatalf("available now: showA=%v showB=%v; want only the flushed root due", dueA, dueB)
 	}
 }

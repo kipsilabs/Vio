@@ -10,6 +10,16 @@ import (
 // ruleQueryArgs looks for it to select per-run planning.
 const countAlternativesAlias = "count_alternatives"
 
+const (
+	countFieldHDR              = "hdr"
+	countFieldDolbyVision      = "dolby_vision"
+	countFieldAudioLanguage    = "audio_language"
+	countFieldSubtitleLanguage = "subtitle_language"
+	countOpIsNot               = "is_not"
+	countMatchAny              = "any"
+	countMatchAll              = "all"
+)
+
 // A split repeats the definition's other rules and libraries for each
 // alternative, so a definition too large to repeat keeps its OR whole. The
 // limits bound planning time and stay far below maxStatementArgs.
@@ -22,7 +32,7 @@ const (
 // over media_files.
 func (r QueryRule) readsMediaFiles() bool {
 	switch r.Field {
-	case "resolution", "hdr", "bitrate", "dolby_vision", "audio_language", "subtitle_language":
+	case querySortResolution, countFieldHDR, querySortBitrate, countFieldDolbyVision, countFieldAudioLanguage, countFieldSubtitleLanguage:
 		return true
 	default:
 		return false
@@ -33,12 +43,12 @@ func (r QueryRule) readsMediaFiles() bool {
 // that decide the rule.
 func (r QueryRule) hasMediaFileIndex() bool {
 	switch r.Field {
-	case "audio_language":
+	case countFieldAudioLanguage:
 		return true
-	case "subtitle_language":
+	case countFieldSubtitleLanguage:
 		language, ok := r.Value.(string)
 		return ok && len(strings.ToLower(language)) <= maxIndexedLanguageBytes
-	case "dolby_vision":
+	case countFieldDolbyVision:
 		return r.Value == true
 	default:
 		return false
@@ -48,12 +58,6 @@ func (r QueryRule) hasMediaFileIndex() bool {
 // readsMediaFiles reports whether any of the group's rules does.
 func (g QueryGroup) readsMediaFiles() bool {
 	return slices.ContainsFunc(g.Rules, QueryRule.readsMediaFiles)
-}
-
-// isSplit reports whether countAlternatives may split the group: it is an OR
-// with a file rule.
-func (g QueryGroup) isSplit() bool {
-	return g.Match == "any" && len(g.Rules) > 1 && g.readsMediaFiles()
 }
 
 // startsFromIndex reports whether PostgreSQL can find the files that decide a
@@ -66,7 +70,7 @@ func (g QueryGroup) startsFromIndex() bool {
 		case !rule.readsMediaFiles():
 		case !rule.hasMediaFileIndex():
 			allIndexed = false
-		case rule.Op != "is_not":
+		case rule.Op != countOpIsNot:
 			return true
 		}
 	}
@@ -76,12 +80,12 @@ func (g QueryGroup) startsFromIndex() bool {
 // alternatives lists groups that match, between them, what g matches: one per
 // rule of a match-any group, or g itself.
 func (g QueryGroup) alternatives() []QueryGroup {
-	if g.Match != "any" || len(g.Rules) < 2 {
+	if g.Match != countMatchAny || len(g.Rules) < 2 {
 		return []QueryGroup{g}
 	}
 	groups := make([]QueryGroup, len(g.Rules))
 	for i, rule := range g.Rules {
-		groups[i] = QueryGroup{Match: "all", Rules: []QueryRule{rule}}
+		groups[i] = QueryGroup{Match: countMatchAll, Rules: []QueryRule{rule}}
 	}
 	return groups
 }
@@ -108,14 +112,16 @@ func countAlternatives(def QueryDefinition, scope string) []QueryDefinition {
 	// A group without rules filters nothing (QueryBuilder.Build).
 	groups := slices.DeleteFunc(slices.Clone(def.Groups), func(group QueryGroup) bool { return len(group.Rules) == 0 })
 
-	matchAny := def.Match == "any"
+	matchAny := def.Match == countMatchAny
 	var alternatives, rest []QueryGroup
 	if matchAny {
 		for _, group := range groups {
 			alternatives = append(alternatives, group.alternatives()...)
 		}
 	} else {
-		split := slices.IndexFunc(groups, QueryGroup.isSplit)
+		split := slices.IndexFunc(groups, func(group QueryGroup) bool {
+			return group.Match == countMatchAny && len(group.Rules) > 1 && group.readsMediaFiles()
+		})
 		if split < 0 {
 			return nil
 		}
@@ -148,28 +154,29 @@ func countAlternatives(def QueryDefinition, scope string) []QueryDefinition {
 	switch {
 	case len(others) == 0:
 	case matchAny:
-		defs = append(defs, definition("any", others...))
+		defs = append(defs, definition(countMatchAny, others...))
 	default:
 		// The split group's alternatives are single rules, so the others stay
 		// one group beside the rest.
-		either := QueryGroup{Match: "any"}
+		either := QueryGroup{Match: countMatchAny}
 		for _, alternative := range others {
 			either.Rules = append(either.Rules, alternative.Rules...)
 		}
-		defs = append(defs, definition("all", either))
+		defs = append(defs, definition(countMatchAll, either))
 	}
 	for _, alternative := range files {
-		defs = append(defs, definition("all", alternative))
+		defs = append(defs, definition(countMatchAll, alternative))
 	}
 	return defs
 }
 
-// alternativeDefinitions returns def's countAlternatives in e's scope. It
-// returns nil where the OR should stay whole: when the rows are already limited
-// to candidates, which are cheaper to probe one by one than to look for among
-// every match, and when they are grouped or come from a relation that may repeat
-// a content ID. A source that admits every row limits nothing.
-func (e *QueryExecutor) alternativeDefinitions(def QueryDefinition, access AccessFilter) []QueryDefinition {
+// countAlternativePlans builds a plan per countAlternatives definition, for
+// countSQL to count the titles any of them matches. It returns nil where the
+// OR should stay whole: when the rows are already limited to candidates, which
+// are cheaper to probe one by one than to look for among every match, and when
+// they are grouped or come from a relation that may repeat a content ID. A
+// source that admits every row limits nothing.
+func (e *QueryExecutor) countAlternativePlans(def QueryDefinition, access AccessFilter) ([]previewPagePlan, error) {
 	def = def.Normalize()
 	scope := e.Scope
 	if scope == "" {
@@ -180,17 +187,11 @@ func (e *QueryExecutor) alternativeDefinitions(def QueryDefinition, access Acces
 		source.SourceWhere = ""
 	}
 	if e.GroupByWork || (e.BaseRelationSQL != "" && e.BaseRelationSQL != catalogBaseRelationForScope(scope)) || source.limitsCandidates(access) {
-		return nil
+		return nil, nil
 	}
-	return countAlternatives(def, scope)
-}
-
-// countAlternativePlans builds a plan per alternativeDefinitions definition,
-// for countSQL to count the titles any of them matches.
-func (e *QueryExecutor) countAlternativePlans(def QueryDefinition, access AccessFilter) ([]previewPagePlan, error) {
 	args := 0
 	var plans []previewPagePlan
-	for _, alternative := range e.alternativeDefinitions(def, access) {
+	for _, alternative := range countAlternatives(def, scope) {
 		plan, err := e.buildPreviewPagePlan(alternative, access, 1, 0)
 		if err != nil {
 			return nil, err
@@ -201,13 +202,6 @@ func (e *QueryExecutor) countAlternativePlans(def QueryDefinition, access Access
 		plans = append(plans, plan)
 	}
 	return plans, nil
-}
-
-// matchedIDsSQL selects the content ID of every title the plan matches, in no
-// order.
-func (p previewPagePlan) matchedIDsSQL() (string, []any) {
-	return fmt.Sprintf("%sSELECT mi.content_id %s %s", p.withClause(), p.fromClauseCount, p.whereClause),
-		slices.Concat(p.cteArgs, p.args)
 }
 
 // alternativesCountSQL is countSQL for a plan with countAlternatives. A limit
@@ -224,9 +218,9 @@ func (p previewPagePlan) alternativesCountSQL() (string, []any) {
 		limit = " LIMIT $1"
 	}
 	for i, alternative := range p.countAlternatives {
-		arm, armArgs := alternative.matchedIDsSQL()
+		arm := fmt.Sprintf("%sSELECT mi.content_id %s %s", alternative.withClause(), alternative.fromClauseCount, alternative.whereClause)
 		arms[i] = "(" + rebindSQLPlaceholders(arm, len(args)) + limit + ")"
-		args = append(args, armArgs...)
+		args = append(append(args, alternative.cteArgs...), alternative.args...)
 	}
 	if p.maxResults <= 0 || p.maxResults >= DefaultSmartCollectionItemLimit {
 		return fmt.Sprintf("SELECT COUNT(*) FROM (%s%s) %s", strings.Join(arms, " UNION "), limit, countAlternativesAlias), args

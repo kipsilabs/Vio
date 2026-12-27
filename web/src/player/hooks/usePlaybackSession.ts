@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePlayerConfig } from "../context/PlayerConfigContext";
 import { inventoryPublicationTargets, publishPlaybackInventory } from "../playbackInventoryMirror";
 import type { PlayerConfig } from "../context/PlayerConfigContext";
@@ -218,10 +218,6 @@ interface PlaybackSessionState {
   errorReason: string | null;
   /** The server's retry verdict for the current error, false when unnamed. */
   errorRetryable: boolean;
-  /** Whether the failure may pass by itself (server unreachable or retryable). */
-  errorTransient?: boolean;
-  /** Seconds the server asked to wait before retrying the failed start. */
-  errorRetryAfterSeconds?: number;
   /** True while a viewer-initiated retry of a refused start is in flight. */
   retrying: boolean;
   initialSubtitleErrorTitle: string | null;
@@ -719,12 +715,9 @@ export interface UsePlaybackSessionResult extends PlaybackSessionState {
    *
    * A stream that already played lost its connection to the server. Retries
    * with backoff until the server answers, then resumes at `positionSeconds`,
-   * playing again only when `resume` is set. With `lostSessionId`, only while
-   * that is still the current session and no start or replan is in flight:
-   * a late answer about a session already being replaced changes nothing.
-   * Returns whether it took the loss on.
+   * playing again only when `resume` is set.
    */
-  recoverConnection: (positionSeconds: number, resume: boolean, lostSessionId?: string) => boolean;
+  recoverConnection: (positionSeconds: number, resume: boolean) => void;
   /** Starts a fresh reconnect cycle after the previous one gave up. */
   retryConnection: () => void;
   /**
@@ -874,12 +867,6 @@ export interface UsePlaybackSessionResult extends PlaybackSessionState {
    * request when one timed it; later transports of the attempt are ignored.
    */
   reportFirstFrame: () => void;
-  /**
-   * The player sets it to a function that sends the playing plan's
-   * `plan_summary` at once. Every start calls it first, so the summary that
-   * may lift a learned limit reaches the server before the start.
-   */
-  planSummaryFlushRef: RefObject<(() => void) | undefined>;
   /** Reports a playback route event as a diagnostic. Never affects playback. */
   reportEvent: (
     event: RouteEventNameV3,
@@ -1565,11 +1552,6 @@ const EMPTY_PLAYBACK_VARIANTS: PlayerPlaybackVariant[] = [];
  *    answers with a whole new plan, never a patch.
  * 3. On unmount: DELETE `/playback/{session_id}` with a keepalive fallback.
  */
-export interface LivePlaybackSource {
-  /** Seconds into the file where the channel is at the moment of the call. */
-  livePosition: () => number;
-}
-
 export function usePlaybackSession(
   requestKey: string,
   versions: PlayerFileVersion[],
@@ -1595,12 +1577,10 @@ export function usePlaybackSession(
    *  subtitle inventory preferable to one that does not when the start has no
    *  explicit file. */
   subtitleMode?: SubtitleMode | null,
-  live?: LivePlaybackSource,
-  partyPreparation?: { room_id: string; transition_id: string },
 ): UsePlaybackSessionResult {
   const config = usePlayerConfig();
   const probe = useCodecDetection();
-  const browserEngine = useBrowserEngineCapabilities(probe.graphicsHDR);
+  const browserEngine = useBrowserEngineCapabilities();
   const capabilitiesSettled = probe.settled && browserEngine.settled;
   const clientCapabilities = useMemo(
     () => buildClientCapabilitiesV3(probe, browserEngine.capabilities),
@@ -1615,9 +1595,8 @@ export function usePlaybackSession(
       containers: probe.containers,
       videoCodecs: probe.codecsVideo,
       audioCodecs: probe.codecsAudio,
-      h264High10: probe.h264High10,
     }),
-    [probe.codecsAudio, probe.codecsVideo, probe.containers, probe.h264High10],
+    [probe.codecsAudio, probe.codecsVideo, probe.containers],
   );
   const capabilityRequestKey = useMemo(
     () => JSON.stringify([clientCapabilities, clientPlaybackContext]),
@@ -2362,10 +2341,6 @@ export function usePlaybackSession(
     [config, endReconnect, reportEvent, syncRevisionScope, transitionSourceIdentity],
   );
 
-  const liveRef = useRef(live);
-  liveRef.current = live;
-  const planSummaryFlushRef = useRef<(() => void) | undefined>(undefined);
-
   const requestStart = useCallback(
     async (
       targetFileId: number,
@@ -2411,9 +2386,6 @@ export function usePlaybackSession(
       if (forceRelink) {
         body.force_relink = true;
       }
-      if (partyPreparation) {
-        body.watch_party_preparation = partyPreparation;
-      }
 
       return await startPlaybackV2(config, body);
       // carriedAudioTrackID is a per-call argument, not render-scope state, so
@@ -2421,7 +2393,6 @@ export function usePlaybackSession(
     },
     [
       allowAlternateVersions,
-      partyPreparation,
       clientCapabilities,
       clientPlaybackContext,
       config,
@@ -2729,11 +2700,7 @@ export function usePlaybackSession(
       attemptedPlanKeysRef.current = [];
       attemptCountRef.current = 1;
 
-      const retirePreviousSession = (
-        nextError?: PlaybackPolicyErrorDescription,
-        transient?: boolean,
-        retryAfterSeconds?: number,
-      ) => {
+      const retirePreviousSession = (nextError?: PlaybackPolicyErrorDescription) => {
         if (previousSessionId) {
           void stopSession(previousSessionId).catch(() => {
             // Best effort — stale session will time out server-side.
@@ -2773,8 +2740,6 @@ export function usePlaybackSession(
           error: nextError?.message ?? current.error,
           errorReason: nextError ? (nextError.reason ?? null) : current.errorReason,
           errorRetryable: nextError?.retryable ?? current.errorRetryable,
-          ...(transient === undefined ? {} : { errorTransient: transient }),
-          ...(retryAfterSeconds === undefined ? {} : { errorRetryAfterSeconds: retryAfterSeconds }),
         }));
       };
 
@@ -2956,11 +2921,7 @@ export function usePlaybackSession(
         }
 
         const nextError = describePlaybackSessionError(err, initialErrorMessage);
-        retirePreviousSession(
-          nextError,
-          isRetryableReconnectError(err, "start"),
-          err instanceof PlayerFetchError ? err.retryAfterSeconds : undefined,
-        );
+        retirePreviousSession(nextError);
         return { kind: "failed", error: err };
       } finally {
         endAdoption(loadSequence);
@@ -2993,13 +2954,11 @@ export function usePlaybackSession(
     activeRequestKeyRef.current = requestKey;
     activeCapabilityRequestKeyRef.current = capabilityRequestKey;
     qualityRef.current = qualityPreference?.trim() || QUALITY_ORIGINAL_V3;
-    const startPosition = liveRef.current ? liveRef.current.livePosition() : initialPosition;
-    const forceStart = forceInitialPosition || !!liveRef.current;
-    playbackPositionRef.current = startPosition;
+    playbackPositionRef.current = initialPosition;
     const intentAt = takePlaybackIntent(requestKey);
     startIntentRef.current = {
-      position: startPosition,
-      forceStartPosition: forceStart,
+      position: initialPosition,
+      forceStartPosition: forceInitialPosition,
       intentAt,
     };
     hasAdoptedPlanRef.current = false;
@@ -3034,8 +2993,8 @@ export function usePlaybackSession(
 
     void loadSession({
       preferredFileId: fileId,
-      position: startPosition,
-      forceStartPosition: forceStart,
+      position: initialPosition,
+      forceStartPosition: forceInitialPosition,
       allowPreserveExistingSessionOnError: false,
       replacementErrorMessage: "Failed to replace playback request",
       initialErrorMessage: "Failed to start playback",
@@ -4120,22 +4079,12 @@ export function usePlaybackSession(
   };
 
   const recoverConnection = useCallback(
-    (positionSeconds: number, resume: boolean, lostSessionId?: string): boolean => {
+    (positionSeconds: number, resume: boolean) => {
       // Only a stream that exists can lose its connection, and a session the
       // server ended or answered gone stays that way.
-      if (!planRef.current || !sessionIdRef.current || sessionEndedRef.current) return false;
-      if (sessionGoneRef.current) return false;
-      if (lostSessionId !== undefined) {
-        if (lostSessionId !== sessionIdRef.current) return false;
-        if (
-          replanInFlightRef.current ||
-          adoptionsInFlightRef.current.has(loadSequenceRef.current)
-        ) {
-          return false;
-        }
-      }
+      if (!planRef.current || !sessionIdRef.current || sessionEndedRef.current) return;
+      if (sessionGoneRef.current) return;
       beginReconnect(positionSeconds, resume, false);
-      return true;
     },
     [beginReconnect],
   );
@@ -5749,7 +5698,6 @@ export function usePlaybackSession(
     updatePlaybackState,
     reportFirstFrame,
     reportEvent,
-    planSummaryFlushRef,
   };
 }
 

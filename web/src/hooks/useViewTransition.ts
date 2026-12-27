@@ -6,16 +6,6 @@ import { markNavigationDirection } from "@/lib/navigationHistory";
 
 const DESKTOP_SIDEBAR_QUERY = "(min-width: 64rem)";
 
-// Snapshotting a long library page increases memory use in mobile WebKit.
-// Check at navigation time so rotating or folding a device takes effect immediately.
-export function canUsePageTransitions(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return (
-    window.matchMedia("(min-width: 64rem)").matches &&
-    !window.matchMedia("(pointer: coarse)").matches
-  );
-}
-
 function isItemRoute(pathname: string): boolean {
   return pathname.startsWith("/item/");
 }
@@ -27,6 +17,12 @@ function isHomeItemBoundary(currentPathname: string, targetPathname: string): bo
   );
 }
 
+/**
+ * Home and item detail have very different scroll heights. On desktop only,
+ * their existing live sidebar/main transforms carry the boundary without also
+ * rasterizing and scaling a full-height page snapshot. Every other route keeps
+ * its existing View Transition behavior unchanged.
+ */
 export function shouldUseRouteViewTransition(
   currentPathname: string,
   targetPathname: string,

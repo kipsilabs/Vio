@@ -106,9 +106,6 @@ func playbackLine(pc *PlaybackContext) string {
 		client := pc.ClientName
 		if pc.ClientVersion != "" {
 			client += " " + pc.ClientVersion
-			if pc.ClientBuild != "" {
-				client += " (" + pc.ClientBuild + ")"
-			}
 		}
 		parts = append(parts, "on "+client)
 	}

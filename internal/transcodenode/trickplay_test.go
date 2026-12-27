@@ -1,33 +1,39 @@
 package transcodenode
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
-	"github.com/Silo-Server/silo-server/internal/nodesource"
+	"github.com/Silo-Server/silo-server/internal/nodeconfig"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/trickplay"
 )
 
 func newTrickplayTestServer(t *testing.T, ffmpeg string) *Server {
 	t.Helper()
+	watcher := nodeconfig.NewWatcher(nil, nil, nil, nodeconfig.BootstrapOverrides{})
 	cfg := &config.Config{}
+	cfg.Auth.JWTSecret = testSecret
 	cfg.Playback.TranscodeDir = t.TempDir()
 	cfg.Playback.FFmpegPath = ffmpeg
 	cfg.Playback.HWAccel = "none"
-	return &Server{watcher: newTestRuntime(cfg), nodeKey: testNodeKey, opener: &pathSources{}, sessions: make(map[string]*playback.TranscodeSession)}
+	watcher.SetConfigForTest(cfg)
+	return &Server{watcher: watcher, inputPaths: allowInputPaths{}, sessions: make(map[string]*playback.TranscodeSession)}
 }
 
 func postTrickplay(t *testing.T, server *Server, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/trickplay/extract", strings.NewReader(body))
-	nodeauthtest.Sign(t, req, testNodeKey)
+	nodeauthtest.Sign(t, req, testSecret)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -37,17 +43,38 @@ func postTrickplay(t *testing.T, server *Server, body string) *httptest.Response
 func sheetsRequestJSON(t *testing.T, input string) string {
 	t.Helper()
 	req := mediasample.Request{
-		Input:       input,
-		SourceGrant: input,
-		Samples:     &mediasample.Samples{Seconds: []float64{1, 3}},
-		Sheets:      &mediasample.SheetsOutput{TileWidth: 64, TileHeight: 36, Columns: 2, Rows: 1, Quality: 80},
-		Attempts:    []mediasample.Attempt{{Hardware: true, TimeoutSeconds: 60}, {TimeoutSeconds: 60}},
+		Input:    input,
+		Samples:  &mediasample.Samples{Seconds: []float64{1, 3}},
+		Sheets:   &mediasample.SheetsOutput{TileWidth: 64, TileHeight: 36, Columns: 2, Rows: 1, Quality: 80},
+		Attempts: []mediasample.Attempt{{Hardware: true, TimeoutSeconds: 60}, {TimeoutSeconds: 60}},
 	}
 	data, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// TestTrickplayExtractReportsUnreadableInput checks that a file this node's
+// ffmpeg cannot open answers input_unreadable, so the API server does not
+// count it against the file.
+func TestTrickplayExtractReportsUnreadableInput(t *testing.T) {
+	// ffmpeg stands in as a script that fails to open its input, so the
+	// test needs no ffmpeg on the host.
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\necho '/media/movie.mkv: Permission denied' >&2\nexit 1\n"
+	if err := os.WriteFile(ffmpeg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := newTrickplayTestServer(t, ffmpeg)
+	rec := postTrickplay(t, server, sheetsRequestJSON(t, "/media/movie.mkv"))
+	var failure trickplay.ExtractError
+	if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusUnprocessableEntity || failure.Reason != trickplay.InputUnreadableReason || failure.Permanent {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestTrickplayExtractRefuses(t *testing.T) {
@@ -81,17 +108,43 @@ func TestTrickplayExtractRefuses(t *testing.T) {
 		t.Fatalf("running = %d after the run, want its slot back", server.trickplay.running)
 	}
 	server.trickplay.running = 0
-	sourcesOf(server).refuse("/media/movie.mkv", &nodesource.StatusError{Op: "open", Status: http.StatusForbidden})
-	if rec := postTrickplay(t, server, valid); rec.Code != http.StatusBadRequest || decode(rec).Reason != trickplay.NodeUnavailableReason {
-		t.Fatalf("refused grant: %d %s", rec.Code, rec.Body.String())
-	}
-	sourcesOf(server).refuse("/media/movie.mkv", &nodesource.MountMismatchError{Path: "/media/movie.mkv", NodeErr: os.ErrNotExist})
-	if rec := postTrickplay(t, server, valid); rec.Code != http.StatusConflict || decode(rec).Reason != trickplay.NodeUnavailableReason {
-		t.Fatalf("mount mismatch: %d %s", rec.Code, rec.Body.String())
+	server.inputPaths = denyInputPaths{}
+	if rec := postTrickplay(t, server, valid); rec.Code == http.StatusOK || rec.Code == http.StatusUnprocessableEntity {
+		t.Fatalf("unapproved path: %d", rec.Code)
 	}
 	unauthorized := httptest.NewRecorder()
 	server.Handler().ServeHTTP(unauthorized, httptest.NewRequest(http.MethodPost, "/trickplay/extract", strings.NewReader(valid)))
 	if unauthorized.Code != http.StatusUnauthorized {
 		t.Fatalf("no bearer: %d", unauthorized.Code)
+	}
+}
+
+func TestSoftwareAttempts(t *testing.T) {
+	plan := []mediasample.Attempt{{Hardware: true, TimeoutSeconds: 10}, {TimeoutSeconds: 20}}
+	if got := softwareAttempts(plan); len(got) != 1 || got[0].Hardware || got[0].TimeoutSeconds != 20 {
+		t.Fatalf("got %+v", got)
+	}
+	if got := softwareAttempts([]mediasample.Attempt{{Hardware: true, TimeoutSeconds: 10}}); len(got) != 1 || got[0].Hardware {
+		t.Fatalf("hardware-only plan: %+v", got)
+	}
+}
+
+// TestTrickplayExtractWarnsAboutCrashes checks that a node reports each ffmpeg
+// crash, which the API server does not see when a later attempt succeeds.
+func TestTrickplayExtractWarnsAboutCrashes(t *testing.T) {
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nkill -SEGV $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	if rec := postTrickplay(t, newTrickplayTestServer(t, ffmpeg), sheetsRequestJSON(t, "/media/movie.mkv")); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if got := log.String(); strings.Count(got, "ffmpeg crashed") != 1 || !strings.Contains(got, "segmentation fault") {
+		t.Fatalf("log %q, want one warning naming the crash", got)
 	}
 }

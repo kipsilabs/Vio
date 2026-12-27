@@ -10,8 +10,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ChevronDown } from "lucide-react";
 import { useT, type Translate } from "@/i18n";
-import { TOUCH_TARGETS } from "@/lib/touchTargets";
-import { cn } from "@/lib/utils";
 
 interface LibraryOption {
   id: number;
@@ -131,7 +129,7 @@ export default function LibraryMultiSelect({
           <ChevronDown className="ms-2 h-4 w-4 shrink-0" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className={cn("w-[260px]", TOUCH_TARGETS)} align="start">
+      <DropdownMenuContent className="w-[260px]" align="start">
         {hideAllOption ? null : (
           <>
             <DropdownMenuItem

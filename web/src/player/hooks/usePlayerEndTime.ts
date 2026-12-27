@@ -15,10 +15,6 @@ export function usePlayerEndTime(
   rate: number,
   /** The tick runs only while the label can be seen. */
   visible: boolean,
-  /** The IANA zone the time is shown in; the device's when not given. */
-  timeZone?: string,
-  /** That zone in a few letters, written after the time: "Ends 9:16 PM CET". */
-  timeZoneLabel?: string,
 ): string | null {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
@@ -38,10 +34,7 @@ export function usePlayerEndTime(
   const remaining = duration - position;
   if (!Number.isFinite(remaining) || duration <= 0 || remaining <= 0) return null;
   const speed = rate > 0 ? rate : 1;
-  const time = formatClockTime(
-    now + (remaining / speed) * 1000,
-    timeZone ? { timeZone } : undefined,
-  );
-  // A zone's abbreviation follows a clock time after a space in every language.
-  return t("player.scrubber.endsAt", { time: timeZoneLabel ? `${time} ${timeZoneLabel}` : time });
+  return t("player.scrubber.endsAt", {
+    time: formatClockTime(now + (remaining / speed) * 1000),
+  });
 }

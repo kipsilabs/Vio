@@ -5,14 +5,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
-// Language sentinels that carry no concrete language evidence. Release and
-// intake vocabulary uses these to mean "several" or "not stated", which must
-// stay neutral in preference matching rather than rank as a match.
-const (
-	langUndetermined = "und"
-	langMulti        = "mul"
-)
-
 // BackfillAudioTrackLanguages fills a track's Languages array (and a placeholder
 // primary Language) from its EmbeddedTitle when a probe predates MULTI/DUAL
 // language support. The catalog picker and the playback start path both resolve

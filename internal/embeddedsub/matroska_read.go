@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/Silo-Server/silo-server/internal/matroska"
 )
@@ -62,7 +61,6 @@ type matroskaRead struct {
 	budget *budget
 	idx    *Index
 	t      *Track
-	cues   []Cue // t.Cues, unpacked for this read
 	mu     sync.Mutex
 	heads  map[int64]*clusterHead
 	// seenBlocks tracks resolved block file offsets already claimed by a cue
@@ -96,27 +94,20 @@ func readMatroskaPackets(ctx context.Context, r *fileReader, b *budget, idx *Ind
 	if t.allCueDurations {
 		lookback = t.maxCueDuration
 	}
-	// The unpacked cues are the track's index, not packets, so they draw on
-	// what index loads share. b would refuse a short window of a dense track.
-	unpacked := newBudgetWithin(maxIndexCues*int64(unsafe.Sizeof(Cue{})), indexConstructionBytes)
-	defer unpacked.release()
-	if err := unpacked.take(t.Cues.Len() * int(unsafe.Sizeof(Cue{}))); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReadBusy, err)
-	}
 	// One visited byte per cue, plus int64 cue times for window filtering.
-	metadata := t.Cues.Len()
+	metadata := len(t.Cues)
 	if !whole {
-		metadata += 8 * t.Cues.Len()
+		metadata += 8 * len(t.Cues)
 	}
 	if err := b.take(metadata); err != nil {
 		return nil, err
 	}
-	m := &matroskaRead{r: r, budget: b, idx: idx, t: t, cues: t.Cues.All(), heads: map[int64]*clusterHead{}, seenBlocks: map[int64]struct{}{}}
-	done := make([]bool, len(m.cues))
+	m := &matroskaRead{r: r, budget: b, idx: idx, t: t, heads: map[int64]*clusterHead{}, seenBlocks: map[int64]struct{}{}}
+	done := make([]bool, len(t.Cues))
 	res := &Result{}
 	var damage []error
 	for {
-		sel, err := selectCues(m.cues, done, from, to, lookback, b)
+		sel, err := selectCues(t.Cues, done, from, to, lookback, b)
 		if err != nil {
 			return nil, err
 		}
@@ -162,7 +153,7 @@ func readMatroskaPackets(ctx context.Context, r *fileReader, b *budget, idx *Ind
 	}
 	read := res.Packets
 	if !whole {
-		res.Packets = windowPackets(slices.Clone(read), sortedCueTimes(m.cues), from, to)
+		res.Packets = windowPackets(slices.Clone(read), t.sortedCueTimes(), from, to)
 	}
 	sortPackets(res.Packets)
 	m.countClusters(&res.Stats)
@@ -207,7 +198,7 @@ func (m *matroskaRead) jobs(sel []int) []job {
 	var (
 		jobs    []job
 		byScan  = map[int64]int{}
-		cueList = m.cues
+		cueList = m.t.Cues
 	)
 	for _, i := range sel {
 		c := cueList[i]
@@ -241,7 +232,7 @@ func (m *matroskaRead) do(ctx context.Context, j job) jobResult {
 	packets, err = m.readCue(j.cues[0])
 	if err != nil {
 		if errors.Is(err, errCorrupt) {
-			c := m.cues[j.cues[0]]
+			c := m.t.Cues[j.cues[0]]
 			return jobResult{damage: []error{fmt.Errorf("cue at %v, cluster %d: %w", c.Time, c.ClusterPosition, err)}}
 		}
 		return jobResult{err: err}
@@ -365,7 +356,7 @@ func parseClusterHead(b []byte, pos, segEnd int64) (dataStart, dataEnd, timestam
 // would be with the shortest header and reads the 7 bytes a longer one
 // could add; both reads go out at once.
 func (m *matroskaRead) readCue(i int) ([]Packet, error) {
-	c := m.cues[i]
+	c := m.t.Cues[i]
 	if c.ClusterPosition >= m.idx.segmentEnd || c.RelativePosition >= m.idx.segmentEnd-c.ClusterPosition {
 		return nil, corrupt("cue points past the end of the segment")
 	}
@@ -554,7 +545,7 @@ func (m *matroskaRead) payload(frame []byte) ([]byte, error) {
 // the track's blocks at their times, reading element headers and skipping
 // other tracks' blocks.
 func (m *matroskaRead) scanCluster(ctx context.Context, cues []int) ([]Packet, []error, error) {
-	pos := m.cues[cues[0]].ClusterPosition
+	pos := m.t.Cues[cues[0]].ClusterPosition
 	h, owner := m.head(pos)
 	if owner {
 		m.loadHead(h, pos, nil)
@@ -581,7 +572,7 @@ func (m *matroskaRead) scanCluster(ctx context.Context, cues []int) ([]Packet, [
 		remaining: len(cues),
 	}
 	for _, i := range cues {
-		c := m.cues[i]
+		c := m.t.Cues[i]
 		s.want[c.Time] = append(s.want[c.Time], i)
 	}
 	at := h.dataStart
@@ -600,7 +591,7 @@ func (m *matroskaRead) scanCluster(ctx context.Context, cues []int) ([]Packet, [
 	}
 	for _, list := range s.want {
 		for _, i := range list {
-			s.damage = append(s.damage, corrupt("no block for the cue at %v in the cluster at %d", m.cues[i].Time, pos))
+			s.damage = append(s.damage, corrupt("no block for the cue at %v in the cluster at %d", m.t.Cues[i].Time, pos))
 		}
 	}
 	return s.packets, s.damage, nil
@@ -676,7 +667,7 @@ func (s *clusterScan) match(e blockElement, at int64) error {
 	if !s.m.claimBlock(at) {
 		return nil
 	}
-	cue := s.m.cues[list[0]]
+	cue := s.m.t.Cues[list[0]]
 	if len(list) == 1 {
 		delete(s.want, t)
 	} else {

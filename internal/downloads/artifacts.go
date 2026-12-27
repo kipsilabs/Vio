@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +137,7 @@ type ArtifactManager struct {
 // toneMapCapabilityProvider exposes the pooled executor inventory and local
 // fallback policy needed before an artifact recipe can be frozen.
 type toneMapCapabilityProvider interface {
-	ToneMapCapabilities(context.Context) (tonemap.ProbeResult, error)
+	ToneMapCapabilities(context.Context) (tonemap.Capabilities, error)
 	LocalFallbackAllowed(context.Context) bool
 }
 
@@ -489,9 +490,9 @@ func (m *ArtifactManager) resolveToneMapTarget(ctx context.Context, file *models
 	probeCtx, cancelProbe := context.WithTimeout(ctx, toneMapPlanningTimeout(provider, localFallbackAllowed))
 	defer cancelProbe()
 	type capabilityResult struct {
-		probe tonemap.ProbeResult
-		err   error
-		local bool
+		capabilities tonemap.Capabilities
+		err          error
+		local        bool
 	}
 	results := make(chan capabilityResult, 2)
 	resultCount := 0
@@ -499,26 +500,24 @@ func (m *ArtifactManager) resolveToneMapTarget(ctx context.Context, file *models
 		resultCount++
 		go func() {
 			local, probeErr := m.localToneMapCapabilities(probeCtx)
-			results <- capabilityResult{probe: local, err: probeErr, local: true}
+			results <- capabilityResult{capabilities: local, err: probeErr, local: true}
 		}()
 	}
 	if pooled {
 		resultCount++
 		go func() {
 			remote, probeErr := provider.ToneMapCapabilities(probeCtx)
-			results <- capabilityResult{probe: remote, err: probeErr}
+			results <- capabilityResult{capabilities: remote, err: probeErr}
 		}()
 	}
-	var capabilities tonemap.ProbeResult
 	var localCapabilities, remoteCapabilities tonemap.Capabilities
 	var capabilityErr error
 	for range resultCount {
 		result := <-results
-		capabilities.Merge(result.probe)
 		if result.local {
-			localCapabilities = result.probe.Capabilities
+			localCapabilities = append(localCapabilities, result.capabilities...)
 		} else {
-			remoteCapabilities = result.probe.Capabilities
+			remoteCapabilities = append(remoteCapabilities, result.capabilities...)
 		}
 		capabilityErr = errors.Join(capabilityErr, result.err)
 	}
@@ -538,12 +537,10 @@ func (m *ArtifactManager) resolveToneMapTarget(ctx context.Context, file *models
 			}
 		}
 	} else {
+		capabilities := slices.Concat(localCapabilities, remoteCapabilities)
 		mode = capabilities.PreferredMode(policy, kind)
 	}
 	if mode == "" {
-		if capabilities.ProbePending(policy, kind) {
-			capabilityErr = errors.Join(capabilityErr, context.DeadlineExceeded)
-		}
 		if capabilityErr != nil {
 			return target, fmt.Errorf("tone-map capability probe unavailable: %w", errors.Join(ErrCapabilityUnavailable, capabilityErr))
 		}
@@ -575,19 +572,19 @@ func preparedTargetRequiresToneMap(file *models.MediaFile, target playback.Prepa
 
 // localToneMapCapabilities probes the live FFmpeg and hardware configuration
 // used by the API host's artifact worker.
-func (m *ArtifactManager) localToneMapCapabilities(ctx context.Context) (tonemap.ProbeResult, error) {
+func (m *ArtifactManager) localToneMapCapabilities(ctx context.Context) (tonemap.Capabilities, error) {
 	if m == nil || m.liveCfg == nil {
-		return tonemap.ProbeResult{}, nil
+		return nil, nil
 	}
 	cfg := m.liveCfg()
 	if cfg == nil {
-		return tonemap.ProbeResult{}, nil
+		return nil, nil
 	}
 	backend := playback.ResolveHWAccelWithFFmpegContext(ctx, cfg.Playback.HWAccel, cfg.Playback.FFmpegPath, cfg.Playback.HWDevice)
 	if err := ctx.Err(); err != nil {
-		return tonemap.ProbeResult{}, err
+		return nil, err
 	}
-	return tonemap.ProbeAvailable(ctx, playback.ResolveFFmpegPath(cfg.Playback.FFmpegPath), backend, playback.ToneMapProbeDevice(cfg.Playback.HWDevice, backend))
+	return tonemap.Probe(ctx, playback.ResolveFFmpegPath(cfg.Playback.FFmpegPath), backend, cfg.Playback.HWDevice)
 }
 
 // is4KDownloadSource applies the download transcode gate to either probed track

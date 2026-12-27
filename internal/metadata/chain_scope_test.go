@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -22,8 +23,10 @@ type numberingProvider struct {
 	calls int
 }
 
-func (p *numberingProvider) Slug() string { return p.slug }
-func (p *numberingProvider) Name() string { return p.slug }
+func (p *numberingProvider) Slug() string       { return p.slug }
+func (p *numberingProvider) Name() string       { return p.slug }
+func (p *numberingProvider) ForTypes() []string { return []string{"series"} }
+
 func (p *numberingProvider) called() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,7 +166,7 @@ func TestScheduledRefreshUsesTheItemLibraryChain(t *testing.T) {
 		t.Run(target.targetType, func(t *testing.T) {
 			h, plugin, other := seedChainScopeHarness(t, 7)
 
-			if err := h.service.RefreshScheduledTargetForLibrary(context.Background(), target.targetType, target.contentID, 0, ""); err != nil {
+			if err := h.service.RefreshScheduledTarget(context.Background(), target.targetType, target.contentID); err != nil {
 				t.Fatalf("RefreshScheduledTarget: %v", err)
 			}
 
@@ -177,6 +180,19 @@ func TestScheduledRefreshUsesTheItemLibraryChain(t *testing.T) {
 				t.Fatalf("episodes = %v, want only the plugin's numbering %v", got, want)
 			}
 		})
+	}
+}
+
+// An item in no library has no chain of its own, so it keeps the
+// all-providers fallback.
+func TestScheduledRefreshOfAnItemInNoLibraryKeepsTheFallback(t *testing.T) {
+	h, _, other := seedChainScopeHarness(t)
+
+	if err := h.service.RefreshScheduledTarget(context.Background(), RefreshTargetItem, chainScopeSeriesID); err != nil {
+		t.Fatalf("RefreshScheduledTarget: %v", err)
+	}
+	if other.called() == 0 {
+		t.Fatal("the fallback chain was not used for an item in no library")
 	}
 }
 
@@ -232,5 +248,20 @@ func TestResolveLibrariesChainMergesInLibraryOrder(t *testing.T) {
 				t.Fatalf("merged chain = %v, want %v", slugs, tc.want)
 			}
 		})
+	}
+}
+
+// A canceled request starts no provider calls and fails with ctx's error,
+// rather than answering structures whose providers all look failed.
+func TestFetchRemoteStructuresStopsWhenCanceled(t *testing.T) {
+	h, plugin, other := seedChainScopeHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	structures, err := h.service.fetchRemoteStructures(ctx, map[string]string{"tmdb": "100"}, "en", episodeOrderSettings{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetchRemoteStructures err = %v (structures %v), want context.Canceled", err, structures)
+	}
+	if n := plugin.called() + other.called(); n != 0 {
+		t.Fatalf("a canceled fetch made %d provider calls, want none", n)
 	}
 }

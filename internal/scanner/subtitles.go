@@ -70,7 +70,6 @@ const externalSubtitleDirCacheSize = 512
 // season of episodes costs one read of the season folder and of each subtitle
 // folder in it. A directory that has dropped out is read again when asked for.
 type externalSubtitleDirCache struct {
-	walk       *walkListings
 	folderType string
 	size       int
 
@@ -133,7 +132,7 @@ func (c *externalSubtitleDirCache) listing(dir string) (externalSubtitleDirListi
 	listing, ok := c.cached(dir)
 	c.mu.Unlock()
 	if !ok {
-		entries, err := c.walk.read(dir)
+		entries, err := fspath.ReadDir(dir)
 		listing = newExternalSubtitleDirListing(dir, entries, librarykind.IsMovie(c.folderType))
 		listing.err = err
 		c.mu.Lock()

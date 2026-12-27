@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Exercise both discovery pipelines with an instance-local reader: no global
@@ -54,8 +56,7 @@ func TestWalkDirectoryReadRetries(t *testing.T) {
 					}
 					failures = scan.walkFailures
 				} else {
-					read := func(path string, _ int, _ func() error) ([]os.DirEntry, error) { return readDir(path) }
-					err = walkLogicalTree(ctx, root, root, walkModeFor(kind), make(map[string]struct{}), nil, &files, &failures, nil, read)
+					err = walkLogicalTree(ctx, root, root, walkModeFor(kind), make(map[string]struct{}), nil, &files, &failures, nil, readDir)
 				}
 				if outcome == "canceled" {
 					if !errors.Is(err, context.Canceled) || attempts != 1 || len(failures) != 0 {
@@ -75,5 +76,46 @@ func TestWalkDirectoryReadRetries(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type retryWaitContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *retryWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestDirectoryReadCancellationInterruptsBackoff(t *testing.T) {
+	t.Parallel()
+	base, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := &retryWaitContext{Context: base, waiting: make(chan struct{})}
+	result := make(chan error, 1)
+	attempts := 0
+	go func() {
+		_, err := readDirectoryWithRetry(ctx, "/library", func(string) ([]os.DirEntry, error) {
+			attempts++
+			return nil, errors.New("listing failed")
+		})
+		result <- err
+	}()
+	select {
+	case <-ctx.waiting:
+		cancel()
+	case <-time.After(time.Second):
+		t.Fatal("reader did not enter cancellable backoff")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) || attempts != 1 {
+			t.Fatalf("error=%v attempts=%d; want cancellation before another read", err, attempts)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not interrupt backoff")
 	}
 }

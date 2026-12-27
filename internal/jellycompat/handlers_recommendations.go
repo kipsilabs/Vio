@@ -59,7 +59,7 @@ var compatRecommendationExcludedTypes = []string{compatSeriesType}
 // recommendationItemLoader loads catalog items with the viewer's access
 // applied. *catalog.ItemRepository implements it.
 type recommendationItemLoader interface {
-	GetListedByIDsWithAccess(ctx context.Context, contentIDs []string, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	GetByIDsWithAccess(ctx context.Context, contentIDs []string, access catalog.AccessFilter) ([]*models.MediaItem, error)
 }
 
 // RecommendationsHandler serves the Jellyfin Movies/Recommendations endpoint
@@ -120,7 +120,7 @@ func (h *RecommendationsHandler) HandleRecommendations(w http.ResponseWriter, r 
 	r = r.WithContext(recommendations.WithSignalMemo(r.Context()))
 
 	if h.reader == nil || h.items == nil {
-		writeJSONWithETag(w, r, []recommendationDTO{})
+		writeJSON(w, http.StatusOK, []recommendationDTO{})
 		return
 	}
 
@@ -159,7 +159,7 @@ func (h *RecommendationsHandler) HandleRecommendations(w http.ResponseWriter, r 
 	if raw := strings.TrimSpace(q.Get("ParentId")); raw != "" {
 		libraryID, err := h.codec.DecodeIntID(EncodedIDLibrary, raw)
 		if err != nil || libraryID <= 0 || !narrowAccessToLibrary(&filter, int(libraryID)) {
-			writeJSONWithETag(w, r, []recommendationDTO{})
+			writeJSON(w, http.StatusOK, []recommendationDTO{})
 			return
 		}
 	}
@@ -181,7 +181,7 @@ func (h *RecommendationsHandler) HandleRecommendations(w http.ResponseWriter, r 
 		return
 	}
 	if len(rows) == 0 {
-		writeJSONWithETag(w, r, []recommendationDTO{})
+		writeJSON(w, http.StatusOK, []recommendationDTO{})
 		return
 	}
 
@@ -208,7 +208,7 @@ func (h *RecommendationsHandler) HandleRecommendations(w http.ResponseWriter, r 
 	// avoid a per-item EnsureAccessible fan-out (audit 2026-05-01 §3.3). The
 	// rows were filtered already; this also applies the compat media-type
 	// exclusions.
-	mediaItems, err := h.items.GetListedByIDsWithAccess(r.Context(), fetchIDs, filter)
+	mediaItems, err := h.items.GetByIDsWithAccess(r.Context(), fetchIDs, filter)
 	if err != nil {
 		slog.WarnContext(r.Context(), "jellycompat: recommendation items failed", "component", "jellycompat",
 			"user_id", session.StreamAppUserID, "profile_id", session.ProfileID, "error", err)
@@ -281,7 +281,7 @@ func (h *RecommendationsHandler) HandleRecommendations(w http.ResponseWriter, r 
 		result = append(result, category)
 	}
 
-	writeJSONWithETag(w, r, result)
+	writeJSON(w, http.StatusOK, result)
 }
 
 // clusterRowType is the type of a taste-cluster row on the recommendations

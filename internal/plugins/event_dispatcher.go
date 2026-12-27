@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oklog/ulid/v2"
+
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	publicevents "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/events"
-
-	"github.com/oklog/ulid/v2"
 
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/events"
@@ -270,6 +270,14 @@ func (d *EventDispatcher) Stop() {
 	}
 }
 
+// mayHaveSubscribers reports whether eventName could have subscribers,
+// reading only the index: an event goes on to the intake when the index has
+// subscribers for it, or is missing or stale.
+func (d *EventDispatcher) mayHaveSubscribers(eventName string) bool {
+	index, ok := d.currentIndex()
+	return !ok || len(index[eventName]) > 0
+}
+
 // ObservePublish takes an event this server published on the bus. It is a
 // cache.PublishObserver and never blocks the publisher.
 func (d *EventDispatcher) ObservePublish(channel string, event cache.Event) {
@@ -293,14 +301,6 @@ func busEvent(event cache.Event) producedEvent {
 			return decodeRawJSON(json.RawMessage(event.Payload)), nil
 		},
 	}
-}
-
-// mayHaveSubscribers reports whether eventName could have subscribers,
-// reading only the index: an event goes on to the intake when the index has
-// subscribers for it, or is missing or stale.
-func (d *EventDispatcher) mayHaveSubscribers(eventName string) bool {
-	index, ok := d.currentIndex()
-	return !ok || len(index[eventName]) > 0
 }
 
 // offer queues an event without waiting, and logs it when the intake is full.

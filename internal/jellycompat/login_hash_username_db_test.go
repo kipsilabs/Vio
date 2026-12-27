@@ -35,12 +35,17 @@ func TestLoginAccountNameWithHashDB(t *testing.T) {
 		sessions, users, nil, nil, nil)
 	stores := pgstore.NewPostgresProvider(pool)
 	resolver := NewLoginResolver(svc, stores, NewSessionStore(time.Hour, nil), nil, nil)
-	const password = loginTestPassword
+	const password = "correct horse battery"
 
 	profileIDs := map[string]string{}
 	account := func(username string, profiles ...string) *models.User {
 		t.Helper()
-		user := loginTestAccount(t, pool, username, fmt.Sprintf("jfhash-%s@example.test", uuid.NewString()), true)
+		user, err := users.Create(ctx, models.CreateUserInput{Username: username, Email: fmt.Sprintf("jfhash-%s@example.test", uuid.NewString()),
+			Password: password, Role: models.RoleUser})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, user.ID) })
 		store, err := stores.ForUser(ctx, user.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -142,7 +147,7 @@ func TestLoginAccountNameWithHashDB(t *testing.T) {
 	missing := fmt.Sprintf("jfnohash-%d#1234", suffix)
 	defer svc.SetSignInAttempts(nil)
 	for _, part := range []string{"whole", "prefix"} {
-		svc.SetSignInAttempts(ratelimit.NewMemorySignInLimiter(ratelimit.AttemptPolicy{MaxAttempts: 1, Window: time.Minute}, ratelimit.SignInSourcePolicy))
+		svc.SetSignInAttempts(ratelimit.NewMemorySignInLimiter(ratelimit.SignInNamePolicy, ratelimit.SignInSourcePolicy))
 		var throttled []bool
 		for _, name := range []string{single.Username, missing} {
 			lock := name

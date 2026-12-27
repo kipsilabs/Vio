@@ -43,7 +43,7 @@ func TestAttachmentServesActualFontAndRejectsWrongRoute(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixture: %v %s", err, output)
 	}
-	bundle, err := playback.ExtractAttachedSubtitleFonts(t.Context(), mediaPath, ffmpeg, 0, nil)
+	bundle, err := playback.ExtractAttachedSubtitleFonts(t.Context(), mediaPath, ffmpeg)
 	if err != nil || len(bundle) != 2 || !bytes.Equal(bundle[0].Data, font) || !bytes.Equal(bundle[1].Data, secondFont) || bundle[0].StreamIndex != 2 || bundle[1].StreamIndex != 3 {
 		t.Fatalf("real bundle framing: %d fonts, %v", len(bundle), err)
 	}
@@ -57,8 +57,8 @@ func TestAttachmentServesActualFontAndRejectsWrongRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := chi.NewRouter()
-	router.With(PlaybackSessionAuth(sessions, discovery.playbackStore, nil, nil)).Post("/Items/{id}/PlaybackInfo", discovery.HandlePlaybackInfo)
-	router.With(PlaybackSessionAuth(sessions, discovery.playbackStore, nil, nil)).Get("/Videos/{id}/{routeMediaSourceId}/Attachments/{routeIndex}", discovery.HandleAttachment)
+	router.With(PlaybackSessionAuth(sessions, discovery.playbackStore, nil)).Post("/Items/{id}/PlaybackInfo", discovery.HandlePlaybackInfo)
+	router.With(PlaybackSessionAuth(sessions, discovery.playbackStore, nil)).Get("/Videos/{id}/{routeMediaSourceId}/Attachments/{routeIndex}", discovery.HandleAttachment)
 	request := httptest.NewRequest("POST", "/Items/"+itemID+"/PlaybackInfo", strings.NewReader(`{}`))
 	request.Header.Set("X-Emby-Token", "discovery-token")
 	negotiated := httptest.NewRecorder()
@@ -120,5 +120,35 @@ func TestAttachmentServesActualFontAndRejectsWrongRoute(t *testing.T) {
 		if rr.Code != tc.status || (tc.status == 200 && !bytes.Equal(rr.Body.Bytes(), font)) {
 			t.Fatalf("%+v: status=%d bytes=%d", tc, rr.Code, rr.Body.Len())
 		}
+	}
+}
+
+func TestAttachmentWaitIsCanceledWhenExtractionSlotsAreFull(t *testing.T) {
+	for range cap(compatAttachmentSlots) {
+		compatAttachmentSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(compatAttachmentSlots) {
+			<-compatAttachmentSlots
+		}
+	}()
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{ID: "ps", CompatToken: "token", RouteItemID: "item", ItemID: "movie", MediaSources: []PlaybackMediaSource{{ID: "source", FileID: 42}}})
+	h := &PlaybackHandler{playbackStore: store, fileResolver: testCompatFileResolver{file: &models.MediaFile{ID: 42, FilePath: "must-not-open"}}, content: &stubContentService{detail: &upstreamItemDetail{Versions: []catalog.FileVersion{{FileID: 42}}}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	route := chi.NewRouteContext()
+	route.URLParams.Add("id", "item")
+	route.URLParams.Add("routeMediaSourceId", "source")
+	route.URLParams.Add("routeIndex", "1")
+	ctx = context.WithValue(ctx, chi.RouteCtxKey, route)
+	ctx = context.WithValue(ctx, compatSessionKey, &Session{Token: "token"})
+	rr := httptest.NewRecorder()
+	h.HandleAttachment(rr, httptest.NewRequest("GET", "/attachment?PlaySessionId=ps", nil).WithContext(ctx))
+	if rr.Code != 503 || !strings.Contains(rr.Body.String(), "busy") {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if len(compatAttachmentSlots) != cap(compatAttachmentSlots) {
+		t.Fatal("waiting request consumed an occupied extraction slot")
 	}
 }

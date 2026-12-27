@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"sort"
 	"sync"
 
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -47,6 +48,18 @@ func RegisterBuiltinProvider(capabilityID string, construct func() Provider) {
 	builtinProvidersMu.Lock()
 	builtinProviders[capabilityID] = construct
 	builtinProvidersMu.Unlock()
+}
+
+// BuiltinCapabilityIDs returns the registered builtin capability ids, sorted.
+func BuiltinCapabilityIDs() []string {
+	builtinProvidersMu.RLock()
+	ids := make([]string, 0, len(builtinProviders))
+	for id := range builtinProviders {
+		ids = append(ids, id)
+	}
+	builtinProvidersMu.RUnlock()
+	sort.Strings(ids)
+	return ids
 }
 
 // builtinProvider constructs the registered in-process provider for a builtin

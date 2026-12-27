@@ -5,6 +5,7 @@
       "type": "movie",
       "title": "Title movie:c",
       "genres": [],
+      "keywords": [],
       "status": "matched"
     }
   ],

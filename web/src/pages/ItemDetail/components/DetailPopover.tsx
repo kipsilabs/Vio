@@ -14,7 +14,6 @@ import {
 import { createPortal } from "react-dom";
 import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
 
-import { isRemoteBack } from "@/hooks/useRemoteBackKey";
 import { cn } from "@/lib/utils";
 
 // Marks a control that dismisses the popover when activated. Opt-in per
@@ -101,10 +100,8 @@ export default function DetailPopover({
     return () => window.removeEventListener("resize", positionContent);
   }, [open, positionContent, positionKey]);
 
-  // Hidden until it has a position, and a hidden element can't take focus.
-  const shown = open && position !== null;
   useLayoutEffect(() => {
-    if (!shown) return;
+    if (!open) return;
     const triggerElement = triggerRef.current;
     contentRef.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus({
       preventScroll: true,
@@ -119,7 +116,7 @@ export default function DetailPopover({
       if (active && active !== document.body) return;
       triggerElement?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
     };
-  }, [shown]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +129,7 @@ export default function DetailPopover({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isRemoteBack(event)) return;
+      if (event.key !== "Escape") return;
       event.preventDefault();
       close();
     };
@@ -194,7 +191,6 @@ export default function DetailPopover({
             id={contentId}
             ref={contentRef}
             role="dialog"
-            data-nav-scope
             aria-labelledby={triggerId}
             style={{
               left: position?.left ?? 0,

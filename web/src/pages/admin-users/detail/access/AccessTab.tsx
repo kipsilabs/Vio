@@ -9,7 +9,6 @@ import { useAccessGroups } from "@/hooks/queries/admin/accessGroups";
 import { useAdminLibraries } from "@/hooks/queries/admin/libraries";
 import { useAdminPolicyDefaults } from "@/hooks/queries/admin/users";
 import { useT } from "@/i18n";
-import { SubjectCard } from "@/pages/admin-tv/access/SubjectCard";
 
 import { DownloadsPolicyCard } from "./DownloadsPolicyCard";
 import type { AccessCardProps } from "./EditableCard";
@@ -42,7 +41,6 @@ export function AccessTab({
   const libraries = useAdminLibraries().data ?? [];
   const defaults = useAdminPolicyDefaults().data;
   const groupId = effectiveAccessGroupID(user.role, user.access_group_id);
-  const group = groups.find((candidate) => candidate.id === groupId);
   const props: AccessCardProps = {
     user,
     // Edit only against the account this page shows.
@@ -76,20 +74,6 @@ export function AccessTab({
         <div className="flex min-w-0 flex-col gap-4">
           <PlaybackCard {...policy} />
           <RequestsCard {...policy} />
-          {user.role === "admin" ? (
-            <p role="note" className="text-muted-foreground text-sm">
-              {t("web.admin.tv.access.card.administrator", { label: t("web.tv.title") })}
-            </p>
-          ) : (
-            <SubjectCard
-              noLiveStreams={
-                user.reserved_live_streams === 0 &&
-                user.effective_policy.conditional_live_streams === 0
-              }
-              subject={{ kind: "user", userId: String(user.id) }}
-              group={group && { id: String(group.id), name: group.name }}
-            />
-          )}
         </div>
       </div>
     </div>

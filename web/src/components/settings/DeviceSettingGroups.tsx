@@ -18,7 +18,7 @@ import { groupDeviceSettings } from "@/lib/deviceSettingGroups";
 import type { EffectiveSetting } from "@/hooks/queries/settingValues";
 import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { bitrateSelectChoices } from "@/lib/bitrateOptions";
-import { languagePickerValue, namedLanguageOptionsFor } from "@/lib/languageOptions";
+import { namedLanguageOptionsFor } from "@/lib/languageOptions";
 import { controlKindFor, formatSettingValue, optionsFor } from "@/lib/settingsDisplay";
 import { settingDescription, settingLabel, settingUnsetLabel } from "@/lib/settingsText";
 import { cn } from "@/lib/utils";
@@ -414,16 +414,15 @@ function DeviceSettingControl({
   // typed rather than fetched from the catalog. A permitted_values constraint
   // pins the list closed, so the free entry disappears with it.
   if (definition.type === "language_tag") {
-    const languageValue = languagePickerValue(settingKey, asString) ?? "";
     const permitted = (effective as { permitted_values?: unknown[] } | undefined)?.permitted_values;
-    const languageOptions = namedLanguageOptionsFor(settingKey, languageValue || undefined).filter(
+    const languageOptions = namedLanguageOptionsFor(settingKey, asString || undefined).filter(
       (option) => !permitted?.length || permitted.some((entry) => String(entry) === option.value),
     );
     return (
       <div className="w-full @lg:w-[220px]">
         <LanguageSelect
           aria-label={settingLabel(definition)}
-          value={languageValue === "" ? EMPTY_SELECT_VALUE : languageValue}
+          value={asString === "" ? EMPTY_SELECT_VALUE : asString}
           options={languageOptions}
           disabled={disabled}
           allowOther={!permitted?.length}

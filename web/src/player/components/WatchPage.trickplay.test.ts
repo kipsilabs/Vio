@@ -51,7 +51,7 @@ const playerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "token",
   getProfileId: () => "profile-1",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "test-device" }),
+  getDeviceId: () => "test-device",
 };
 vi.mock("../context/PlayerConfigContext", () => ({
   usePlayerConfig: () => playerConfig,
@@ -94,7 +94,6 @@ function playbackSession(
   overrides: Partial<UsePlaybackSessionResult> = {},
 ): UsePlaybackSessionResult {
   return {
-    planSummaryFlushRef: { current: undefined },
     plan: fixturePlanV3(),
     planRevision: 1,
     transportRevision: 1,

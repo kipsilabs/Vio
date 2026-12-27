@@ -110,15 +110,6 @@ export function formatSeasonMeta(season: Season): string {
   return formatEpisodeCount(season.episode_count);
 }
 
-export function resolveEpisodeSiblingSeason(
-  item: Pick<ItemDetail, "series_id" | "season_number">,
-): { seriesId: string; seasonNumber: number } | null {
-  if (!item.series_id || item.season_number == null) {
-    return null;
-  }
-  return { seriesId: item.series_id, seasonNumber: item.season_number };
-}
-
 /** Watched progress for a season card, e.g. "1 of 2 episodes". */
 export function formatSeasonProgress(season: Season, watchedCount: number): string {
   return t("web.detail.seasons.watchedProgress", {
@@ -126,6 +117,19 @@ export function formatSeasonProgress(season: Season, watchedCount: number): stri
     watched: watchedCount,
     count_text: season.episode_count,
   });
+}
+
+export function resolveEpisodeSiblingSeason(
+  item: Pick<ItemDetail, "series_id" | "season_number">,
+): { seriesId: string; seasonNumber: number } | null {
+  if (!item.series_id || item.season_number == null) {
+    return null;
+  }
+
+  return {
+    seriesId: item.series_id,
+    seasonNumber: item.season_number,
+  };
 }
 
 /**
@@ -137,7 +141,6 @@ export function formatSeasonProgress(season: Season, watchedCount: number): stri
  */
 export function resolveSeriesPrimaryAction(
   item: Pick<ItemDetail, "play_content_id" | "user_data">,
-  playCode?: string,
 ): SeriesPrimaryAction {
   if (!item.play_content_id) {
     return { label: t("web.detail.actions.browseSeries") };
@@ -145,18 +148,12 @@ export function resolveSeriesPrimaryAction(
 
   const href = `/watch/${item.play_content_id}`;
   const rollup = item.user_data && "in_progress_count" in item.user_data ? item.user_data : null;
-  const withTarget = (label: string) => (playCode ? [label, playCode].join(" ") : label);
   if (rollup && rollup.in_progress_count > 0) {
-    return { label: withTarget(t("web.detail.actions.resume")), href };
+    return { label: t("web.detail.actions.resume"), href };
   }
   if (rollup && rollup.watched_count > 0 && !rollup.played) {
-    return { label: withTarget(t("web.detail.actions.playNext")), href };
+    return { label: t("web.detail.actions.playNext"), href };
   }
   // Unstarted and fully watched series both resolve to the first episode.
-  return {
-    label: playCode
-      ? withTarget(t("web.detail.actions.play"))
-      : t("web.detail.actions.startFromFirstEpisode", { episode: 1 }),
-    href,
-  };
+  return { label: t("web.detail.actions.startFromFirstEpisode", { episode: 1 }), href };
 }

@@ -10,8 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
-import { channelCount, titleCount } from "@/lib/homeRows/describe";
-import { ON_NOW_MOST_SHOWN } from "@/lib/homeRows/onNowSource";
+import { titleCount } from "@/lib/homeRows/describe";
 
 /** Most Home rows hold up to 50 titles; the editor has always allowed up to 100. */
 const MAX_ITEM_LIMIT = 100;
@@ -22,7 +21,6 @@ const MAX_ITEM_LIMIT = 100;
  */
 export function MoreOptions({
   itemLimit,
-  channels = false,
   hero,
   webOnly = false,
   summary,
@@ -32,8 +30,6 @@ export function MoreOptions({
   children,
 }: {
   itemLimit: number;
-  /** The row shows channels (an On Now row), at most ON_NOW_MOST_SHOWN, rather than titles. */
-  channels?: boolean;
   /** Absent where rows have no hero banner (Requests > Discover Page). */
   hero?: boolean;
   /** The hero banner is kept off the apps. */
@@ -50,10 +46,8 @@ export function MoreOptions({
   const t = useT();
   const id = useId();
   // What the box holds while it is being typed in; it may be blank or out of
-  // range for a moment. Only a whole number from 1 to the most reaches the draft.
+  // range for a moment. Only a whole number from 1 to 100 reaches the draft.
   const [typedLimit, setTypedLimit] = useState<string | null>(null);
-  const most = channels ? ON_NOW_MOST_SHOWN : MAX_ITEM_LIMIT;
-  const shownLimit = Math.min(itemLimit, most);
   return (
     <Accordion type="single" collapsible className="border-border rounded-[14px] border">
       <AccordionItem value="more" className="border-b-0">
@@ -67,7 +61,7 @@ export function MoreOptions({
               {t("web.home.addRow.more.summary", {
                 has_summary: summary ? "yes" : "no",
                 summary: summary ?? "",
-                titles: channels ? channelCount(shownLimit) : titleCount(itemLimit),
+                titles: titleCount(itemLimit),
                 has_hero: onHeroChange ? "yes" : "no",
                 hero: hero
                   ? webOnly
@@ -97,13 +91,13 @@ export function MoreOptions({
               type="number"
               inputMode="numeric"
               min={1}
-              max={most}
+              max={MAX_ITEM_LIMIT}
               className="w-24"
-              value={typedLimit ?? shownLimit}
+              value={typedLimit ?? itemLimit}
               onChange={(event) => {
                 setTypedLimit(event.target.value);
                 const value = Number(event.target.value);
-                if (Number.isInteger(value) && value >= 1 && value <= most)
+                if (Number.isInteger(value) && value >= 1 && value <= MAX_ITEM_LIMIT)
                   onItemLimitChange(value);
               }}
               onBlur={() => setTypedLimit(null)}

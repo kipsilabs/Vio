@@ -50,7 +50,7 @@ it("shares one refresh between concurrent player and ordinary API requests", asy
     getAuthContext: getAuthContextVersion,
     getProfileId: () => "profile-original",
     getProfileToken,
-    getDeviceHeaders: () => ({ "X-Silo-Device-Id": "test-device" }),
+    getDeviceId: () => "test-device",
     refreshToken: refreshAuthentication,
   };
   const requests = Promise.all([

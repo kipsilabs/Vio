@@ -1,2 +1,0 @@
-# Bytes an account downloads are counted twice, or go missing from its record.
-./internal/transferlog TestRecordAccountsForEveryByteOnceDB

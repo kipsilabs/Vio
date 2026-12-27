@@ -26,7 +26,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v2",
   getAccessToken: () => "token",
   getProfileId: () => "profile-1",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "device" }),
+  getDeviceId: () => "device",
 };
 
 function job(

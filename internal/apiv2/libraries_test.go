@@ -26,6 +26,10 @@ type fakeLibraryAdmin struct {
 	lastUpdate      *handlers.LibraryUpdateRequest
 	lastUpdateID    int
 	lastUserID      int
+	lastReorder     []catalogpkg.FolderReorderEntry
+	lastOverride    *handlers.RootOverrideUpsertRequest
+	lastDelete      *handlers.RootOverrideDeleteRequest
+	lastRematch     string
 	lastRootsQ      [4]int // libraryID, limit, offset, len(state)
 	lastRootsSearch string
 	lastSearch      string
@@ -36,6 +40,9 @@ type fakeLibraryAdmin struct {
 	lastRefreshMode adminjob.LibraryRefreshMode
 	lastPosterType  string
 	lastPosterSize  int
+	lastChain       map[string][]handlers.ProviderChainEntryInput
+	// providers overrides the chain LibraryProviders answers when set.
+	providers map[string][]handlers.ChainLevelEntryView
 }
 
 func libraryFixture(id int, name string) handlers.LibraryView {
@@ -62,10 +69,18 @@ func (f *fakeLibraryAdmin) CreateLibrary(_ context.Context, req handlers.Library
 		return handlers.LibraryView{}, f.err
 	}
 	f.lastCreate = &req
+	if req.MetadataLanguage == "zz" {
+		return handlers.LibraryView{}, &handlers.APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "Invalid metadata_language", Field: "metadata_language"}
+	}
+	if req.Paths[0] == "/media/taken" {
+		return handlers.LibraryView{}, &handlers.APIError{Status: http.StatusConflict, Code: "conflict", Message: "A library with this path already exists"}
+	}
 	v := libraryFixture(3, req.Name)
 	v.Paths = req.Paths
 	v.Type = req.Type
-	v.DialogueProcessingEnabled = req.DialogueProcessingEnabled
+	if req.RealtimeMonitoring != nil {
+		v.RealtimeMonitoring = *req.RealtimeMonitoring
+	}
 	return v, nil
 }
 
@@ -74,16 +89,13 @@ func (f *fakeLibraryAdmin) UpdateLibrary(_ context.Context, id, userID int, req 
 		return handlers.LibraryView{}, f.err
 	}
 	f.lastUpdate, f.lastUpdateID, f.lastUserID = &req, id, userID
-	for i, v := range f.libraries {
+	for _, v := range f.libraries {
 		if v.ID == id {
 			if req.Name != nil {
 				v.Name = *req.Name
 			}
-			// The opt-in is the one member the double keeps, so a later list
-			// shows what an update saved.
-			if req.DialogueProcessingEnabled != nil {
-				f.libraries[i].DialogueProcessingEnabled = *req.DialogueProcessingEnabled
-				v.DialogueProcessingEnabled = *req.DialogueProcessingEnabled
+			if req.RealtimeMonitoring != nil {
+				v.RealtimeMonitoring = *req.RealtimeMonitoring
 			}
 			return v, nil
 		}
@@ -139,13 +151,17 @@ func (f *fakeLibraryAdmin) LibraryProviderDefaults(_ context.Context, libraryTyp
 	if f.err != nil {
 		return nil, f.err
 	}
+	if libraryType != "movies" {
+		return map[string][]handlers.ChainLevelEntryView{}, nil
+	}
 	return map[string][]handlers.ChainLevelEntryView{
 		"movie": {{PluginInstallationID: 3, CapabilityID: "tmdb", ProviderSlug: "tmdb", Priority: 0, Enabled: true}},
 	}, nil
 }
 
 func (f *fakeLibraryAdmin) ReorderLibraries(_ context.Context, entries []catalogpkg.FolderReorderEntry) error {
-	panic("unused")
+	f.lastReorder = entries
+	return f.err
 }
 
 func (f *fakeLibraryAdmin) ListLibraryRoots(_ context.Context, libraryID int, state, search string, limit, offset int) ([]handlers.LibraryRootView, int, error) {
@@ -154,17 +170,48 @@ func (f *fakeLibraryAdmin) ListLibraryRoots(_ context.Context, libraryID int, st
 	}
 	f.lastRootsQ = [4]int{libraryID, limit, offset, len(state)}
 	f.lastRootsSearch = search
+	if libraryID != 1 {
+		return nil, 0, notFoundLibrary()
+	}
 	roots := f.roots
+	if search != "" {
+		roots = nil
+		for _, root := range f.roots {
+			if strings.Contains(strings.ToLower(root.RootPath), strings.ToLower(search)) || strings.Contains(strings.ToLower(root.Title), strings.ToLower(search)) {
+				roots = append(roots, root)
+			}
+		}
+	}
 	end := min(offset+limit, len(roots))
+	if offset > len(roots) {
+		return []handlers.LibraryRootView{}, len(roots), nil
+	}
 	return roots[offset:end], len(roots), nil
 }
 
 func (f *fakeLibraryAdmin) SetRootOverride(_ context.Context, userID int, req handlers.RootOverrideUpsertRequest) error {
-	panic("unused")
+	f.lastUserID, f.lastOverride = userID, &req
+	if f.err != nil {
+		return f.err
+	}
+	switch req.RootPath {
+	case "/media/movies/Missing":
+		return &handlers.APIError{Status: http.StatusNotFound, Code: "not_found", Message: "Root not found"}
+	case "/media/movies/Mixed":
+		return &handlers.APIError{Status: http.StatusConflict, Code: "ambiguous_root", Message: "Root contains files from multiple items"}
+	}
+	return nil
 }
 
 func (f *fakeLibraryAdmin) DeleteRootOverride(_ context.Context, req handlers.RootOverrideDeleteRequest) error {
-	panic("unused")
+	f.lastDelete = &req
+	if f.err != nil {
+		return f.err
+	}
+	if req.RootPath == "/media/movies/Missing" {
+		return &handlers.APIError{Status: http.StatusNotFound, Code: "not_found", Message: "Root not found"}
+	}
+	return nil
 }
 
 func (f *fakeLibraryAdmin) ListSkippedRoots(_ context.Context, search string, limit, offset int) ([]handlers.SkippedRootView, int, error) {
@@ -194,10 +241,25 @@ func (f *fakeLibraryAdmin) ListStaleIDs(_ context.Context, search string, limit,
 		{ContentID: "series:lost-2004", LibraryID: 0, LibraryName: "", Title: "Lost", Year: 2004, ContentType: "series", Provider: "tvdb", ProviderID: "73739",
 			FirstSeenAt: "2026-01-02T03:04:05Z", LastSeenAt: "2026-01-02T03:04:05Z", FirstSeen: fixedTime(), LastSeen: fixedTime()},
 	}
+	if search != "" {
+		matches := all[:0]
+		for _, row := range all {
+			if strings.Contains(strings.ToLower(row.Title), strings.ToLower(search)) {
+				matches = append(matches, row)
+			}
+		}
+		all = matches
+	}
+	if offset > len(all) {
+		return []handlers.StaleMediaIDView{}, len(all), nil
+	}
 	return all[offset:min(offset+limit, len(all))], len(all), nil
 }
 
-func (f *fakeLibraryAdmin) RematchStaleID(_ context.Context, contentID string) error { panic("unused") }
+func (f *fakeLibraryAdmin) RematchStaleID(_ context.Context, contentID string) error {
+	f.lastRematch = contentID
+	return f.err
+}
 
 func (f *fakeLibraryAdmin) ListUnmatchedItems(_ context.Context, search string, ignored bool, limit, offset int) ([]handlers.UnmatchedItemView, int, error) {
 	if f.err != nil {
@@ -209,6 +271,9 @@ func (f *fakeLibraryAdmin) ListUnmatchedItems(_ context.Context, search string, 
 		if (r.IgnoredAt != nil) == ignored && strings.Contains(strings.ToLower(r.Title), strings.ToLower(search)) {
 			rows = append(rows, r)
 		}
+	}
+	if offset > len(rows) {
+		return []handlers.UnmatchedItemView{}, len(rows), nil
 	}
 	return rows[offset:min(offset+limit, len(rows))], len(rows), nil
 }
@@ -230,10 +295,6 @@ func (f *fakeLibraryAdmin) SetUnmatchedItemIgnored(_ context.Context, contentID 
 		return nil
 	}
 	return &handlers.APIError{Status: http.StatusNotFound, Code: "not_found", Message: "Item not found"}
-}
-
-func (f *fakeLibraryAdmin) PatchUnmatchedItemsIgnored(_ context.Context, ignoreIDs, unignoreIDs []string) (handlers.UnmatchedIgnoreBatchResult, error) {
-	panic("unused")
 }
 
 func libraryDeps(t *testing.T) (Dependencies, *fakeLibraryAdmin) {
@@ -271,6 +332,416 @@ func decodeJSON(t *testing.T, rec interface{ String() string }, into any) {
 	}
 }
 
+func TestCreateLibrary(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodPost, "/api/v2/libraries", `{"paths":["/media/tv"],"type":"series","name":"TV","trailer_kinds":[]}`, bearer(adminToken))
+	if rec.Code != 201 || rec.Header().Get("Location") != "/api/v2/libraries/3" {
+		t.Fatalf("%d %s %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	var body map[string]json.RawMessage
+	decodeJSON(t, rec.Body, &body)
+	if string(body["id"]) != `"3"` || string(body["type"]) != `"series"` || string(body["paths"]) != `["/media/tv"]` {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	// An explicit empty trailer_kinds reaches the seam as an empty slice,
+	// distinct from the omitted default.
+	if fake.lastCreate.TrailerKinds == nil || len(fake.lastCreate.TrailerKinds) != 0 {
+		t.Fatalf("trailer_kinds = %#v", fake.lastCreate.TrailerKinds)
+	}
+	do(t, h, http.MethodPost, "/api/v2/libraries", `{"paths":["/media/x"],"type":"movies","name":"X"}`, bearer(adminToken))
+	if fake.lastCreate.TrailerKinds != nil {
+		t.Fatalf("omitted trailer_kinds = %#v, want nil", fake.lastCreate.TrailerKinds)
+	}
+
+	p := requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries", `{"type":"movies","name":"X"}`, bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "body.paths" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	p = requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries", `{"paths":["/m"],"type":"movies","name":"X","metadata_language":"zz"}`, bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "body.metadata_language" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries", `{"paths":["/media/taken"],"type":"movies","name":"X"}`, bearer(adminToken)), TypeConflict)
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries", `{"paths":["/m"],"type":"movies","name":"X","extra":1}`, bearer(adminToken)), TypeValidationFailed)
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries", `{"paths":["/m"],"type":"movies","name":"X"}`, bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestUpdateLibrary(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodPatch, "/api/v2/libraries/1", `{"name":"Films","enabled":false,"paths":["/a","/b"]}`, bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var body map[string]json.RawMessage
+	decodeJSON(t, rec.Body, &body)
+	if string(body["name"]) != `"Films"` || fake.lastUpdateID != 1 || fake.lastUserID != 2 {
+		t.Fatalf("body = %s update id %d user %d", rec.Body.String(), fake.lastUpdateID, fake.lastUserID)
+	}
+	if fake.lastUpdate.Type != nil || fake.lastUpdate.Enabled == nil || *fake.lastUpdate.Enabled || fake.lastUpdate.Paths == nil || len(*fake.lastUpdate.Paths) != 2 {
+		t.Fatalf("command = %+v", fake.lastUpdate)
+	}
+	// PUT is gone: PATCH replaced it.
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/1", `{"name":"x"}`, bearer(adminToken)), TypeMethodNotAllowed)
+	// No member is nullable.
+	p := requireProblem(t, do(t, h, http.MethodPatch, "/api/v2/libraries/1", `{"name":null}`, bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "body.name" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodPatch, "/api/v2/libraries/1", `{"paths":[]}`, bearer(adminToken)), TypeValidationFailed)
+	requireProblem(t, do(t, h, http.MethodPatch, "/api/v2/libraries/9", `{"name":"x"}`, bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodPatch, "/api/v2/libraries/abc", `{"name":"x"}`, bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodPatch, "/api/v2/libraries/1", `{"name":"x"}`, bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestDeleteLibrary(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodDelete, "/api/v2/libraries/1", "", bearer(adminToken))
+	if rec.Code != 202 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]json.RawMessage
+	decodeJSON(t, rec.Body, &body)
+	for field, want := range map[string]string{
+		"id": `"job-1"`, "kind": `"delete_library"`, "state": `"queued"`, "terminal": `false`,
+		"created_at": `"2026-01-02T03:04:05.678Z"`,
+	} {
+		if string(body[field]) != want {
+			t.Errorf("%s = %s, want %s", field, body[field], want)
+		}
+	}
+	if _, has := body["started_at"]; has || fake.lastUserID != 2 {
+		t.Errorf("optional instant present or user %d: %s", fake.lastUserID, rec.Body.String())
+	}
+	if loc := rec.Header().Get("Location"); loc != "/api/v2/library-jobs/job-1" {
+		t.Errorf("Location = %q, want the queued job's URI", loc)
+	}
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/2", "", bearer(adminToken)), TypeConflict)
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/9", "", bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/1", "", bearer(memberToken)), TypePermissionDenied)
+	fake.err = &handlers.APIError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Library delete jobs are not configured"}
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/1", "", bearer(adminToken)), TypeDependencyUnavailable)
+}
+
+func TestCheckLibraryMount(t *testing.T) {
+	deps, _ := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodPost, "/api/v2/libraries/1/check-mount", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var body struct {
+		LibraryID string `json:"library_id"`
+		Healthy   bool   `json:"healthy"`
+		CheckedAt string `json:"checked_at"`
+		Roots     []map[string]json.RawMessage
+	}
+	decodeJSON(t, rec.Body, &body)
+	if body.LibraryID != "1" || !body.Healthy || body.CheckedAt != "2026-01-02T03:04:05.678Z" || len(body.Roots) != 1 || string(body.Roots[0]["error_code"]) != "null" {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/9/check-mount", "", bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/1/check-mount", "", bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestListMetadataMatchQueues(t *testing.T) {
+	deps, _ := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodGet, "/api/v2/libraries/metadata-match-queue", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var body struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	decodeJSON(t, rec.Body, &body)
+	if len(body.Items) != 2 || string(body.Items[0]["library_id"]) != `"1"` || string(body.Items[0]["parked_count"]) != `1` {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/metadata-match-queue", "", bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestGetLibraryProviderDefaults(t *testing.T) {
+	deps, _ := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodGet, "/api/v2/libraries/provider-defaults?library_type=movies", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	if want := `{"levels":[{"content_level":"movie","entries":[{"plugin_installation_id":"3","capability_id":"tmdb","provider_slug":"tmdb","priority":0,"enabled":true,"local":false}]}]}`; strings.TrimSpace(rec.Body.String()) != want {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/provider-defaults?library_type=podcasts", "", bearer(adminToken))
+	if strings.TrimSpace(rec.Body.String()) != `{"levels":[]}` {
+		t.Fatalf("no-chain type = %s", rec.Body.String())
+	}
+	p := requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/provider-defaults", "", bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "query.library_type" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/provider-defaults?library_type=movies", "", bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestReorderLibraries(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodPost, "/api/v2/libraries/reorder", `{"entries":[{"id":"2","position":0},{"id":"1","position":1}]}`, bearer(adminToken))
+	if rec.Code != 204 || rec.Body.Len() != 0 {
+		t.Fatalf("%d %q", rec.Code, rec.Body.String())
+	}
+	if len(fake.lastReorder) != 2 || fake.lastReorder[0].ID != 2 || fake.lastReorder[1].Position != 1 {
+		t.Fatalf("entries = %+v", fake.lastReorder)
+	}
+	p := requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/reorder", `{"entries":[{"id":"x","position":0}]}`, bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "body.entries[0].id" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/reorder", `{"entries":[{"id":"1","position":-1}]}`, bearer(adminToken)), TypeValidationFailed)
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/reorder", `{"entries":[]}`, bearer(adminToken)), TypeMethodNotAllowed)
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/reorder", `{"entries":[]}`, bearer(memberToken)), TypePermissionDenied)
+}
+
+type rootPage struct {
+	Items []map[string]json.RawMessage `json:"items"`
+	Page  struct {
+		NextCursor string `json:"next_cursor"`
+		HasMore    bool   `json:"has_more"`
+	} `json:"page"`
+	Total int `json:"total"`
+}
+
+func TestListLibraryRoots(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1&limit=2", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var first rootPage
+	decodeJSON(t, rec.Body, &first)
+	if len(first.Items) != 2 || !first.Page.HasMore || first.Page.NextCursor == "" || first.Total != 3 {
+		t.Fatalf("first = %s", rec.Body.String())
+	}
+	if fake.lastRootsQ != [4]int{1, 3, 0, 0} {
+		t.Fatalf("seam query = %v, want limit+1 probe from offset 0", fake.lastRootsQ)
+	}
+	if string(first.Items[0]["title"]) != `"Alien"` || string(first.Items[0]["evidence_json"]) != `{"k":1}` || string(first.Items[0]["library_id"]) != `"1"` {
+		t.Fatalf("first item = %s", first.Items[0])
+	}
+	if _, has := first.Items[0]["active_override"]; has {
+		t.Fatalf("override present on a plain root: %s", first.Items[0])
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1&limit=2&cursor="+first.Page.NextCursor, "", bearer(adminToken))
+	var second rootPage
+	decodeJSON(t, rec.Body, &second)
+	if len(second.Items) != 1 || second.Page.HasMore || string(second.Items[0]["title"]) != `"Heat"` || string(second.Items[0][tiebreakerContentID]) != `"movie:heat-1995"` {
+		t.Fatalf("second = %s", rec.Body.String())
+	}
+	if string(second.Items[0]["active_override"]) != `{"forced_title":"Heat","forced_year":1995,"note":"checked"}` {
+		t.Fatalf("override = %s", second.Items[0]["active_override"])
+	}
+	// The search is server-side over the whole listing: a root on a later
+	// page is found without paging to it, and the total counts the matches.
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1&limit=2&q=%20HEAT%20", "", bearer(adminToken))
+	var found rootPage
+	decodeJSON(t, rec.Body, &found)
+	if len(found.Items) != 1 || found.Page.HasMore || found.Total != 1 || string(found.Items[0]["title"]) != `"Heat"` || fake.lastRootsSearch != "HEAT" {
+		t.Fatalf("search = %s (%q)", rec.Body.String(), fake.lastRootsSearch)
+	}
+	// A cursor is bound to its filters, the search included.
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1&state=ambiguous&cursor="+first.Page.NextCursor, "", bearer(adminToken)), TypeInvalidCursor)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1&limit=2&q=x&cursor="+first.Page.NextCursor, "", bearer(adminToken)), TypeInvalidCursor)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1&offset=2", "", bearer(adminToken)), TypeValidationFailed)
+	p := requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/roots", "", bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "query.library_id" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=9", "", bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/roots?library_id=1", "", bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestRootOverride(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodPut, "/api/v2/libraries/roots/override", `{"library_id":"1","root_path":"/media/movies/Heat","forced_title":"Heat","forced_year":1995}`, bearer(adminToken))
+	if rec.Code != 204 || rec.Body.Len() != 0 {
+		t.Fatalf("%d %q", rec.Code, rec.Body.String())
+	}
+	if fake.lastOverride.LibraryID != 1 || fake.lastOverride.ForcedYear != 1995 || fake.lastUserID != 2 {
+		t.Fatalf("command = %+v user %d", fake.lastOverride, fake.lastUserID)
+	}
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/roots/override", `{"library_id":"1","root_path":"/media/movies/Missing"}`, bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/roots/override", `{"library_id":"1","root_path":"/media/movies/Mixed"}`, bearer(adminToken)), TypeConflict)
+	p := requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/roots/override", `{"library_id":"nope","root_path":"/x"}`, bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "body.library_id" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/roots/override", `{"library_id":"1"}`, bearer(adminToken)), TypeValidationFailed)
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/roots/override", `{"library_id":"1","root_path":"/x"}`, bearer(memberToken)), TypePermissionDenied)
+
+	// Delete takes the root in the query: a DELETE carries no body in v2.
+	rec = do(t, h, http.MethodDelete, "/api/v2/libraries/roots/override?library_id=1&root_path=%2Fmedia%2Fmovies%2FHeat", "", bearer(adminToken))
+	if rec.Code != 204 || fake.lastDelete == nil || fake.lastDelete.RootPath != "/media/movies/Heat" {
+		t.Fatalf("%d %q %+v", rec.Code, rec.Body.String(), fake.lastDelete)
+	}
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/roots/override?library_id=1&root_path=%2Fmedia%2Fmovies%2FMissing", "", bearer(adminToken)), TypeNotFound)
+	p = requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/roots/override?library_id=1", "", bearer(adminToken)), TypeValidationFailed)
+	if len(p.Errors) != 1 || p.Errors[0].Location != "query.root_path" {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/roots/override?library_id=1&root_path=%2Fx", "", bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestListSkippedRootsAndStaleIDs(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodGet, "/api/v2/libraries/skipped-roots?limit=1", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var body rootPage
+	decodeJSON(t, rec.Body, &body)
+	// The total counts every matching root, not only the page.
+	if len(body.Items) != 1 || body.Total != 3 || string(body.Items[0]["library_id"]) != `"1"` || string(body.Items[0]["first_seen_at"]) != `"2026-01-02T03:04:05.678Z"` || string(body.Items[0]["file_count"]) != `3` {
+		t.Fatalf("skipped = %s", rec.Body.String())
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/stale-ids?limit=2", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var stale rootPage
+	decodeJSON(t, rec.Body, &stale)
+	// v1 rendered second-precision strings; v2 carries the instants and pages.
+	if len(stale.Items) != 2 || !stale.Page.HasMore || stale.Page.NextCursor == "" || stale.Total != 3 || string(stale.Items[0]["provider_id"]) != `"949"` || string(stale.Items[0]["last_seen_at"]) != `"2026-01-02T03:04:05.678Z"` {
+		t.Fatalf("stale = %s", rec.Body.String())
+	}
+	if fake.lastLimit != 3 || fake.lastOffset != 0 {
+		t.Fatalf("seam query = limit %d offset %d, want the limit+1 probe from offset 0", fake.lastLimit, fake.lastOffset)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/stale-ids?limit=2&cursor="+stale.Page.NextCursor, "", bearer(adminToken))
+	decodeJSON(t, rec.Body, &stale)
+	if len(stale.Items) != 1 || stale.Page.HasMore || stale.Total != 3 || string(stale.Items[0]["content_id"]) != `"series:lost-2004"` || string(stale.Items[0]["library_id"]) != `"0"` || fake.lastOffset != 2 {
+		t.Fatalf("second stale page = %s (offset %d)", rec.Body.String(), fake.lastOffset)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/stale-ids", "", bearer(adminToken))
+	decodeJSON(t, rec.Body, &stale)
+	if len(stale.Items) != 3 || stale.Page.HasMore || fake.lastLimit != 51 {
+		t.Fatalf("default stale page = %s (limit %d)", rec.Body.String(), fake.lastLimit)
+	}
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/stale-ids?cursor=nope", "", bearer(adminToken)), TypeInvalidCursor)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/skipped-roots", "", bearer(memberToken)), TypePermissionDenied)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/stale-ids", "", bearer(memberToken)), TypePermissionDenied)
+
+	rec = do(t, h, http.MethodPost, "/api/v2/libraries/stale-ids/movie:heat-1995/rematch", "", bearer(adminToken))
+	if rec.Code != 204 || fake.lastRematch != "movie:heat-1995" {
+		t.Fatalf("%d %q rematch %q", rec.Code, rec.Body.String(), fake.lastRematch)
+	}
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/stale-ids/movie:heat-1995/rematch", "", bearer(memberToken)), TypePermissionDenied)
+	fake.err = &handlers.APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "Failed to clear IDs"}
+	requireProblem(t, do(t, h, http.MethodPost, "/api/v2/libraries/stale-ids/movie:heat-1995/rematch", "", bearer(adminToken)), TypeInternalError)
+}
+
+func TestListUnmatchedItems(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	rec := do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items?limit=2", "", bearer(adminToken))
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	var first rootPage
+	decodeJSON(t, rec.Body, &first)
+	if len(first.Items) != 2 || !first.Page.HasMore || first.Total != 3 || string(first.Items[1]["library_id"]) != `"0"` || string(first.Items[1]["library_name"]) != `""` {
+		t.Fatalf("first = %s", rec.Body.String())
+	}
+	if fake.lastLimit != 3 || fake.lastOffset != 0 {
+		t.Fatalf("seam limit %d offset %d", fake.lastLimit, fake.lastOffset)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items?limit=2&cursor="+first.Page.NextCursor, "", bearer(adminToken))
+	var second rootPage
+	decodeJSON(t, rec.Body, &second)
+	if len(second.Items) != 1 || second.Page.HasMore || string(second.Items[0]["title"]) != `"Gamma"` || fake.lastOffset != 2 {
+		t.Fatalf("second = %s offset %d", rec.Body.String(), fake.lastOffset)
+	}
+	rec = do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items?q=gam", "", bearer(adminToken))
+	decodeJSON(t, rec.Body, &second)
+	if len(second.Items) != 1 || second.Total != 1 || fake.lastSearch != "gam" {
+		t.Fatalf("search = %s (%q)", rec.Body.String(), fake.lastSearch)
+	}
+	// The cursor is bound to the search filter.
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items?limit=2&q=x&cursor="+first.Page.NextCursor, "", bearer(adminToken)), TypeInvalidCursor)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items?offset=1", "", bearer(adminToken)), TypeValidationFailed)
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items", "", bearer(memberToken)), TypePermissionDenied)
+}
+
+func TestIgnoreUnmatchedItem(t *testing.T) {
+	deps, fake := libraryDeps(t)
+	h := newTestHandler(t, deps)
+	list := func(query string) rootPage {
+		t.Helper()
+		rec := do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items"+query, "", bearer(adminToken))
+		if rec.Code != 200 {
+			t.Fatalf("list %s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		var page rootPage
+		decodeJSON(t, rec.Body, &page)
+		return page
+	}
+	titles := func(page rootPage) []string {
+		out := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			out = append(out, strings.Trim(string(item["title"]), `"`))
+		}
+		return out
+	}
+
+	// Delta is ignored already: it stays out of the default list, which
+	// carries no ignored_at, and is the only item of the ignored view.
+	page := list("")
+	if got := titles(page); page.Total != 3 || strings.Join(got, ",") != "Alpha,Beta,Gamma" || page.Items[0]["ignored_at"] != nil {
+		t.Fatalf("default list = %s total %d", got, page.Total)
+	}
+	page = list("?ignored=true")
+	if got := titles(page); page.Total != 1 || strings.Join(got, ",") != "Delta" || string(page.Items[0]["ignored_at"]) != `"2026-01-02T03:04:05.678Z"` || !fake.lastIgnored {
+		t.Fatalf("ignored list = %s total %d: %v", got, page.Total, page.Items)
+	}
+
+	rec := do(t, h, http.MethodPut, "/api/v2/libraries/unmatched-items/movie:a/ignore", "", bearer(adminToken))
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Fatalf("ignore = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := titles(list("")); strings.Join(got, ",") != "Beta,Gamma" {
+		t.Fatalf("after ignore, default list = %v", got)
+	}
+	if got := titles(list("?ignored=true")); strings.Join(got, ",") != "Alpha,Delta" {
+		t.Fatalf("after ignore, ignored list = %v", got)
+	}
+	// Ignoring again is a no-op.
+	if rec := do(t, h, http.MethodPut, "/api/v2/libraries/unmatched-items/movie:a/ignore", "", bearer(adminToken)); rec.Code != http.StatusNoContent {
+		t.Fatalf("repeat ignore = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = do(t, h, http.MethodDelete, "/api/v2/libraries/unmatched-items/movie:a/ignore", "", bearer(adminToken))
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Fatalf("unignore = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := titles(list("")); strings.Join(got, ",") != "Alpha,Beta,Gamma" {
+		t.Fatalf("after unignore, default list = %v", got)
+	}
+
+	// The cursor is bound to the ignored filter.
+	first := list("?limit=1")
+	requireProblem(t, do(t, h, http.MethodGet, "/api/v2/libraries/unmatched-items?limit=1&ignored=true&cursor="+first.Page.NextCursor, "", bearer(adminToken)), TypeInvalidCursor)
+
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/unmatched-items/movie:missing/ignore", "", bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/unmatched-items/movie:missing/ignore", "", bearer(adminToken)), TypeNotFound)
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/unmatched-items/movie:a/ignore", "", bearer(memberToken)), TypePermissionDenied)
+	requireProblem(t, do(t, h, http.MethodDelete, "/api/v2/libraries/unmatched-items/movie:a/ignore", "", bearer(memberToken)), TypePermissionDenied)
+	fake.err = &handlers.APIError{Status: http.StatusConflict, Code: "conflict", Message: "Only an unmatched item can be ignored"}
+	requireProblem(t, do(t, h, http.MethodPut, "/api/v2/libraries/unmatched-items/movie:a/ignore", "", bearer(adminToken)), TypeConflict)
+}
+
 // unmatchedItemIgnoreFixtureCases pin the ignored view of the unmatched
 // list and the mark that puts an item there. The ignore and unignore cases
 // leave the shared fake as they found it.
@@ -293,72 +764,5 @@ func unmatchedItemIgnoreFixtureCases() []fixtureCase {
 			scenario: "Clearing the mark of an item that is not ignored leaves it as is. Success answers 204 with no body.",
 			method:   http.MethodDelete, path: "/api/v2/libraries/unmatched-items/movie:b/ignore", headers: bearer(adminToken),
 			status: http.StatusNoContent, assertHeaders: []string{"Cache-Control"}},
-	}
-}
-
-// TestLibraryDialogueProcessingRoundTrip: an administrator saves the Watch
-// Companion opt-in through createLibrary and updateLibrary and reads it on
-// listLibraries. An update that leaves it out keeps it, and false saves with
-// no AI provider behind the double.
-func TestLibraryDialogueProcessingRoundTrip(t *testing.T) {
-	deps, svc := libraryDeps(t)
-	h := newTestHandler(t, deps)
-	type libraryBody struct {
-		ID                        string `json:"id"`
-		DialogueProcessingEnabled bool   `json:"dialogue_processing_enabled"`
-	}
-	patch := func(body string) bool {
-		t.Helper()
-		rec := do(t, h, http.MethodPatch, Prefix+"/libraries/1", body, bearer(adminToken))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("PATCH %s: %d %s", body, rec.Code, rec.Body)
-		}
-		var lib libraryBody
-		decodeJSON(t, rec.Body, &lib)
-		return lib.DialogueProcessingEnabled
-	}
-	listed := func() bool {
-		t.Helper()
-		rec := do(t, h, http.MethodGet, Prefix+"/libraries", "", bearer(adminToken))
-		var list struct {
-			Items []libraryBody `json:"items"`
-		}
-		decodeJSON(t, rec.Body, &list)
-		for _, lib := range list.Items {
-			if lib.ID == "1" {
-				return lib.DialogueProcessingEnabled
-			}
-		}
-		t.Fatalf("library 1 is not listed: %s", rec.Body)
-		return false
-	}
-
-	if listed() {
-		t.Fatal("a library starts with the opt-in on")
-	}
-	if !patch(`{"dialogue_processing_enabled":true}`) || !listed() {
-		t.Error("true did not read back true")
-	}
-	if !patch(`{"name":"Films"}`) || !listed() {
-		t.Error("an update without the field changed it")
-	}
-	if patch(`{"dialogue_processing_enabled":false}`) || listed() {
-		t.Error("false did not read back false")
-	}
-
-	for _, tc := range []struct {
-		body string
-		want bool
-	}{{`{"paths":["/media/a"],"type":"movies","name":"A","dialogue_processing_enabled":true}`, true},
-		{`{"paths":["/media/b"],"type":"movies","name":"B"}`, false}} {
-		rec := do(t, h, http.MethodPost, Prefix+"/libraries", tc.body, bearer(adminToken))
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("POST %s: %d %s", tc.body, rec.Code, rec.Body)
-		}
-		var lib libraryBody
-		decodeJSON(t, rec.Body, &lib)
-		if lib.DialogueProcessingEnabled != tc.want || svc.lastCreate.DialogueProcessingEnabled != tc.want {
-			t.Errorf("create %s: answered %v, sent on %v, want %v", tc.body, lib.DialogueProcessingEnabled, svc.lastCreate.DialogueProcessingEnabled, tc.want)
-		}
 	}
 }

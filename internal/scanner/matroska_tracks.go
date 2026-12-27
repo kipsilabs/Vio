@@ -264,9 +264,6 @@ func readProbeFile[T any](path string, read func(io.ReaderAt, int64) (T, error),
 		return zero, nil, errContainerProbe
 	}
 	value, err := read(f, info.Size())
-	// Stat again after the read: a file written while it was read reports its
-	// new size or mtime, so the caller sees it changed instead of trusting
-	// what was read from a revision that no longer exists.
 	after, statErr := f.Stat()
 	if statErr != nil {
 		return zero, nil, statErr
@@ -286,19 +283,27 @@ func readProbeFile[T any](path string, read func(io.ReaderAt, int64) (T, error),
 // Failure is not a probe failure: the tracks keep FFprobe's values and play
 // through extraction.
 func applyMatroskaSubtitleTracks(ctx context.Context, filePath string, probe *ProbeData) {
+	applyMatroskaSubtitleTracksWithReader(ctx, filePath, probe, readMatroskaTracks)
+}
+
+// matroskaTracksReader reads the Tracks element of a local file.
+type matroskaTracksReader func(context.Context, string) ([]mediaprobe.MatroskaTrack, os.FileInfo, error)
+
+func applyMatroskaSubtitleTracksWithReader(ctx context.Context, filePath string, probe *ProbeData, readTracks matroskaTracksReader) {
 	if probe == nil || probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
 		return
 	}
 	// A virtual source reaches the probe as its provider relay URL (or its
 	// canonical virtual:// URI). FFprobe reads it over HTTP, but this
 	// enrichment opens a local file, so the URL is not a path and there is
-	// nothing to read.
+	// nothing to read. The probe's own stream table is what the row keeps,
+	// and playback extraction fills in the rest.
 	if !isLocalMatroskaTrackPath(filePath) {
 		slog.DebugContext(ctx, "scanner: Matroska track enrichment skipped for a remote source",
 			"component", "scanner", "reason", "remote_source")
 		return
 	}
-	tracks, _, err := readMatroskaTracks(ctx, filePath)
+	tracks, _, err := readTracks(ctx, filePath)
 	if err == nil {
 		err = mergeMatroskaSubtitleTracks(tracks, probe)
 	}
@@ -309,7 +314,7 @@ func applyMatroskaSubtitleTracks(ctx context.Context, filePath string, probe *Pr
 }
 
 func mergeMatroskaSubtitleTracks(tracks []mediaprobe.MatroskaTrack, probe *ProbeData) error {
-	if probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
+	if probe == nil || probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
 		return nil
 	}
 	subtitles := make([]matroskaSubtitleStream, len(probe.SubtitleTracks))

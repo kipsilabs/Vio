@@ -34,11 +34,8 @@ interface PageState {
   removed: RemovedSystemOverride[];
 }
 
-/** Told whether a change was saved: false when it failed, or was dropped unsent. */
-type Settled = (saved: boolean) => void;
-
 /** `profile` is the household profile that made the change; only it is written. */
-type QueueEntry = { page: PageRef; profile: ProfileRequestContextSnapshot; settled: Settled[] } & (
+type QueueEntry = { page: PageRef; profile: ProfileRequestContextSnapshot } & (
   | {
       kind: "save";
       state: PageState;
@@ -99,8 +96,7 @@ export interface ProfileHomeRows {
    * move) puts it: before the next row there still on the page, else after
    * the one before it. Rows that came or went since then don't shift it.
    */
-  /** settled is told whether the move was saved. */
-  move(activeId: string, orderedIds: readonly string[], settled?: (saved: boolean) => void): void;
+  move(activeId: string, orderedIds: readonly string[]): void;
   /**
    * Replaces the row with the same id, or adds it at the bottom. A page has
    * one hero banner, so saving a featured row makes the hero before it a
@@ -110,8 +106,7 @@ export interface ProfileHomeRows {
   /** Removes server rows from this page and deletes the profile's own rows, in one save. */
   remove(ids: string | readonly string[]): void;
   /** Drops every override this profile saved for the page. */
-  /** settled is told whether the reset was saved. */
-  reset(settled?: (saved: boolean) => void): void;
+  reset(): void;
   /** When this tab last saved a change to the row, in ms since the epoch. */
   lastWriteAt(rowId: string): number | undefined;
 }
@@ -207,14 +202,9 @@ export function useProfileHomeRows(): ProfileHomeRows {
       const entry = q.next;
       q.next = null;
       // The cached overrides it builds on now belong to the other profile.
-      if (!isCapturedProfileAuthorityActive(entry.profile)) {
-        for (const settled of entry.settled) settled(false);
-        continue;
-      }
-      let saved = false;
+      if (!isCapturedProfileAuthorityActive(entry.profile)) continue;
       try {
         await send(entry);
-        saved = true;
         if (entry.kind === "reset") toast.success(t("web.common.toast.homeRows.reset"));
       } catch (error) {
         if (entry.kind === "reset") {
@@ -232,7 +222,6 @@ export function useProfileHomeRows(): ProfileHomeRows {
       }
       // A failed save may still have landed, so refetch after every attempt.
       await queryClient.invalidateQueries({ queryKey: sectionKeys.all });
-      for (const settled of entry.settled) settled(saved);
       // A newer change by the same profile carries the user's latest state,
       // this save's edits included, so it names this save's rows too: the
       // overrides it builds on may not hold them yet if the save failed or
@@ -252,23 +241,11 @@ export function useProfileHomeRows(): ProfileHomeRows {
     setPending(false);
   }, [queryClient, send, setDraft]);
 
-  // A change whose save it waits on passes settled: told once, whether it
-  // was saved (true too when it changed nothing).
   const change = useCallback(
-    (
-      ids: string | readonly string[],
-      edit: (state: PageState) => PageState | null,
-      settled?: Settled,
-    ) => {
-      if (!canEdit) {
-        settled?.(false);
-        return;
-      }
+    (ids: string | readonly string[], edit: (state: PageState) => PageState | null) => {
+      if (!canEdit) return;
       const profile = captureProfileRequestContext();
-      if (!profile) {
-        settled?.(false);
-        return;
-      }
+      if (!profile) return;
       const current =
         draftProfile.current && isCapturedProfileAuthorityActive(draftProfile.current)
           ? draftRef.current
@@ -279,31 +256,19 @@ export function useProfileHomeRows(): ProfileHomeRows {
         removed: hydrateRemovedSystemSections(savedOverrides),
       };
       const next = edit(base);
-      if (!next) {
-        settled?.(true);
-        return;
-      }
+      if (!next) return;
       setDraft(next);
       draftProfile.current = profile;
       draftBaseline.current = baseline;
       const q = queue.current;
       // A queued save by another profile is dropped, and its rows with it.
-      const merged = q.next?.kind === "save" && q.next.profile.profileId === profile.profileId;
-      const queued = merged && q.next?.kind === "save" ? q.next.changedIds : [];
+      const queued =
+        q.next?.kind === "save" && q.next.profile.profileId === profile.profileId
+          ? q.next.changedIds
+          : [];
       const changedIds = new Set(queued);
       for (const id of idList(ids)) changedIds.add(id);
-      // This save carries the one it replaces, so that one's waiters are told by it.
-      const waiting = merged ? (q.next?.settled ?? []) : [];
-      if (!merged) for (const dropped of q.next?.settled ?? []) dropped(false);
-      q.next = {
-        kind: "save",
-        page,
-        profile,
-        state: next,
-        baseline,
-        changedIds,
-        settled: settled ? [...waiting, settled] : waiting,
-      };
+      q.next = { kind: "save", page, profile, state: next, baseline, changedIds };
       void drain();
     },
     [canEdit, drain, page, savedOverrides, serverSections, setDraft],
@@ -319,30 +284,26 @@ export function useProfileHomeRows(): ProfileHomeRows {
   );
 
   const move = useCallback(
-    (activeId: string, orderedIds: readonly string[], settled?: Settled) =>
-      change(
-        activeId,
-        (state) => {
-          const moved = state.sections.find((s) => s.id === activeId);
-          const at = orderedIds.indexOf(activeId);
-          if (!moved || at === -1) return null;
-          const rest = state.sections.filter((s) => s !== moved);
-          const indexOf = (id: string) => rest.findIndex((s) => s.id === id);
-          const after = orderedIds.slice(at + 1).find((id) => indexOf(id) !== -1);
-          const before = orderedIds
-            .slice(0, at)
-            .reverse()
-            .find((id) => indexOf(id) !== -1);
-          let to: number;
-          if (after !== undefined) to = indexOf(after);
-          else if (before !== undefined) to = indexOf(before) + 1;
-          else return null;
-          const sections = [...rest.slice(0, to), moved, ...rest.slice(to)];
-          if (sections.every((s, index) => s === state.sections[index])) return null;
-          return { ...state, sections };
-        },
-        settled,
-      ),
+    (activeId: string, orderedIds: readonly string[]) =>
+      change(activeId, (state) => {
+        const moved = state.sections.find((s) => s.id === activeId);
+        const at = orderedIds.indexOf(activeId);
+        if (!moved || at === -1) return null;
+        const rest = state.sections.filter((s) => s !== moved);
+        const indexOf = (id: string) => rest.findIndex((s) => s.id === id);
+        const after = orderedIds.slice(at + 1).find((id) => indexOf(id) !== -1);
+        const before = orderedIds
+          .slice(0, at)
+          .reverse()
+          .find((id) => indexOf(id) !== -1);
+        let to: number;
+        if (after !== undefined) to = indexOf(after);
+        else if (before !== undefined) to = indexOf(before) + 1;
+        else return null;
+        const sections = [...rest.slice(0, to), moved, ...rest.slice(to)];
+        if (sections.every((s, index) => s === state.sections[index])) return null;
+        return { ...state, sections };
+      }),
     [change],
   );
 
@@ -384,27 +345,16 @@ export function useProfileHomeRows(): ProfileHomeRows {
     [change],
   );
 
-  const reset = useCallback(
-    (settled?: Settled) => {
-      if (!canEdit) {
-        settled?.(false);
-        return;
-      }
-      const profile = captureProfileRequestContext();
-      if (!profile) {
-        settled?.(false);
-        return;
-      }
-      // Edits wait for the reset: until the page refetches they would be built on
-      // the overrides it drops and save them again. A save still waiting is
-      // dropped with them.
-      setEditsHeld(true);
-      for (const dropped of queue.current.next?.settled ?? []) dropped(false);
-      queue.current.next = { kind: "reset", page, profile, settled: settled ? [settled] : [] };
-      void drain();
-    },
-    [canEdit, drain, page],
-  );
+  const reset = useCallback(() => {
+    if (!canEdit) return;
+    const profile = captureProfileRequestContext();
+    if (!profile) return;
+    // Edits wait for the reset: until the page refetches they would be built on
+    // the overrides it drops and save them again.
+    setEditsHeld(true);
+    queue.current.next = { kind: "reset", page, profile };
+    void drain();
+  }, [canEdit, drain, page]);
 
   const setPage = useCallback(
     (ref: PageRef) => {

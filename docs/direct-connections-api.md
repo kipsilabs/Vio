@@ -17,9 +17,9 @@ Jellyfin-compatible surface has no matching operation.
 | `listAdminDirectConnectionPeers` | GET `/api/v2/admin/direct-connections/peers` | acting administrator | `200` peer page |
 | `getAdminDirectConnectionsStatus`, `getAdminDirectConnectionsCapabilities` | GET `/api/v2/admin/direct-connections/status` and `/capabilities` | acting administrator | `200` |
 
-The playback operations `startPlayback`, `replanPlayback`,
-`getPlaybackBandwidthProbe` and `reportPlaybackBandwidthProbe` also carry the
-transport fields in [Media Transport](#media-transport).
+A `playback_plan` reports the path that carries its media as `media_transport`,
+and `getPlaybackBandwidthProbe` takes a `media_path` query parameter; see
+[Media Transport](#media-transport).
 
 ## Capability Document
 
@@ -141,23 +141,15 @@ A client withdraws on sign-out.
 The server also withdraws an enrollment on its own, so the ticket stops working
 and the signaling stream closes. It does so when the profile that enrolled the device
 forgets it in the account's device settings, when a login session ends by
-sign-out or revocation (including an administrator revoking that one session)
-or because the app key that opened it was revoked (the person or an
-administrator removing the device key, unlinking the sign-in identity the key is
-bound to, the key's first use after its sign-in provider was uninstalled, or an
-ownership transfer revoking the new Owner's keys) or because the app key switch
-went off (the settings write or restore that turns `auth.app_key_sign_in` off or
-demo mode on, which ends every session a key opened, or the renewal of such a
-session that the switch-off missed), for every entry that session
-last enrolled or renewed, whatever device ID it named,
+sign-out or revocation (including an administrator revoking that one session),
+for every entry that session last enrolled or renewed, whatever device ID it named,
 and when a profile is deleted, for every enrollment whose entry records that
 profile. Other profiles' enrollments stay, a device last enrolled by another
 profile included, and so does an entry that another login session has renewed
 since.
 
 It withdraws every enrollment of an account when an administrator disables it,
-promotes it to administrator, resets its password, signs it out everywhere, or
-deletes it, when the account
+resets its password, signs it out everywhere, or deletes it, when the account
 owner resets the password, or when a sign-in provider check revokes the account's
 sessions. A password change that signs out the account's other sessions
 withdraws every enrollment except one that the changing session itself last
@@ -336,18 +328,40 @@ Error codes under `422`:
 - `body.node_key` with `invalid`: the key is malformed or zero.
 - `body.connection_receipt` with `missing`: an enrolled device sent no receipt.
 - `body.connection_receipt` with `invalid`: the receipt is not the probe host's for this account and device.
-- `query.media_transport` with `invalid`: the value is not `regular` or `direct`.
+- `query.media_path` with `invalid`: the value is not a boolean.
 
 A media request that reaches the direct path while the server cannot tie the
 peer to an enrolled device is answered `421` with a plain-text body, before any
 router sees it. A client reads `421` as "the path is not ready". A request from
 an enrolled peer that arrives before the API host has direct evidence of its own
-(see [Media Transport](#media-transport)) first waits up to 750 ms for it. When
-that wait runs out, the same peer's requests that still find no direct evidence
-get `421` at once for 30 seconds, unless the peer registers another engine or
-other endpoints, or the API host confirms it.
+first waits up to 750 ms for it. When that wait runs out, the same peer's
+requests that still find no direct evidence get `421` at once for 30 seconds,
+unless the peer registers another engine or other endpoints, or the API host
+confirms it.
 
 ## Media Transport
+
+### What this fork implements
+
+The path is decided by the server from the request, not declared by the client.
+A request that arrived over the direct path plays over it; every other request
+plays over the regular path. `playback_plan.media_transport` reports that value,
+and a start records it with the attempt's attribution.
+
+The direct path keeps its own connection readings. A request that arrived over it
+is keyed as `direct`, so a playback sample learned on the regular path cannot cap
+Auto on the direct path. On the direct path a sample alone gives no estimate; it
+can only raise a probe, because the automatic probe measures the regular path
+(`connectionstore.PlanningReading`).
+
+The rest of this section describes the upstream contract for a client-declared
+path, which this fork has not implemented: a `media_transport` field on
+`startPlayback` and `replanPlayback` (the server ignores the field when one is
+sent), a `media_transport` query parameter on the bandwidth probe, and the
+`Silo-Connection-Receipt` class rules. This fork's probe takes `media_path`: a
+boolean that asks for a redirect to a media proxy able to serve the measurement.
+
+### Upstream contract
 
 `media_transport` names the path that carries the media. The values are `regular`
 and `direct`. A missing field means `regular`.
@@ -385,26 +399,11 @@ and `direct`. A missing field means `regular`.
   wait. The server then chooses the transport using its current evidence.
 - When the plan says `direct`, the client sends the requests it would send to its
   saved base URL, and only those, through the engine to the API host.
-- A failure recovery (`failure_recovery` or `seek_failure_recovery`) that moves
-  the media from one path to the other is a path failure, not a recipe failure.
-  The failed plan's recipe stays eligible, even when the request lists its key as
-  attempted. A recovery moves the media when it asks for `regular` after a
-  `direct` plan (rule 9), or when it asks for `direct` after a `regular` plan the
-  API host served and the API host's direct path to the device is live when the
-  recovery arrives, for example after a client loses its local route. A recovery
-  that asks for `direct` while the path is not live, or after a plan a media proxy
-  served, may be served on the path that failed, so the failed recipe is excluded
-  as after any other failure. A plan moves onto the direct path this way once
-  in an attempt: when the attempt already served it over the direct path, under
-  any path generation, or the server cannot tell, its recipe is excluded, so a
-  recipe that fails on its own is not passed between the two paths at every
-  recovery.
 
 A device enrolled with `connection_path` `direct_only` never gets a proxy origin
-from start, replan, seek or the probe redirect. The API host serves its media.
-The planner uses the enrollment in effect after any path wait, including a
-change to `direct_only` made during the wait. When it cannot read the enrollment,
-the planner treats the device as `direct_only`. When the operator sets `proxy_only`
+from start, replan, seek or the probe redirect: the API host serves its media. The
+planner reads the device's enrollment once per request. When it cannot read it, the
+planner treats the device as `direct_only`. When the operator sets `proxy_only`
 egress for every delivery, a `direct_only` device has no legal route for any media
 and the start or replan ends in the final `routing_policy_unsatisfied`; a start or
 replan whose enrollment cannot be read answers `503` `dependency_unavailable` with
@@ -436,11 +435,7 @@ connection class. It is valid for 2 minutes.
   device also holds a live direct path. It sends class `direct` for a request over
   the direct path only when the peer is the enrolled device of the same account and the
   API host's path to it is live and confirmed, and still the path the request
-  arrived on. It rechecks enrollment after waiting and issues no receipt if
-  the device has withdrawn. The listener and receipt check share
-  one 750 ms wait budget for the direct probe. If the remaining time runs
-  out, the probe can still send bytes without a receipt. The probe redirect
-  itself does not wait.
+  arrived on. Otherwise it sends none.
 - A media proxy sends class `regular` for a probe token that names a device. A
   proxy serves an enrolled device's probe only when it advertises
   `connection_receipt_v1` and knows its own node ID; otherwise the redirect is
@@ -541,8 +536,7 @@ follows the wire rule.
    ready. An `automatic` client replans with `media_transport=regular`. A
    `direct_only` client stops as in rule 5. The client learns no bandwidth
    limit from it. The server treats that replan as a path failure, not a recipe
-   failure, so the plan that was playing stays eligible on the regular path (see
-   [Media Transport](#media-transport)).
+   failure, so the plan that was playing stays eligible on the regular path.
 
 ## Protocol Revision
 

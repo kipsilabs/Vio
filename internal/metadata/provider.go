@@ -4,8 +4,9 @@ import "context"
 
 // Provider is the base interface all providers implement.
 type Provider interface {
-	Slug() string // Stable provider identifier.
-	Name() string // Human-readable provider name.
+	Slug() string       // Stable provider identifier.
+	Name() string       // Human-readable provider name.
+	ForTypes() []string // Content types handled, e.g. ["movie", "series"].
 }
 
 // SearchProvider finds items by name/year or external IDs.

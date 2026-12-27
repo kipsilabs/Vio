@@ -3,12 +3,10 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/api/client";
 import type {
-  EpisodeListItem,
   EpisodesResponse,
   FileVersion,
   ItemDetail,
   MangaSeriesFiles,
-  Season,
   SeasonDetailResponse,
   SeasonsResponse,
 } from "@/api/types";
@@ -72,19 +70,6 @@ export async function fetchCatalogItemEpisodes(
   options?: ReadOptions,
 ): Promise<EpisodesResponse> {
   const episodes = await v2("GET /api/v2/catalog/items/{id}/episodes", {
-    path: { id },
-    query: { ...libraryQuery(libraryId), ...artworkQuery("episodes") },
-    signal: signalOf(options),
-  });
-  return { episodes: episodes.items.map(episodeFromV2) };
-}
-
-export async function fetchCatalogItemUnavailableEpisodes(
-  id: string,
-  libraryId?: number,
-  options?: ReadOptions,
-): Promise<EpisodesResponse> {
-  const episodes = await v2("GET /api/v2/catalog/items/{id}/unavailable-episodes", {
     path: { id },
     query: { ...libraryQuery(libraryId), ...artworkQuery("episodes") },
     signal: signalOf(options),
@@ -245,6 +230,14 @@ export function useFreshCatalogItemDetail(id: string, libraryId?: number) {
   };
 }
 
+export function useCatalogItemVersions(id: string | undefined) {
+  return useQuery({
+    queryKey: catalogKeys.itemVersions(id!),
+    queryFn: ({ signal }) => fetchCatalogItemVersions(id!, { signal }),
+    enabled: !!id,
+  });
+}
+
 export async function fetchMangaSeriesFiles(
   id: string,
   options?: ReadOptions,
@@ -264,54 +257,6 @@ export function useMangaSeriesFiles(id: string | undefined, enabled: boolean) {
     queryFn: ({ signal }) => fetchMangaSeriesFiles(id!, { signal }),
     enabled: !!id && enabled,
   });
-}
-
-/** Whether the server lists a season's episodes that have no file (getUnavailableEpisodesCapability). */
-export async function fetchUnavailableEpisodesAvailable(options?: ReadOptions): Promise<boolean> {
-  const capability = await v2("GET /api/v2/capabilities/unavailable-episodes", {
-    signal: signalOf(options),
-  });
-  return capability.state === "available";
-}
-
-/**
- * Whether the server lists unavailable episodes and answers season request
- * states. Reads the capability only while enabled, and answers no while the
- * last read failed.
- */
-export function useUnavailableEpisodesAvailable(enabled: boolean): boolean {
-  const capability = useQuery({
-    queryKey: catalogKeys.unavailableEpisodesCapability(),
-    queryFn: ({ signal }) => fetchUnavailableEpisodesAvailable({ signal }),
-    refetchOnWindowFocus: "always",
-    staleTime: 60 * 1000,
-    enabled,
-  });
-  // TanStack keeps the cached answer when a refresh fails; the server may
-  // have changed since, so a failed read counts as no.
-  return enabled && !capability.isError && capability.data === true;
-}
-
-const NO_UNAVAILABLE_EPISODES: EpisodeListItem[] = [];
-
-/**
- * A season's dated episodes with no file: those still to air and the aired
- * ones missing. Empty when the server does not offer the list, and when the
- * list fails, even if an earlier answer is cached: the cards are extra, and a
- * stale one would offer a request the season may no longer need.
- */
-export function useCatalogItemUnavailableEpisodes(
-  id: string | undefined,
-  libraryId?: number,
-): EpisodeListItem[] {
-  const available = useUnavailableEpisodesAvailable(!!id);
-  const list = useQuery({
-    queryKey: catalogKeys.itemUnavailableEpisodes(id!, libraryId),
-    queryFn: ({ signal }) => fetchCatalogItemUnavailableEpisodes(id!, libraryId, { signal }),
-    enabled: !!id && available,
-  });
-  if (!available || list.isError) return NO_UNAVAILABLE_EPISODES;
-  return list.data?.episodes ?? NO_UNAVAILABLE_EPISODES;
 }
 
 export function useCatalogItemEpisodes(id: string | undefined, libraryId?: number) {
@@ -347,45 +292,30 @@ export function usePrefetchCatalogItemDetail(libraryId?: number) {
 }
 
 /**
- * The series already has the seasons. Only warm the row a pill will reveal.
+ * Returns a callback that warms a season detail page (item detail + episodes),
+ * so opening it from a series page renders without a request waterfall.
  * Prefetches are no-ops while the cached data is fresh.
  */
-export function usePrefetchCatalogSeason(
-  seriesIdOrLibraryId?: string | number,
-  libraryId?: number,
-) {
+export function usePrefetchCatalogSeason(libraryId?: number) {
   const queryClient = useQueryClient();
-  const seriesId = typeof seriesIdOrLibraryId === "string" ? seriesIdOrLibraryId : undefined;
-  const scopeLibraryId = seriesId ? libraryId : (seriesIdOrLibraryId as number | undefined);
   return useCallback(
-    (target: Season | string) => {
-      if (typeof target === "string") {
-        return queryClient.prefetchQuery({
-          queryKey: catalogKeys.itemEpisodes(target, scopeLibraryId),
-          queryFn: ({ signal }) => fetchCatalogItemEpisodes(target, scopeLibraryId, { signal }),
-        });
-      }
-      if (seriesId) {
-        return queryClient.prefetchQuery({
-          queryKey: catalogKeys.seasonEpisodes(seriesId, target.season_number, scopeLibraryId),
-          queryFn: ({ signal }) =>
-            fetchCatalogSeasonEpisodes(seriesId, target.season_number, scopeLibraryId, { signal }),
-        });
-      }
-    },
-    [queryClient, seriesId, scopeLibraryId],
+    (seasonId: string) =>
+      Promise.all([
+        prefetchCatalogItemDetail(queryClient, seasonId, libraryId),
+        queryClient.prefetchQuery({
+          queryKey: catalogKeys.itemEpisodes(seasonId, libraryId),
+          queryFn: ({ signal }) => fetchCatalogItemEpisodes(seasonId, libraryId, { signal }),
+        }),
+      ]),
+    [queryClient, libraryId],
   );
 }
 
-export function useCatalogSeriesSeasons(
-  seriesId: string | undefined,
-  libraryId?: number,
-  { enabled = true }: { enabled?: boolean } = {},
-) {
+export function useCatalogSeriesSeasons(seriesId: string | undefined, libraryId?: number) {
   return useQuery({
     queryKey: catalogKeys.seriesSeasons(seriesId!, libraryId),
     queryFn: ({ signal }) => fetchCatalogSeriesSeasons(seriesId!, libraryId, { signal }),
-    enabled: enabled && !!seriesId,
+    enabled: !!seriesId,
   });
 }
 

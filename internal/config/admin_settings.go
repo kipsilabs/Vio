@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -180,12 +179,6 @@ func VirtualLibraryCatalogDiscoveryBudgetMs(raw string) int {
 	return min(max(value, MinVirtualLibraryCatalogDiscoveryBudgetMs), MaxVirtualLibraryCatalogDiscoveryBudgetMs)
 }
 
-// CatalogShowUnavailableEpisodesSettingKey turns the missing and upcoming
-// episodes and seasons on title pages on or off server-wide. On, the default,
-// the unavailable-episodes capability reports them available; off, it reports
-// them disabled and their lists answer nothing.
-const CatalogShowUnavailableEpisodesSettingKey = "catalog.show_unavailable_episodes"
-
 // AccessUnratedContentSettingKey decides what a profile with a content-rating
 // ceiling sees for a title with no rating: an empty rating, or an explicit
 // "not rated" marker. "hide", the default, keeps such a title out of every
@@ -200,11 +193,13 @@ const (
 	AccessUnratedContentAllow = "allow"
 )
 
-// PlaybackKeyframePlaylistSettingKey serves copy-remux HLS packaged as fMP4 as
-// one complete playlist planned from the source's keyframes, instead of
-// FFmpeg's growing one (#1466). It is off by default until it has been tried
-// across players. A native MPEG-TS copy, which only Roku players ask for, is
-// always planned (PlaybackConfig.KeyframePlaylistFor).
+// PlaybackKeyframePlaylistSettingKey serves copy-remux HLS as one complete
+// VOD playlist planned from the source's keyframes, instead of FFmpeg's
+// growing one (#1466). A complete playlist makes seeking native: the client
+// asks for the target segment, and a session that has not produced it yet
+// restarts its copy process at that segment's planned boundary without
+// rebuilding the transport. It is on by default; disabling it falls back to
+// FFmpeg's growing playlist and server-side seek reanchors.
 const PlaybackKeyframePlaylistSettingKey = "playback.copy_keyframe_playlist"
 
 // The connection speed test's schedule, delivered to clients with the probe
@@ -263,42 +258,13 @@ const (
 	Allow4KTranscodeSettingKey                    = "allow_4k_transcode"
 	PlaybackAllowHEVCEncodingSettingKey           = "playback.allow_hevc_encoding"
 	PlaybackPreferLowerVersionTranscodeSettingKey = "playback.prefer_lower_version_transcode"
-	PlaybackTranscodePresetSettingKey             = "playback.transcode_preset"
-	DefaultPlaybackTranscodePreset                = playback.TranscodePresetBalanced
 	DownloadLocalTranscodeFallbackSettingKey      = "download.local_transcode_fallback"
 )
-
-// PlaybackTranscodePreset returns the normalized playback.transcode_preset
-// value, defaulting empty or unrecognized stored strings to
-// DefaultPlaybackTranscodePreset.
-func PlaybackTranscodePreset(raw string) string {
-	return playback.NormalizeTranscodePreset(raw)
-}
-
-// JellyfinCompatAddressStreamGrantSettingKey turns on the Jellyfin API's
-// address-only stream grant: a static video or subtitle stream without a credential
-// is served as the owner of a live PlaybackInfo negotiation made from the same
-// client address. Anyone sharing that address (household or carrier NAT, a VPN
-// exit, a proxy that collapses clients to one address) who knows the item and
-// source IDs can then stream the file or read its subtitles. The Jellyfin API reads it live on each
-// request that reaches that grant.
-const JellyfinCompatAddressStreamGrantSettingKey = "jellyfin_compat.address_stream_grant_enabled"
-
-// DefaultJellyfinCompatAddressStreamGrantEnabled is the address-only stream
-// grant's value while the setting is unset. Every default of that setting
-// derives from this constant.
-const DefaultJellyfinCompatAddressStreamGrantEnabled = false
 
 // ArtworkStorageReconcileCheckpointKey is machine-managed task state. It is
 // stored alongside server settings for durability but must not be exposed or
 // edited through the administrator settings API.
 const ArtworkStorageReconcileCheckpointKey = "s3.public_storage_reconcile_checkpoint"
-
-// StreamSigningKeysSettingKey holds the core's Ed25519 stream token keys,
-// private halves included (internal/auth). It is machine-managed and
-// encrypted, and no configuration reader loads it: only the API servers'
-// token service reads it, by name.
-const StreamSigningKeysSettingKey = "auth.stream_signing_keys"
 
 // StorageTransitionTargetKey holds the machine-managed staged transition and
 // its post-restart recovery status.
@@ -338,15 +304,6 @@ const (
 	MetadataFallbackOriginal           = "original"
 )
 
-// MetadataSavedLanguagesSettingKey is the languages a refresh saves the
-// providers' titles and descriptions in, beyond those of the item's libraries,
-// for profiles that read another language: empty for none, MetadataSavedLanguagesAll,
-// or language tags separated by commas.
-const (
-	MetadataSavedLanguagesSettingKey = "metadata.saved_languages"
-	MetadataSavedLanguagesAll        = "all"
-)
-
 // PreviewImageWidthSettingKey is the width of the preview images the server
 // makes from video: chapter thumbnails and the thumbnails of seek-preview
 // sheets. Changing it makes both again.
@@ -377,6 +334,20 @@ const MarkersDetectionWorkersSettingKey = "markers.detection_workers"
 // ServerLANDiscoverySettingKey advertises the API server on the local network
 // (DNS-SD service _silo._tcp, internal/landiscovery) so clients can find it
 // without an address. The responder starts with the API listener, so a change
+// takes effect on restart.
+// JellyfinCompatAddressStreamGrantSettingKey turns on the Jellyfin API's
+// address-only stream grant: a static video stream that carries no credential
+// is served as the owner of a live PlaybackInfo negotiation made from the same
+// client address. Anyone sharing that address (household or carrier NAT, a VPN
+// exit, a proxy that collapses clients to one address) who knows the item and
+// source IDs can then stream the file. The Jellyfin API reads it live on each
+// request that reaches that grant.
+const JellyfinCompatAddressStreamGrantSettingKey = "jellyfin_compat.address_stream_grant_enabled"
+
+// DefaultJellyfinCompatAddressStreamGrantEnabled is the address-only stream
+// grant's value while the setting is unset. Every default of that setting
+// derives from this constant.
+const DefaultJellyfinCompatAddressStreamGrantEnabled = false
 
 // serverLogFormatSettingKey selects text or JSON console logs.
 const serverLogFormatSettingKey = "server.log_format"
@@ -477,10 +448,6 @@ const (
 	// local password; turning it off requires at least one of them. The
 	// "silo auth local-login enable" command turns it back on.
 	AuthLocalPasswordLoginSettingKey = "auth.local_password_login"
-	// AuthAppKeySignInSettingKey turns app key sign-in on or off server-wide
-	// (docs/architecture/app-keys.md). On by default. Off, the app key
-	// capability reports disabled.
-	AuthAppKeySignInSettingKey = "auth.app_key_sign_in"
 	// AuthEmailAutoMatchSettingKey links a first external sign-in to the
 	// unlinked account holding the same email, but only when the provider
 	// says the email is verified. Off by default: an email match lets whoever
@@ -622,7 +589,6 @@ var adminSettingDefaults = map[string]string{
 	ServerLocalURLSettingKey:                  "",
 	WebMediaURLSettingKey:                     "",
 	AuthLocalPasswordLoginSettingKey:          "true",
-	AuthAppKeySignInSettingKey:                "true",
 	AuthEmailAutoMatchSettingKey:              "false",
 	AuthUserAPIKeysSettingKey:                 "false",
 	AuthPasswordMinLengthSettingKey:           strconv.Itoa(PasswordMinLengthFloor),
@@ -670,7 +636,6 @@ var adminSettingDefaults = map[string]string{
 	// Background person metadata lookups per API node per minute.
 	MetadataPersonRefreshPerMinuteSettingKey: "120",
 	MetadataFallbackLanguageSettingKey:       "en",
-	MetadataSavedLanguagesSettingKey:         "",
 
 	"playback.ffmpeg_path":                           "",
 	playbackTranscodeDirSettingKey:                   DefaultTranscodeDir,
@@ -678,7 +643,6 @@ var adminSettingDefaults = map[string]string{
 	"playback.hw_accel":                              "auto",
 	"playback.software_fallback":                     "allow",
 	"playback.transcode_enabled":                     "true",
-	PlaybackTranscodePresetSettingKey:                DefaultPlaybackTranscodePreset,
 	PlaybackAllowHEVCEncodingSettingKey:              "false",
 	PlaybackPreferLowerVersionTranscodeSettingKey:    "true",
 	PlaybackRoutingDirectPlayEgressSettingKey:        string(PlaybackEgressPreferProxy),
@@ -694,14 +658,12 @@ var adminSettingDefaults = map[string]string{
 	"playback.trickplay_interval_seconds":            "10",
 	"playback.trickplay_workers":                     "1",
 	"playback.trickplay_node_capacity":               "1",
-	settingscontract.NewProfileSubtitlesKey:          "{}",
 	"playback.trickplay_execution":                   "local",
 	ChapterThumbnailSoftwareToneMapSettingKey:        "true",
 	PlaybackTranscodeHardwareToneMapSettingKey:       "true",
 	PlaybackTranscodeSoftwareToneMapSettingKey:       "true",
 	PlaybackTranscodeVPPToneMapSettingKey:            "false",
 	CatalogScopeVersionsToLibrarySettingKey:          "false",
-	CatalogShowUnavailableEpisodesSettingKey:         "true",
 	AccessUnratedContentSettingKey:                   AccessUnratedContentHide,
 	CatalogExtraRatingSourcesSettingKey:              "",
 	userstore.WatchedThresholdSettingKey:             "90",
@@ -908,9 +870,6 @@ func EffectiveAdminSettings(stored map[string]string) map[string]string {
 				continue
 			}
 		}
-		if key == PlaybackTranscodePresetSettingKey {
-			value = PlaybackTranscodePreset(value)
-		}
 		effective[key] = value
 	}
 	// Preserve the canonical-then-legacy precedence used by LoadFromDB. Apply
@@ -952,26 +911,6 @@ func AdminSettingEnabled(key, stored string) bool {
 	return strings.EqualFold(value, "true")
 }
 
-// normalizeSavedLanguages sorts the languages and drops repeats.
-func normalizeSavedLanguages(key, value string) (string, error) {
-	if strings.EqualFold(value, MetadataSavedLanguagesAll) {
-		return MetadataSavedLanguagesAll, nil
-	}
-	var languages []string
-	for part := range strings.SplitSeq(value, ",") {
-		if strings.TrimSpace(part) == "" {
-			continue
-		}
-		tag, ok := settingscontract.NormalizeLanguageTag(part)
-		if !ok || strings.HasPrefix(tag, "x-") {
-			return "", fmt.Errorf("%s must be empty, %q, or language tags such as es,ar,pt-BR", key, MetadataSavedLanguagesAll)
-		}
-		languages = append(languages, tag)
-	}
-	slices.Sort(languages)
-	return strings.Join(slices.Compact(languages), ","), nil
-}
-
 func applyLegacyAdminSettingFallback(effective, stored map[string]string, canonical, legacy string) {
 	if stored[canonical] != "" {
 		return
@@ -1010,18 +949,11 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 
 	switch key {
-	case settingscontract.NewProfileSubtitlesKey:
-		values, err := settingscontract.NewProfileSubtitles(value)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", key, err)
-		}
-		encoded, err := json.Marshal(values)
-		return string(encoded), err
 	case DirectConnectionsEnabledSettingKey, DirectConnectionsPortMappingSettingKey, "metadata.cache_images", "playback.transcode_enabled", PlaybackAllowHEVCEncodingSettingKey, PlaybackPreferLowerVersionTranscodeSettingKey,
 		PlaybackKeyframePlaylistSettingKey, PlaybackBandwidthProbeAutomaticSettingKey,
 		ChapterThumbnailSoftwareToneMapSettingKey, PlaybackTranscodeHardwareToneMapSettingKey,
 		PlaybackTranscodeSoftwareToneMapSettingKey, PlaybackTranscodeVPPToneMapSettingKey,
-		CatalogScopeVersionsToLibrarySettingKey, CatalogShowUnavailableEpisodesSettingKey,
+		CatalogScopeVersionsToLibrarySettingKey,
 		Allow4KTranscodeSettingKey, playback.TranscodeThrottleEnabledSettingKey, "audiobookshelf_compat.enabled",
 		"jellyfin_compat.enabled", "jellyfin_compat.web_enabled", "recommendations.enabled",
 		"subtitle_ai.enabled", "subtitle_ai.transcribe_enabled", "metadata_ai.enabled", "subtitles.auto_sync",
@@ -1044,14 +976,11 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		"virtual_library.enable_quality_profiles",
 		"virtual_library.single_stream_with_failover",
 		"virtual_library.fallback_to_any_stream",
-		AuthLocalPasswordLoginSettingKey, AuthAppKeySignInSettingKey, AuthEmailAutoMatchSettingKey, AuthUserAPIKeysSettingKey, ServerLANDiscoverySettingKey,
-		AuthPasswordRequireUppercaseSettingKey, AuthPasswordRequireSpecialSettingKey,
+		AuthLocalPasswordLoginSettingKey, AuthEmailAutoMatchSettingKey, ServerLANDiscoverySettingKey,
 		BackupEnabledSettingKey, BackupBeforeUpgradeSettingKey, BackupIncludeIntroFingerprintsSettingKey, BackupIncludeSubtitlesSettingKey,
 		BackupS3PathStyleSettingKey:
 		return normalizeAdminBool(key, value)
 
-	case MetadataSavedLanguagesSettingKey:
-		return normalizeSavedLanguages(key, value)
 	case BackupTimeSettingKey:
 		hour, minute, ok := ParseBackupTime(value)
 		if !ok {
@@ -1312,8 +1241,6 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return normalizeAdminEnum(key, value, "auto", "qsv", "vaapi", "nvenc", "videotoolbox", "none")
 	case "playback.software_fallback":
 		return normalizeAdminEnum(key, value, "allow", "gpu_only")
-	case PlaybackTranscodePresetSettingKey:
-		return normalizeAdminEnum(key, value, playback.TranscodePresetSpeed, playback.TranscodePresetBalanced, playback.TranscodePresetQuality)
 	case PlaybackRoutingRemuxExecutionSettingKey, PlaybackRoutingVideoTranscodeExecutionSettingKey:
 		return normalizeAdminEnum(key, value,
 			string(PlaybackExecutionPreferWorker), string(PlaybackExecutionPreferTranscode),
@@ -1794,19 +1721,11 @@ func redisURLError(err error) error {
 }
 
 func normalizeAdminBool(key, value string) (string, error) {
-	parsed, err := parseSettingBool(key, value)
-	if err != nil {
-		return "", err
-	}
-	return strconv.FormatBool(parsed), nil
-}
-
-func parseSettingBool(key, value string) (bool, error) {
 	parsed, err := strconv.ParseBool(strings.ToLower(value))
 	if err != nil {
-		return false, fmt.Errorf("%s must be true or false", key)
+		return "", fmt.Errorf("%s must be true or false", key)
 	}
-	return parsed, nil
+	return strconv.FormatBool(parsed), nil
 }
 
 func normalizeAdminInt(key, value string, minValue, maxValue int) (string, error) {

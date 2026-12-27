@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { PersonalizedSorts } from "@/lib/querySortOptions";
 import { useShownRatingSources } from "@/hooks/queries/ratingsCapability";
 import { Button } from "@/components/ui/button";
-import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -300,7 +299,7 @@ export function FilterRuleRow({
         >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent className={TOUCH_TARGETS}>
+        <SelectContent>
           {COLLECTION_FIELD_GROUPS.map(([group, name]) => {
             const inGroup = fields.filter((f) => f.group === group);
             return inGroup.length > 0 ? (
@@ -329,7 +328,7 @@ export function FilterRuleRow({
         >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent className={TOUCH_TARGETS}>
+        <SelectContent>
           {operators.map((op) => (
             <SelectItem key={op.value} value={op.value}>
               {op.label}
@@ -439,7 +438,7 @@ function RuleValueControl({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent className={TOUCH_TARGETS}>
+          <SelectContent>
             <SelectItem value="true">{t("web.catalog.rules.yes")}</SelectItem>
             <SelectItem value="false">{t("web.catalog.rules.no")}</SelectItem>
           </SelectContent>
@@ -457,7 +456,7 @@ function RuleValueControl({
           >
             <SelectValue placeholder={t("web.catalog.rules.pickOne")} />
           </SelectTrigger>
-          <SelectContent className={TOUCH_TARGETS}>
+          <SelectContent>
             {fieldDef.selectOptions?.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}
@@ -585,7 +584,7 @@ function LanguageValueSelect({
       <SelectTrigger aria-label={t("web.catalog.rules.value")} className={className}>
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent className={TOUCH_TARGETS}>
+      <SelectContent>
         {options.map((option) => (
           <SelectItem key={option.code} value={option.code}>
             {option.name}
@@ -689,7 +688,7 @@ function InLastInput({
         <SelectTrigger aria-label={t("web.catalog.rules.unit")} className={cn(control, "flex-1")}>
           <SelectValue />
         </SelectTrigger>
-        <SelectContent className={TOUCH_TARGETS}>
+        <SelectContent>
           {units.map(([value, name]) => (
             <SelectItem key={value} value={value}>
               {t(name)}
@@ -744,7 +743,7 @@ export function FilterSortControls({
         <SelectTrigger aria-label={t("web.catalog.sort.sortBy")} className="h-8 w-32 text-xs">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent className={TOUCH_TARGETS}>
+        <SelectContent>
           {sortOptions.map((sortOption) => (
             <SelectItem key={sortOption.value} value={sortOption.value}>
               {sortOption.label}
@@ -756,7 +755,7 @@ export function FilterSortControls({
         <SelectTrigger aria-label={t("web.catalog.sort.direction")} className="h-8 w-28 text-xs">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent className={TOUCH_TARGETS}>
+        <SelectContent>
           <SelectItem value="desc">{t("web.catalog.sort.descending")}</SelectItem>
           <SelectItem value="asc">{t("web.catalog.sort.ascending")}</SelectItem>
         </SelectContent>
@@ -843,7 +842,7 @@ export default function FilterRuleEditor({
               <SelectTrigger className="text-foreground h-8 w-20">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent className={TOUCH_TARGETS}>
+              <SelectContent>
                 <SelectItem value="all">{t("web.catalog.rules.matchAll")}</SelectItem>
                 <SelectItem value="any">{t("web.catalog.rules.matchAny")}</SelectItem>
               </SelectContent>
@@ -865,7 +864,7 @@ export default function FilterRuleEditor({
                     <SelectTrigger className="text-foreground h-7 w-20 text-xs">
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent className={TOUCH_TARGETS}>
+                    <SelectContent>
                       <SelectItem value="all">{t("web.catalog.rules.matchAll")}</SelectItem>
                       <SelectItem value="any">{t("web.catalog.rules.matchAny")}</SelectItem>
                     </SelectContent>

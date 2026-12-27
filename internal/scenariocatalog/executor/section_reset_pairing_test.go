@@ -23,7 +23,7 @@ func sectionResetOverlay(t *testing.T, e *Env) {
 				library = "7"
 			}
 			rows := []userstore.SectionOverride{{ID: target.label + "-" + scope, SectionID: "fixture-section", Hidden: true}}
-			if err := store.SaveSectionOverrides(e.ctx, target.profile, scope, library, nil, rows); err != nil {
+			if err := store.SaveSectionOverrides(e.ctx, target.profile, scope, library, rows); err != nil {
 				t.Fatal(err)
 			}
 		}

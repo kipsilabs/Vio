@@ -18,8 +18,6 @@ const (
 	FeatureMetadataTranslation Feature = "metadata_translation"
 	FeatureTranscription       Feature = "transcription"
 	FeatureEmbeddings          Feature = "embeddings"
-	FeatureDialogueRecap       Feature = "dialogue_recap"
-	FeatureDialogueAsk         Feature = "dialogue_ask"
 	// FeatureOther is a request whose caller named no feature.
 	FeatureOther Feature = "other"
 )

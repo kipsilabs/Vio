@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isProfileRequestContextCurrent, type ProfileRequestContextSnapshot } from "@/api/client";
 import { v2, V2ProblemError, type V2Query, type V2Result } from "@/api/v2/request";
 import type { paths } from "@/api/v2/schema";
+import { useOptionalAuth } from "@/hooks/useAuth";
 import { storage } from "@/utils/storage";
 import {
   SETTING_DEFINITIONS,
@@ -11,7 +12,6 @@ import {
   type SettingKey,
 } from "@/lib/settingsContract";
 import { useEventChannel } from "@/components/realtimeEventsContext";
-import { useOptionalAuth } from "@/hooks/useAuth";
 import type { ShortcutTarget } from "@/lib/uiCustomization";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { deviceKeys, libraryKeys, sectionKeys, settingsKeys } from "./keys";
@@ -725,7 +725,7 @@ export function useClearSettingValue() {
  * client built against a newer manifest hides definitions the connected server
  * does not know rather than offering a choice it will refuse.
  */
-type SettingsCapabilities = Pick<
+export type SettingsCapabilities = Pick<
   V2Result<"GET /api/v2/settings/contract/capabilities">,
   "api_version" | "manifest_revision" | "contract_etag"
 > &
@@ -736,7 +736,6 @@ type SettingsCapabilities = Pick<
       | "supports_idempotent_writes"
       | "supports_atomic_shortcuts"
       | "supports_device_rename"
-      | "supports_custom_overlays"
     >
   >;
 

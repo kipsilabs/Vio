@@ -725,12 +725,3 @@ func detectAIProviderType(baseURL, apiKey string, capability AICapability) (AIPr
 	}
 	return AIProviderCustom, baseURL
 }
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
-}

@@ -27,7 +27,6 @@ function PopoverContent({
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
         data-slot="popover-content"
-        data-nav-scope
         sideOffset={sideOffset}
         align={align}
         className={cn(

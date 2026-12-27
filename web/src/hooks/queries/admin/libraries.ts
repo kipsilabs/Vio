@@ -42,7 +42,6 @@ import {
   type V2Body,
   type V2Result,
 } from "@/api/v2/request";
-import { rereadSeasonStates } from "@/components/realtimeCatalogInvalidation";
 import { adminKeys, libraryKeys } from "../keys";
 import { toast } from "sonner";
 import { t } from "@/i18n";
@@ -374,7 +373,7 @@ export function useCreateLibrary() {
     onSuccess: (_created, body) => {
       toast.success(t("web.admin.libraries.toast.libraryCreated"));
       queryClient.invalidateQueries({ queryKey: adminKeys.libraries() });
-      if (body.trickplay_enabled !== undefined || body.trickplay_generate !== undefined) {
+      if (body.trickplay_enabled !== undefined) {
         queryClient.invalidateQueries({ queryKey: adminKeys.trickplayLibraries() });
       }
     },
@@ -398,11 +397,7 @@ export function useUpdateLibrary() {
     onSuccess: (_updated, { body }) => {
       toast.success(t("web.admin.libraries.toast.libraryUpdated"));
       queryClient.invalidateQueries({ queryKey: adminKeys.libraries() });
-      if (
-        body.trickplay_enabled !== undefined ||
-        body.trickplay_generate !== undefined ||
-        body.enabled !== undefined
-      ) {
+      if (body.trickplay_enabled !== undefined || body.enabled !== undefined) {
         queryClient.invalidateQueries({ queryKey: adminKeys.trickplayLibraries() });
       }
     },
@@ -905,6 +900,9 @@ export function useCatalogExportJobs(kind = "catalog_export") {
 export function useCatalogImportJobs(kind = "catalog_import") {
   return useAdminTaskJobs(kind, 10);
 }
+export function useLibraryDeleteJobs(kind = "delete_library") {
+  return useAdminTaskJobs(kind, 20);
+}
 export function useLibraryRefreshJobs(kind = "library_refresh") {
   return useAdminTaskJobs(kind, 50);
 }
@@ -1000,7 +998,6 @@ export function useImportCatalogSeed() {
         queryClient.invalidateQueries({ queryKey: adminKeys.jobs("catalog_import") });
         return;
       }
-      void rereadSeasonStates(queryClient);
       toast.success(
         t("web.admin.libraries.toast.imported", {
           items: t("web.admin.libraries.toast.importedItems", {

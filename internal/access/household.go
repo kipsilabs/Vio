@@ -13,8 +13,7 @@ import "github.com/Silo-Server/silo-server/internal/userstore"
 // request names that profile, and a household that must not fall back to
 // account scope gives the profile one of these limits.
 func ProfileIsLimited(profile userstore.Profile) bool {
-	maturity := MaturityLimits{MaxContentRating: profile.MaxContentRating, MaxAdvisoryAge: profile.MaxAdvisoryAge}.
-		WithExcludedTags(profile.ExcludedTags)
+	maturity := MaturityLimits{MaxContentRating: profile.MaxContentRating, MaxAdvisoryAge: profile.MaxAdvisoryAge}
 	_, libraryLimited := ProfileLibraryLimit(&profile)
 	return profile.PINHash != "" ||
 		maturity.Active() ||

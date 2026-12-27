@@ -30,23 +30,26 @@ var vaapiCappedModes = []string{vaapiRateControlVBR, vaapiRateControlCBR}
 // recipe cards never freeze it. A canceled context is returned so the caller
 // stops before launching FFmpeg.
 func resolveVAAPIRateControl(ctx context.Context, opts TranscodeOpts) (TranscodeOpts, error) {
-	// A new launch can select another device or change the cap. A
-	// prepared file must not inherit the live caption thread limit.
-	opts.sdrCaps.amdVAAPI = sdrCapUnset
-	opts.sdrCaps.amdTextThreads = false
 	opts.vaapiRateControl = ""
 	if opts.HWAccel != transcodeHWVAAPI || opts.TargetBitrateKbps <= 0 || opts.softwareEncode {
 		return opts, nil
 	}
-	encoder := encoderH264VAAPI
+	encoder, key := encoderH264VAAPI, transcodeHWVAAPI
 	switch strings.ToLower(strings.TrimSpace(opts.TargetCodecVideo)) {
 	case codecCopyV3:
 		return opts, nil
 	case transcodeCodecHEVC:
-		encoder = hevcVAAPIEncoderV3
+		encoder, key = "hevc_vaapi", "vaapi:hevc"
 	}
 	for _, mode := range vaapiCappedModes {
-		available := vaapiRateControlAvailable(ctx, opts.FFmpegPath, opts.HWDevice, encoder, mode)
+		probe := hwBackendProbe{commandCount: 1, run: func(ctx context.Context, path, device string, timeout time.Duration) hwProbeResult {
+			output, err := runFFmpegProbe(ctx, timeout, path, vaapiRateControlSmokeArgs(device, encoder, mode)...)
+			if err != nil {
+				return hwProbeResult{reason: FormatFFmpegProbeFailure(err, output)}
+			}
+			return hwProbeResult{available: true}
+		}}
+		available, _ := cachedHardwareProbeContext(ctx, key+":"+strings.ToLower(mode), opts.FFmpegPath, opts.HWDevice, probe)
 		if err := ctx.Err(); err != nil {
 			return opts, err
 		}
@@ -65,22 +68,6 @@ func resolveVAAPIRateControl(ctx context.Context, opts TranscodeOpts) (Transcode
 	}
 	slog.WarnContext(ctx, "VAAPI offers no capped rate control; using software encoding", "device", opts.HWDevice, "encoder", encoder)
 	return opts, nil
-}
-
-func vaapiRateControlAvailable(ctx context.Context, ffmpegPath, device, encoder, mode string) bool {
-	key := transcodeHWVAAPI
-	if encoder == hevcVAAPIEncoderV3 {
-		key = "vaapi:hevc"
-	}
-	probe := hwBackendProbe{commandCount: 1, run: func(ctx context.Context, path, device string, timeout time.Duration) hwProbeResult {
-		output, err := runFFmpegProbe(ctx, timeout, path, vaapiRateControlSmokeArgs(device, encoder, mode)...)
-		if err != nil {
-			return hwProbeResult{reason: FormatFFmpegProbeFailure(err, output)}
-		}
-		return hwProbeResult{available: true}
-	}}
-	available, _ := cachedHardwareProbeContext(ctx, key+":"+strings.ToLower(mode), ffmpegPath, device, probe)
-	return available
 }
 
 // vaapiRateControlSmokeArgs is the VAAPI hardware smoke encode with the

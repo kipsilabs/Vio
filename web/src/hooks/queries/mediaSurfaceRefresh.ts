@@ -16,7 +16,6 @@ import {
   episodeKeys,
   favoriteKeys,
   historyKeys,
-  isTitlePageRecapKey,
   itemKeys,
   libraryCollectionKeys,
   personKeys,
@@ -41,8 +40,6 @@ interface InvalidateMediaSurfaceOptions {
   seriesId?: string;
   libraryId?: number;
   watchedKeys?: Array<readonly unknown[]>;
-  /** Refresh catalog lists even while a list page is on its first read. */
-  skipFirstReadHold?: boolean;
   skipItemDetail?: boolean;
   /**
    * Skip every query whose key names itemId, for an item that moved to a new
@@ -279,7 +276,11 @@ function listedChildIds(data: unknown): string[] {
 // cached seasons are related even when nothing cached links the item to them;
 // the series' other episodes are not, since one episode's change doesn't move
 // them.
-function relatedItemIds(queryClient: QueryClient, itemId: string, seriesId?: string): Set<string> {
+export function relatedItemIds(
+  queryClient: QueryClient,
+  itemId: string,
+  seriesId?: string,
+): Set<string> {
   // Index season identities before the links, then walk them, so a
   // series with many cached seasons and episodes costs two cache scans,
   // not one per item.
@@ -443,10 +444,7 @@ function shouldInvalidateMediaSurfaceQuery(
     return options.libraryId === undefined || queryKey[2] === options.libraryId;
   }
 
-  if (
-    isTitlePageRecapKey(queryKey) ||
-    MEDIA_SURFACE_PREFIXES.some((prefix) => queryKeyStartsWith(queryKey, prefix))
-  ) {
+  if (MEDIA_SURFACE_PREFIXES.some((prefix) => queryKeyStartsWith(queryKey, prefix))) {
     return true;
   }
 

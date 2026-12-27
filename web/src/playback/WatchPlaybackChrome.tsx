@@ -1,8 +1,8 @@
 import { usePlaybackBarHeight } from "@/hooks/usePlaybackBarHeight";
 import { useSeekPreferences } from "@/hooks/queries/seekPreferences";
 import {
-  Suspense,
   lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -24,7 +24,7 @@ import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { codeNumber, lazyWithExtraMessages, numberText, useT, type Translate } from "@/i18n";
+import { codeNumber, numberText, useT, type Translate } from "@/i18n";
 import { fetchCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useContinueWatching } from "@/hooks/queries/progress";
 import {
@@ -81,28 +81,22 @@ import { markPlaybackIntent } from "@/player/first-frame";
 import { onMeteredConnection } from "@/player/bandwidth-probe";
 import { isInNextUpPromptWindow, resolveNextUp } from "./nextUpPrompt";
 import { playbackQualitySettings } from "./playbackQualitySettings";
-import {
-  LiveRoomContext,
-  useLiveRoomPresence,
-} from "@/pages/watchtogether/hooks/useLiveRoomPresence";
-import { usePartyPlaybackGuard } from "@/pages/watchtogether/hooks/usePartyPlaybackGuard";
-import { mayPlayAPart, multipartItemPosition } from "@/player/utils/multipartTimeline";
 
 const WatchPage = lazy(() =>
   import("@/player/components/WatchPage").then((module) => ({ default: module.WatchPage })),
 );
 
-// The post-roll screen only appears at the end of an episode, so keep it out of
-// the launch bundle. The host fetches it once an episode is playing, well before
-// post-roll can begin.
+// The post-roll screen animates with framer-motion, which is too large to load
+// on every launch for a screen that only appears at the end of an episode. The
+// host fetches it once an episode is playing, well before post-roll can begin.
 const importPlayingNextScreen = () => import("@/player/components/PlayingNextScreen");
-const PlayingNextScreen = lazyWithExtraMessages(() =>
+const PlayingNextScreen = lazy(() =>
   importPlayingNextScreen().then((module) => ({ default: module.PlayingNextScreen })),
 );
 
 // A shuffle's post-roll wraps the same screen; it loads only during shuffles.
 const importShufflePlayingNext = () => import("./ShufflePlayingNext");
-const ShufflePlayingNext = lazyWithExtraMessages(importShufflePlayingNext);
+const ShufflePlayingNext = lazy(importShufflePlayingNext);
 
 let playingNextScreenPrefetched = false;
 let shufflePlayingNextPrefetched = false;
@@ -576,12 +570,6 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const location = useLocation();
-  // Resolve the profile's current room once for all catalog menus.
-  const live = useLiveRoomPresence(
-    !state.request?.roomId && !location.pathname.startsWith("/rooms"),
-  );
-  const guard = usePartyPlaybackGuard({ startPlayback, syncRouteRequest });
   const value = useMemo<WatchPlaybackControllerValue>(
     () => ({
       state,
@@ -589,13 +577,13 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
         !!state.request && state.mode !== "foreground" && state.mode !== "post-roll",
       isBackgroundBarVisible:
         !!state.request && state.mode !== "foreground" && state.mode !== "post-roll",
-      startPlayback: guard.startPlayback,
+      startPlayback,
       minimizePlayback,
       exitPlayback,
       stopPlayback,
       enterPostRoll,
       returnToWatch,
-      syncRouteRequest: guard.syncRouteRequest,
+      syncRouteRequest,
       handleRouteExit,
       setPictureInPictureActive,
       clearPendingReturnNavigation,
@@ -604,13 +592,13 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
-      guard.startPlayback,
+      startPlayback,
       minimizePlayback,
       exitPlayback,
       stopPlayback,
       enterPostRoll,
       returnToWatch,
-      guard.syncRouteRequest,
+      syncRouteRequest,
       handleRouteExit,
       setPictureInPictureActive,
       clearPendingReturnNavigation,
@@ -622,8 +610,7 @@ export function WatchPlaybackProvider({ children }: { children: ReactNode }) {
   return (
     <WatchPlaybackSnapshotStoreContext.Provider value={snapshotStore}>
       <WatchPlaybackControllerContext.Provider value={value}>
-        <LiveRoomContext.Provider value={live}>{children}</LiveRoomContext.Provider>
-        {guard.dialog}
+        {children}
       </WatchPlaybackControllerContext.Provider>
     </WatchPlaybackSnapshotStoreContext.Provider>
   );
@@ -940,13 +927,6 @@ function WatchPlaybackHostContent() {
         return;
       }
 
-      // The item keeps one position for all of its parts.
-      const variants = activeItem?.playback_variants;
-      const isPart = mayPlayAPart(variants, exitState.lastFileId);
-      const itemPosition = isPart
-        ? multipartItemPosition(variants, exitState.lastFileId, exitState.positionSeconds)
-        : { position: exitState.positionSeconds, duration: exitState.durationSeconds };
-      if (!itemPosition) return;
       applyPlaybackProgressToCache(queryClient, {
         contentId,
         positionSeconds: exitState.positionSeconds,
@@ -964,7 +944,7 @@ function WatchPlaybackHostContent() {
   );
 
   const handleExit = useCallback(
-    async (exitState?: PlaybackExitState, roomAction?: "changeTitle") => {
+    async (exitState?: PlaybackExitState) => {
       applyExitStateToCache(exitState);
 
       if (state.mode !== "foreground" && state.mode !== "post-roll") {
@@ -989,11 +969,7 @@ function WatchPlaybackHostContent() {
         if (activeRequest.roomId && activeRequest.roomToken) {
           exitPlayback();
           const roomReturn = buildRoomReturnNavigation(activeRequest);
-          navigate(roomReturn.href, {
-            up: true,
-            replace: true,
-            state: { ...roomReturn.state, openPartyPicker: roomAction === "changeTitle" },
-          });
+          navigate(roomReturn.href, { up: true, replace: true, state: roomReturn.state });
           return;
         }
 
@@ -1050,9 +1026,6 @@ function WatchPlaybackHostContent() {
     },
     [activeRequest, controller, navigate],
   );
-
-  // The return target the viewer dismissed. Every start carries its own, so only this one stays
-  // gone, through a player that mounts again.
 
   // -- Shuffle: the server picks what plays next --
   const shuffleId = activeRequest?.shuffleId;
@@ -1193,8 +1166,6 @@ function WatchPlaybackHostContent() {
           {
             contentId: activeRequest.contentId,
             fileId: nextPartFileId,
-            // Force zero for this handoff without making reload restart the part.
-            startNextPart: true,
             // The next part of a version the viewer picked, before Play or
             // in the player, is still the viewer's pick.
             versionPicked: activeRequest.versionPicked || exitState?.versionPinned,

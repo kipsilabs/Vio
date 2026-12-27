@@ -7,8 +7,6 @@ import (
 	netmail "net/mail"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -102,7 +100,6 @@ type settingReader interface {
 // Service orchestrates the invitation lifecycle.
 type Service struct {
 	repo      repository
-	claims    claimStore
 	users     userDirectory
 	accounts  accountCreator
 	sessions  sessionStarter
@@ -130,7 +127,6 @@ func NewService(
 ) *Service {
 	return &Service{
 		repo:      repo,
-		claims:    repo,
 		users:     users,
 		accounts:  accounts,
 		sessions:  sessions,
@@ -405,10 +401,6 @@ type LookupResult struct {
 	ExpiresAt     time.Time
 	ShowTour      bool
 	CreateProfile bool
-	// LocalPasswords reports that the server accepts local passwords, so
-	// the invitation can be claimed: with a password, or through the Silo
-	// app when app keys are on. With them off it can't be claimed here.
-	LocalPasswords bool
 }
 
 // Lookup resolves a raw claim token for the claim screen. Unknown, expired,
@@ -419,20 +411,15 @@ func (s *Service) Lookup(ctx context.Context, token string) (*LookupResult, erro
 	if err != nil {
 		return nil, err
 	}
-	local, err := s.sessions.LocalPasswordLoginAllowed(ctx)
-	if err != nil {
-		return nil, err
-	}
 	return &LookupResult{
-		LocalPasswords: local,
-		Email:          inv.Email,
-		EmailRequired:  inv.Email == "",
-		Note:           inv.Note,
-		InviterName:    inv.InvitedByName,
-		ServerName:     s.serverName(ctx),
-		ExpiresAt:      inv.ExpiresAt,
-		ShowTour:       inv.ShowTour,
-		CreateProfile:  inv.CreateProfile,
+		Email:         inv.Email,
+		EmailRequired: inv.Email == "",
+		Note:          inv.Note,
+		InviterName:   inv.InvitedByName,
+		ServerName:    s.serverName(ctx),
+		ExpiresAt:     inv.ExpiresAt,
+		ShowTour:      inv.ShowTour,
+		CreateProfile: inv.CreateProfile,
 	}, nil
 }
 
@@ -529,20 +516,17 @@ func (s *Service) serverName(ctx context.Context) string {
 }
 
 // profileNameFromEmail derives the default profile name from the address's
-// local part ("marco@example.com" → "Marco"), or from a username given
-// without one. The first letter is capitalized as a whole character, so a
-// name that starts outside ASCII stays valid text.
+// local part ("marco@example.com" → "Marco").
 func profileNameFromEmail(email string) string {
 	local := email
 	if at := strings.IndexByte(email, '@'); at > 0 {
 		local = email[:at]
 	}
 	local = strings.TrimSpace(local)
-	first, size := utf8.DecodeRuneInString(local)
-	if size == 0 || first == utf8.RuneError {
-		return local
+	if local == "" {
+		return ""
 	}
-	return string(unicode.ToUpper(first)) + local[size:]
+	return strings.ToUpper(local[:1]) + local[1:]
 }
 
 // SupportsDefaultProfile reports capability, not transient storage health.

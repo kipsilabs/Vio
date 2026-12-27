@@ -22,8 +22,7 @@ import (
 )
 
 // fakeNodes is a stream_nodes table and credential registry in memory: rows by
-// id, each transcode row with its own key, and a proxy row with none until
-// issueKey gives it one.
+// id, each transcode row with its own key.
 type fakeNodes struct {
 	mu   sync.Mutex
 	rows map[int]*nodepool.Node
@@ -46,19 +45,6 @@ func (f *fakeNodes) add(t *testing.T, node nodepool.Node) string {
 		t.Fatal(err)
 	}
 	f.keys[node.ID] = key
-	return key
-}
-
-// issueKey gives row id a key, as issuing one to a proxy does.
-func (f *fakeNodes) issueKey(t *testing.T, id int) string {
-	t.Helper()
-	key, err := nodepool.GenerateNodeKey(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.keys[id] = key
 	return key
 }
 
@@ -100,9 +86,12 @@ func (f *fakeNodes) Identity(id int) (nodepool.Identity, bool) {
 func (f *fakeNodes) NodeKey(id int) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	switch _, ok := f.rows[id]; {
+	node, ok := f.rows[id]
+	switch {
 	case !ok:
 		return "", nodepool.ErrNodeNotFound
+	case node.Type != nodepool.NodeTypeTranscode:
+		return "", nodepool.ErrNodeKeyNotIssuable
 	case f.keys[id] == "":
 		return "", nodepool.ErrNoNodeKey
 	}
@@ -201,35 +190,20 @@ func newControlFixture(t *testing.T) *controlFixture {
 	return f
 }
 
-// mountForTest mounts the handlers the way internal/api's router does: the
-// routes for both kinds of node, the transcode-only routes behind their type
-// guard, and the proxy-only routes behind theirs.
-func mountForTest(server *Server, nodes interface {
-	KeySource
-	IdentitySource
-}) http.Handler {
-	transcodeOnly := RequireNodeType(nodes, nodepool.NodeTypeTranscode)
-	proxyOnly := RequireNodeType(nodes, nodepool.NodeTypeProxy)
+// mountForTest mounts the handlers the way internal/api's router does.
+func mountForTest(server *Server, keys KeySource) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET "+PathConfig, server.LimitNode(http.HandlerFunc(server.HandleConfig)))
 	mux.Handle("PUT "+PathRegistration, server.LimitNodeRegistration(http.HandlerFunc(server.HandleRegistration)))
 	mux.Handle("POST "+PathReport, server.LimitNode(http.HandlerFunc(server.HandleReport)))
 	mux.Handle("POST "+PathLogs, server.LimitNode(http.HandlerFunc(server.HandleLogs)))
-	mux.Handle("POST "+PathHealthChanged, transcodeOnly(server.LimitNode(http.HandlerFunc(server.HandleHealthChanged))))
-	mux.Handle("POST "+PathResolve, transcodeOnly(server.LimitNodePlayback(http.HandlerFunc(server.HandleResolve))))
-	mux.Handle("POST "+PathSourcesOpen, transcodeOnly(server.LimitNodePlayback(http.HandlerFunc(server.HandleSourceOpen))))
-	mux.Handle("POST "+PathRevokeRecipes, transcodeOnly(server.LimitNode(http.HandlerFunc(server.HandleRevokeRecipes))))
-	mux.Handle("POST "+PathAddress, transcodeOnly(server.LimitNodeRegistration(http.HandlerFunc(server.HandleAddress))))
-	mux.Handle("GET "+PathPairing, transcodeOnly(server.LimitNode(http.HandlerFunc(server.HandlePairing))))
+	mux.Handle("POST "+PathHealthChanged, server.LimitNode(http.HandlerFunc(server.HandleHealthChanged)))
+	mux.Handle("POST "+PathResolve, server.LimitNodePlayback(http.HandlerFunc(server.HandleResolve)))
+	mux.Handle("POST "+PathSourcesOpen, server.LimitNodePlayback(http.HandlerFunc(server.HandleSourceOpen)))
+	mux.Handle("POST "+PathRevokeRecipes, server.LimitNode(http.HandlerFunc(server.HandleRevokeRecipes)))
 	// No budget: source reads stream.
-	mux.Handle("GET "+PathSources, transcodeOnly(http.HandlerFunc(server.HandleSource)))
-	mux.Handle("POST "+PathProxyAuthorize, proxyOnly(server.LimitProxyAuthorize(http.HandlerFunc(server.HandleProxyAuthorize))))
-	mux.Handle("POST "+PathProxySync, proxyOnly(server.LimitProxySync(http.HandlerFunc(server.HandleProxySync))))
-	mux.Handle("POST "+PathProxyRelayPermits, proxyOnly(server.LimitNodePlayback(http.HandlerFunc(server.HandleProxyRelayPermit))))
-	mux.Handle("POST "+PathProxyArtifactMissing, proxyOnly(server.LimitNode(http.HandlerFunc(server.HandleProxyArtifactMissing))))
-	mux.Handle("POST "+PathProxyDownloadBudget, proxyOnly(server.LimitProxyDownloadBudget(http.HandlerFunc(server.HandleProxyDownloadBudget))))
-	mux.Handle("POST "+PathProxyDownloadTransfers, proxyOnly(server.LimitProxyDownloadBudget(http.HandlerFunc(server.HandleProxyDownloadTransfers))))
-	return RequireNode(nodes)(mux)
+	mux.Handle("GET "+PathSources, http.HandlerFunc(server.HandleSource))
+	return RequireNode(keys)(mux)
 }
 
 // addNode registers a transcode node and returns its key.

@@ -115,8 +115,8 @@ func (s *Sampler) queryNVIDIALoop(ctx context.Context) []nvidiaGPU {
 	now := s.now()
 	deadline := time.After(nvidiaSMITimeout)
 	reprobed := s.restartNVIDIA.Swap(false)
-	replacing := false // a working reader needs no permission to be replaced
-	if loop := s.nvidiaLoop; loop != nil {
+	replacing := false                     // a working reader needs no permission to be replaced
+	if loop := s.nvidiaLoop; loop != nil { //nolint:nestif // reader lifecycle and breaker transitions in one pass
 		select {
 		case <-loop.done:
 			s.nvidiaLoop = nil

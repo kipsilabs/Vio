@@ -164,28 +164,23 @@ func ResolveProviderAliasesOn(ctx context.Context, q rowQuerier, aliases []Provi
 	return out, nil
 }
 
-// ItemProviderAliasesForIDs returns the current and former provider IDs of
-// the requested movies and series. Each alias carries its media type.
-func (r *ItemRepository) ItemProviderAliasesForIDs(ctx context.Context, contentIDs []string) ([]ProviderAlias, error) {
-	return itemProviderAliases(ctx, r.pool, contentIDs)
+// ItemProviderAliases returns a movie or series item's media type and every
+// provider ID it carries or once carried: its tmdb/imdb/tvdb columns, its
+// media_item_provider_ids rows for those providers, and the values those
+// providers rejected. Key is left zero. An item that does not exist, is not a
+// movie or series, or carries no IDs has no aliases.
+func (r *ItemRepository) ItemProviderAliases(ctx context.Context, contentID string) (string, []ProviderAlias, error) {
+	return ItemProviderAliasesOn(ctx, r.pool, contentID)
 }
 
-// ItemProviderAliasesOn reads one item's type and aliases in the caller's
-// transaction. An item without aliases returns an empty media type.
+// ItemProviderAliasesOn is ItemProviderAliases on q, so a caller can read
+// inside its own transaction.
 func ItemProviderAliasesOn(ctx context.Context, q rowQuerier, contentID string) (string, []ProviderAlias, error) {
-	aliases, err := itemProviderAliases(ctx, q, []string{contentID})
-	if err != nil || len(aliases) == 0 {
-		return "", nil, err
-	}
-	return aliases[0].MediaType, aliases, nil
-}
-
-func itemProviderAliases(ctx context.Context, q rowQuerier, contentIDs []string) ([]ProviderAlias, error) {
 	rows, err := q.Query(ctx, `
 		WITH item AS (
 			SELECT content_id, type, tmdb_id, imdb_id, tvdb_id
 			FROM media_items
-			WHERE content_id = ANY($1) AND type IN ('movie', 'series')
+			WHERE content_id = $1 AND type IN ('movie', 'series')
 		)
 		SELECT item.type, v.provider, v.provider_id
 		FROM item
@@ -201,21 +196,23 @@ func itemProviderAliases(ctx context.Context, q rowQuerier, contentIDs []string)
 			      WHERE s.content_id = item.content_id AND s.provider IN ('tmdb', 'imdb', 'tvdb')
 		) v
 		WHERE coalesce(v.provider_id, '') <> ''
-		ORDER BY v.provider, v.provider_id`, contentIDs)
+		ORDER BY v.provider, v.provider_id`, contentID)
 	if err != nil {
-		return nil, fmt.Errorf("reading item provider aliases: %w", err)
+		return "", nil, fmt.Errorf("reading item provider aliases: %w", err)
 	}
 	defer rows.Close()
+	var mediaType string
 	var aliases []ProviderAlias
 	for rows.Next() {
 		var alias ProviderAlias
 		if err := rows.Scan(&alias.MediaType, &alias.Provider, &alias.ProviderID); err != nil {
-			return nil, fmt.Errorf("scanning item provider alias: %w", err)
+			return "", nil, fmt.Errorf("scanning item provider alias: %w", err)
 		}
+		mediaType = alias.MediaType
 		aliases = append(aliases, alias)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating item provider aliases: %w", err)
+		return "", nil, fmt.Errorf("iterating item provider aliases: %w", err)
 	}
-	return aliases, nil
+	return mediaType, aliases, nil
 }

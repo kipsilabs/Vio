@@ -55,6 +55,19 @@ export type DeliveryV3 =
  */
 export type DeliveryClassV3 = "original_http" | "progressive" | "hls";
 
+/** Folds a plan's delivery onto the class the client advertised for it. */
+export function deliveryClassV3(delivery: DeliveryV3): DeliveryClassV3 {
+  switch (delivery) {
+    case "original_http":
+      return "original_http";
+    case "server_remux_progressive":
+      return "progressive";
+    case "server_remux_hls":
+    case "server_transcode_hls":
+      return "hls";
+  }
+}
+
 /**
  * How much the server may trust a client's decode claims.
  *
@@ -131,6 +144,9 @@ export const FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 = "progressive_range_refusal_v
 
 export const FEATURE_PLAYBACK_PLAN_V3 = "playback_plan_v3";
 
+/** Server-minted attempt keys and intent replans from the neutral v3 contract. */
+export const FEATURE_NEUTRAL_PLAYBACK_V3_CONTRACT = "neutral_playback_v3_contract_v1";
+
 /** Server accepts output-capability refreshes without treating the route as failed. */
 export const FEATURE_OUTPUT_CHANGE_V3 = "output_change_v1";
 
@@ -187,9 +203,6 @@ export const FEATURE_INVENTORY_UPDATED_V3 = "inventory_updated_event_v1";
  * rejected, so advertising it is a promise to keep the loading state.
  */
 export const FEATURE_DEFERRED_TRACK_INVENTORY_V3 = "deferred_track_inventory_v1";
-
-/** This delivery can copy only 8-bit H.264, even if another decoder accepts High 10. */
-export const FEATURE_H264_8BIT_ONLY_V3 = "h264_8bit_only_v1";
 
 /**
  * `original_http` validated claim: the client maps `selected_tracks.audio.index`
@@ -250,6 +263,7 @@ export function normalizeQualityPreferenceV3(value: string | null | undefined): 
 /** Server-executed transformation names a plan can list. */
 export const TRANSFORMATION_AUDIO_TO_AAC_V3 = "audio_to_aac";
 export const TRANSFORMATION_VIDEO_TO_H264_V3 = "video_to_h264";
+export const TRANSFORMATION_SERVER_DV7_TO_HDR10_V3 = "server_dv7_to_hdr10";
 
 // ---------------------------------------------------------------------------
 // Request-side capability description
@@ -397,11 +411,7 @@ export interface ClientPlaybackContextV3 {
 // Requests
 // ---------------------------------------------------------------------------
 
-/** `tv`: a play a client started from a TV channel after tuning it. */
-export type PlayOriginV3 = "library" | "tv";
-
 export interface StartRequestV3 {
-  watch_party_preparation?: { room_id: string; transition_id: string };
   protocol_version: number;
   client_features: string[];
   file_id: number;
@@ -412,8 +422,6 @@ export interface StartRequestV3 {
   subtitle_fidelity_preference: SubtitleFidelityV3;
   start_position?: number;
   progress_persistence?: ProgressPersistenceV3;
-  /** What the play came from; omitted means `library`. `tv` needs client-owned progress. */
-  origin?: PlayOriginV3;
   audio_track_id?: string;
   audio_track_index?: number;
   /** Audio track identity carried from the current plan into a replacement
@@ -533,12 +541,6 @@ export interface StreamV3 {
   headers: Record<string, string>;
   header_refresh: HeaderRefreshModeV3;
   header_refresh_url?: string;
-  /**
-   * Where the engine may read the file's ranges over several connections: the plan's own stream
-   * (relative, as `url`), the same stream on the admin's media origin, or the proxy node's own
-   * URL. It authorizes itself and is used as given, with no login token added.
-   */
-  parallel_range_url?: string;
 }
 
 export interface TimelineV3 {
@@ -589,7 +591,6 @@ export interface SourceDescriptorV3 {
   dolby_vision_profile?: number;
   dolby_vision_level?: number;
   dv_bl_compat_id?: number;
-  dv_base_layer_proven?: boolean;
   dv_enhancement_layer: EnhancementLayerV3;
   audio_codec?: string;
   audio_channels?: number;
@@ -860,4 +861,33 @@ export interface DecisionResponseV3 {
   session_id?: string;
   playback_plan?: PlanV3;
   terminal?: TerminalV3;
+}
+
+export interface CapabilityResponseV3 {
+  enabled: true;
+  protocol_versions: number[];
+  features: string[];
+  deliveries: DeliveryV3[];
+  transformations: TransformationV3[];
+  reason?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Contract helpers
+// ---------------------------------------------------------------------------
+
+/** True when both flags make the advertised delivery class eligible. */
+export function deliveryAvailableV3(capability: DeliveryCapabilityV3 | undefined): boolean {
+  return capability != null && capability.enabled && capability.supported_on_device;
+}
+
+/**
+ * Looks up an inventory entry by its combined ordinal. Returns undefined when
+ * the ordinal is not published — clients must never synthesize one.
+ */
+export function subtitleInventoryItemAtV3(
+  inventory: SubtitleInventoryItemV3[],
+  combinedIndex: number,
+): SubtitleInventoryItemV3 | undefined {
+  return inventory.find((item) => item.combined_index === combinedIndex);
 }

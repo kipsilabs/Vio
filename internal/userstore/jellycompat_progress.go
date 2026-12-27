@@ -16,13 +16,9 @@ type JellycompatProgressEdit struct {
 	PositionSeconds, DurationSeconds float64
 	Completed                        bool
 	EventAt                          time.Time
-	// FileID and FilePositionSeconds place PositionSeconds inside one part of a
-	// multipart item (see WatchProgress.FilePositionSeconds).
-	FileID              *int
-	FilePositionSeconds *float64
-	History             *WatchHistoryEntry
-	ClearWatched        bool
-	IsFavorite          *bool
+	History                          *WatchHistoryEntry
+	ClearWatched                     bool
+	IsFavorite                       *bool
 }
 
 type JellycompatProgressEditor interface {

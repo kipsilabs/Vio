@@ -1,11 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  type ComponentType,
-  type LazyExoticComponent,
-} from "react";
+import { useEffect, useRef, type ComponentType } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router";
 
 import {
@@ -14,17 +7,53 @@ import {
   resolveAdminSettingsPageID,
 } from "@/lib/adminSettingsSearch";
 import { PageColumn } from "@/components/page/PageHeader";
-import { RouteLoading } from "@/components/RouteLoading";
 import { SettingsPageDescriptionContext } from "@/components/settings/settingsPageDescription";
 import { UnsavedChangesGuard } from "@/components/UnsavedChangesGuard";
 import { useT } from "@/i18n";
+
+import GeneralSettings from "./GeneralSettings";
+import AppearanceSettings from "./AppearanceSettings";
+import SecurityAccessSettings from "./SecurityAccessSettings";
+import SignInSettings from "./SignInSettings";
+import LibraryMetadataSettings from "./LibraryMetadataSettings";
+import StreamingSettings from "./StreamingSettings";
+import AutoscanSettings from "./AutoscanSettings";
+import PlaybackSettings from "./PlaybackSettings";
+import DownloadsSettings from "./DownloadsSettings";
+import RequestsSettings from "./RequestsSettings";
+import ProvidersSettings from "./ProvidersSettings";
+import AISettings from "./AISettings";
+import NotificationsAdminSettings from "./NotificationsAdminSettings";
+import CompatibilityProxiesSettings from "./CompatibilityProxiesSettings";
+import NetworkAccessSettings from "./NetworkAccessSettings";
+import StorageSettings from "./StorageSettings";
+import SearchSettings from "./SearchSettings";
+import LoggingSettings from "./LoggingSettings";
+import EmailSettings from "./EmailSettings";
 import { isRestorePending } from "@/lib/scrollRestoration";
-import { ADMIN_SETTINGS_IMPORTS } from "./adminSettingsRoutes";
 import "@/styles/admin-settings.css";
 
-const SETTINGS_COMPONENTS: Record<string, LazyExoticComponent<ComponentType>> = Object.fromEntries(
-  Object.entries(ADMIN_SETTINGS_IMPORTS).map(([id, load]) => [id, lazy(load)]),
-);
+const SETTINGS_COMPONENTS: Record<string, ComponentType> = {
+  general: GeneralSettings,
+  appearance: AppearanceSettings,
+  security: SecurityAccessSettings,
+  "sign-in": SignInSettings,
+  library: LibraryMetadataSettings,
+  streaming: StreamingSettings,
+  autoscan: AutoscanSettings,
+  playback: PlaybackSettings,
+  downloads: DownloadsSettings,
+  requests: RequestsSettings,
+  providers: ProvidersSettings,
+  ai: AISettings,
+  notifications: NotificationsAdminSettings,
+  compatibility: CompatibilityProxiesSettings,
+  "network-access": NetworkAccessSettings,
+  storage: StorageSettings,
+  search: SearchSettings,
+  logging: LoggingSettings,
+  email: EmailSettings,
+};
 
 function settingsComponent(id: string) {
   const component = SETTINGS_COMPONENTS[id];
@@ -94,9 +123,7 @@ export default function AdminSettingsLayout() {
       >
         <PageColumn width="settings">
           <SettingsPageDescriptionContext.Provider value={active.description}>
-            <Suspense fallback={<RouteLoading />}>
-              <ActiveComponent />
-            </Suspense>
+            <ActiveComponent />
           </SettingsPageDescriptionContext.Provider>
         </PageColumn>
       </div>

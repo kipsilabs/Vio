@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
@@ -70,9 +69,6 @@ type Router struct {
 	// Secret returns the stream-token secret workers verify with. Proxy routes
 	// are illegal without one, as they are for video.
 	Secret func() string
-	// Tokens mints the proxy token in the format the proxy verifies; nil
-	// keeps it HS256 under Secret.
-	Tokens *auth.StreamTokens
 	// Recipes stores transcode-node conversion authority. Without an enabled
 	// store the transcode-executed route is never chosen.
 	Recipes RecipeStore
@@ -282,7 +278,7 @@ func (r *Router) publish(ctx context.Context, id, secret string, req Request, de
 			return "", fmt.Errorf("store theme conversion authority: %w", err)
 		}
 	}
-	token, err := auth.SignStreamTokenFor(r.Tokens, secret, proxy, claims, ttl)
+	token, err := streamtoken.Sign(claims, secret, ttl)
 	if err != nil {
 		return "", fmt.Errorf("sign theme token: %w", err)
 	}

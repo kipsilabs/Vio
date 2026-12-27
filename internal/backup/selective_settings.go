@@ -209,15 +209,24 @@ func settingsPageItems(plans []settingPlan) []PreviewItem {
 				item.ExternalService = item.ExternalService || plan.preview.Class == SettingExternalService
 			}
 		}
-		if counts.writes() > 0 {
+		notes := counts.notes()
+		switch {
+		case counts.writes() > 0:
 			item.Status, item.Reason, item.Selectable = ItemDiffers, "", true
-			item.Message = strings.Join(counts.notes(), " ")
-		} else if reason, message := counts.keptBack(); reason != "" {
-			item.Status, item.Reason, item.Message = ItemDiffers, reason, message
-			if reason == ReasonNeedsAnotherKey {
-				item.Status = ItemNeedsAnotherKey
-			}
+		case counts.needsKey > 0:
+			item.Status, item.Reason = ItemNeedsAnotherKey, ReasonNeedsAnotherKey
+			notes = append([]string{"The settings that differ were encrypted with another SECRET_KEY."}, notes...)
+		case counts.stricter > 0:
+			item.Status, item.Reason = ItemDiffers, ReasonKeptStricter
+			notes = []string{"Every setting that differs would widen access, so this server keeps its stricter current values."}
+		case counts.unverified > 0:
+			item.Status, item.Reason = ItemDiffers, ReasonUnverifiedBackup
+			notes = []string{msgUnverifiedServices}
+		case counts.environment > 0:
+			item.Status, item.Reason = ItemDiffers, ReasonManagedByEnvironment
+			notes = []string{"This server's environment sets the settings that differ, or part of their connection, so this server keeps its current values."}
 		}
+		item.Message = strings.Join(notes, " ")
 		out = append(out, item)
 	}
 	return out
@@ -250,17 +259,23 @@ func (a *applier) applySettingsPage(ctx context.Context, tx pgx.Tx, id string) (
 			expected[p.preview.Key] = p.live
 		}
 	}
-	item.Settings = counts.reported()
+	item.Notes = append(item.Notes, counts.notes()...)
 	if len(values) == 0 {
-		if reason, message := counts.keptBack(); reason != "" {
-			return leftOut(item, reason, message), nil
+		switch {
+		case counts.needsKey > 0:
+			return leftOut(item, ReasonNeedsAnotherKey, "Every setting that differs was encrypted with another SECRET_KEY."), nil
+		case counts.stricter > 0:
+			return leftOut(item, ReasonKeptStricter, "Every setting that differs would widen access, so this server kept its stricter current values."), nil
+		case counts.unverified > 0:
+			return leftOut(item, ReasonUnverifiedBackup, msgUnverifiedServices), nil
+		case counts.environment > 0:
+			return leftOut(item, ReasonManagedByEnvironment, "This server's environment sets the settings that differ, or part of their connection, so this server kept its current values."), nil
 		}
 		return unchanged(item), nil
 	}
 	if a.s.targets.ApplySettings == nil {
 		return applied{}, errors.New("settings restore is not available on this server")
 	}
-	item.Notes = counts.notes()
 	restartKeys, after, err := a.s.targets.ApplySettings(ctx, tx, values, settingsUnchanged(values, expected))
 	if err != nil {
 		return applied{}, err

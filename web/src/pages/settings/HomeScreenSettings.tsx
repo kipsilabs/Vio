@@ -11,7 +11,6 @@ import { useRowDialog, useRowLinks } from "@/components/homeRows/useRowLinks";
 import { HomeLayoutImportDialog } from "@/components/sections/HomeLayoutTransfer";
 import { Button } from "@/components/ui/button";
 import { useHomeLayoutExport } from "@/hooks/queries/homeRows/useHomeLayoutExport";
-import { useOnNowProfileRows } from "@/hooks/queries/homeRows/useOnNowEditing";
 import { useProfileHomeRowsAdapter } from "@/hooks/queries/homeRows/useProfileHomeRowsAdapter";
 import { useUserLibraries } from "@/hooks/queries/libraries";
 import {
@@ -39,7 +38,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { canBeHero } from "@/lib/sectionTypes";
+import { holdsCollections } from "@/lib/sectionTypes";
 
 const PROFILE_SCOPE: SettingIdentity = { scope: "profile" };
 const HOME_PREFERENCE_KEYS = [
@@ -78,8 +77,7 @@ function LoadFailedNote({
 
 export default function HomeScreenSettings() {
   const t = useT();
-  // Home's On Now rows are listed among its sections and saved apart from them.
-  const { adapter, onNow } = useOnNowProfileRows(useProfileHomeRowsAdapter());
+  const adapter = useProfileHomeRowsAdapter();
   const { data: libraries } = useUserLibraries();
   const focus = useRowFocus(adapter.rows, adapter.pending);
   const label = pageLabel(adapter.page, adapter.pages);
@@ -130,7 +128,7 @@ export default function HomeScreenSettings() {
   );
 
   function openRow(row: HomeRow) {
-    if (!adapter.canEdit || !onNow.editable(row.id)) return;
+    if (!adapter.canEdit) return;
     void adapter
       .openEdit(row.id)
       .then((session) => setRowDialog({ session }))
@@ -189,8 +187,7 @@ export default function HomeScreenSettings() {
         key: "edit",
         label: t("web.settings.homeScreen.editRow"),
         icon: Pencil,
-        // The administrator's On Now row shows what it shows; a profile only moves or hides it.
-        disabled: busy || !onNow.editable(row.id),
+        disabled: busy,
         onSelect: () => openRow(row),
       },
       ...(row.renamedFrom
@@ -211,7 +208,7 @@ export default function HomeScreenSettings() {
           : t("web.settings.homeScreen.useHero"),
         icon: row.hero ? StarOff : Star,
         // A row of collections has no title to show as the hero.
-        disabled: busy || (!row.hero && !canBeHero(row.sectionType)),
+        disabled: busy || (!row.hero && holdsCollections(row.sectionType)),
         onSelect: () => void adapter.setHero(row.id, !row.hero),
       },
       shared.moveToTop,

@@ -16,7 +16,7 @@ export type RateLimitSnapshot = RateLimitConfig & {
   etag: string;
   profileContext: ProfileRequestContextSnapshot;
 };
-type RateLimitIntent = {
+export type RateLimitIntent = {
   config: RateLimitConfig;
   etag: string;
   profileContext: ProfileRequestContextSnapshot;

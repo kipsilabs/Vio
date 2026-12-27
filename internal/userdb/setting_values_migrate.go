@@ -80,7 +80,8 @@ VALUES (?, ?, ?, ?, ?, ?)`,
 // ui.disabled_library_ids or ui.next_up_mode row gets the value the legacy
 // account setting's read-time fallback gave it, so the fallback read can go.
 // Stored rows win, and legacy rows stay in place. Postgres runs the same
-// conversion in SQL; this uses PlanRetiredFallback directly.
+// conversion in SQL; TestRetiredSettingsFallbacksMigrationMatchesPlanner pins
+// it to PlanRetiredFallback, which this uses directly.
 func materializeRetiredSettingsFallbacks(tx *sql.Tx) error {
 	contract, err := settingscontract.Load()
 	if err != nil {

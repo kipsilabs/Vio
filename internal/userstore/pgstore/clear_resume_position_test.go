@@ -14,7 +14,7 @@ import (
 // watched state, reaches delta-sync clients through synced_seq, and advances
 // event_at so an older provider resume point cannot restore the position.
 // Skips unless SILO_TEST_DATABASE_URL names a migrated database.
-func TestPostgresClearResumePosition(t *testing.T) {
+func TestPostgresClearResumePosition(t *testing.T) { //nolint:gocyclo // TestPostgresClearResumePosition exceeds Vio's complexity-30 limit; refactor tracked separately
 	pool := testPool(t)
 	ctx := context.Background()
 
@@ -42,7 +42,7 @@ func TestPostgresClearResumePosition(t *testing.T) {
 		id       string
 		position float64
 	}{{"movie-1", 1800}, {"movie-2", 2700}} {
-		if _, err := service.RecordPlaybackStop(ctx, userID, profileID, play.id, 7200, play.position, time.Now().UTC().Add(-time.Hour), nil, userstore.VersionHints{}, userstore.ProgressThresholds{}); err != nil {
+		if _, err := service.RecordPlaybackStop(ctx, userID, profileID, play.id, 7200, play.position, time.Now().UTC().Add(-time.Hour), userstore.VersionHints{}, userstore.ProgressThresholds{}); err != nil {
 			t.Fatalf("RecordPlaybackStop(%s): %v", play.id, err)
 		}
 	}

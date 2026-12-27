@@ -33,7 +33,6 @@ export function useQueryRuleCapabilities() {
   return {
     extendedRules: data?.extended_query_rules === true,
     showTitleRules: data?.show_title_rules === true,
-    keywordRules: data?.keyword_rules === true,
   };
 }
 

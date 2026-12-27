@@ -769,8 +769,6 @@ function DiscoverDialog({
         external_user_name: mappingTarget.name,
         vio_user_id: Number(userId),
         vio_profile_id: profileId,
-        silo_user_id: Number(userId),
-        silo_profile_id: profileId,
       },
       {
         onSuccess: () => {

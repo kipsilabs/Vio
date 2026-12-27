@@ -109,7 +109,7 @@ func TestPersistentAuthRefusesDeletedOrUnavailableAuthority(t *testing.T) {
 					path = "/socket"
 				default:
 					router := chi.NewRouter()
-					router.With(PlaybackSessionAuth(replica, playback, nil, addressGrantSettings(true))).Get("/Videos/{id}/stream", refuseHandler)
+					router.With(PlaybackSessionAuth(replica, playback, nil)).Get("/Videos/{id}/stream", refuseHandler)
 					handler = clientip.Middleware(clientip.NewResolver(nil))(router)
 					path = "/Videos/item-fixture/stream"
 					switch surface {
@@ -140,6 +140,33 @@ func TestPersistentAuthRefusesDeletedOrUnavailableAuthority(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPersistentLookupLateCacheInsertionCannotAuthorizeNextLookup(t *testing.T) {
+	repo := &rowSessionRepo{rows: map[string]Session{}}
+	writer := NewPersistentSessionStore(time.Hour, fixedNow, repo)
+	replica := NewPersistentSessionStore(time.Hour, fixedNow, repo)
+	if err := writer.Put(Session{Token: "late-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	// Get has captured the row. Complete logout and a later refusal before
+	// releasing that earlier read to insert its copy. No event is delivered.
+	repo.afterGet = func() {
+		repo.afterGet = nil
+		writer.Delete("late-fixture")
+		if _, err := replica.Lookup(t.Context(), "late-fixture"); !errors.Is(err, ErrSessionNotFound) {
+			t.Fatalf("lookup ordered after deletion = %v", err)
+		}
+	}
+	if _, err := replica.Lookup(t.Context(), "late-fixture"); err != nil {
+		t.Fatalf("authority read preceding logout may finish: %v", err)
+	}
+	if _, cached := replica.sessions["late-fixture"]; !cached {
+		t.Fatal("test did not schedule a late cache insertion")
+	}
+	if _, err := replica.Lookup(t.Context(), "late-fixture"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("lookup after late insertion = %v, want ErrSessionNotFound", err)
 	}
 }
 

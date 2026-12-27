@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/database/pgurl"
 )
 
 var (
@@ -176,7 +174,7 @@ func libpqTarget(databaseURL, dbname string) (conn string, secrets map[string]st
 			u.User = url.User(u.User.Username())
 		}
 	}
-	query := pgurl.Query(u)
+	query := u.Query()
 	if query.Has("sslinline") {
 		return "", nil, errInlineSSL
 	}
@@ -192,7 +190,7 @@ func libpqTarget(databaseURL, dbname string) (conn string, secrets map[string]st
 	if _, ok := secrets[paramSSLPassword]; ok {
 		query.Set("service", libpqServiceName)
 	}
-	u.RawQuery = pgurl.Encode(query)
+	u.RawQuery = query.Encode()
 	return u.String(), secrets, nil
 }
 
@@ -258,7 +256,7 @@ func HasSecret(databaseURL string) bool {
 		return true
 	}
 	_, inUser := u.User.Password()
-	query := pgurl.Query(u)
+	query := u.Query()
 	return inUser || query.Has("sslinline") || slices.ContainsFunc(secretParams, query.Has)
 }
 
@@ -369,7 +367,7 @@ func WithDatabase(databaseURL, dbname string) (string, error) {
 		return "", err
 	}
 	query.Del(dbnameParam)
-	u.RawQuery = pgurl.Encode(query)
+	u.RawQuery = query.Encode()
 	u.Path = "/" + dbname
 	u.RawPath = ""
 	return u.String(), nil
@@ -395,7 +393,7 @@ func WithApplicationName(databaseURL, name string) (string, error) {
 		return "", err
 	}
 	query.Set(applicationNameParam, name)
-	u.RawQuery = pgurl.Encode(query)
+	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
 
@@ -462,7 +460,7 @@ func parseDatabaseURL(databaseURL string) (*url.URL, url.Values, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("parsing the database URL: %w", err)
 	}
-	query := pgurl.Query(u)
+	query := u.Query()
 	for _, key := range serviceParams {
 		if query.Has(key) {
 			return nil, nil, errServiceParam(key)

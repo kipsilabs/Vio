@@ -55,6 +55,11 @@ export function themeAudioFormats(
   return cachedFormats;
 }
 
+/** Test seam: forget the probed formats. */
+export function resetThemeAudioFormats() {
+  cachedFormats = undefined;
+}
+
 /** Owns one detail-page audio element. Signed URLs live only in the element. */
 export class ThemeMusic {
   private audio: HTMLAudioElement | null = null;

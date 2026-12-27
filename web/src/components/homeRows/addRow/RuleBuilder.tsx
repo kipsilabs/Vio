@@ -11,7 +11,6 @@ import LibraryMultiSelect from "@/components/LibraryMultiSelect";
 import { useQueryRuleCapabilities } from "@/hooks/queries/personSearch";
 import { useShownRatingSources } from "@/hooks/queries/ratingsCapability";
 import { Button } from "@/components/ui/button";
-import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { useT, type MessageKey } from "@/i18n";
 import {
   Select,
@@ -59,49 +58,13 @@ function MatchSelect({
       <SelectTrigger aria-label={label} className={INLINE_TRIGGER}>
         <SelectValue />
       </SelectTrigger>
-      <SelectContent className={TOUCH_TARGETS}>
+      <SelectContent>
         <SelectItem value="all">{t(names.all)}</SelectItem>
         <SelectItem value="any">{t(names.any)}</SelectItem>
       </SelectContent>
     </Select>
   );
 }
-
-type RuleContext = "homeRow" | "collection";
-
-/**
- * What changes with where the rules are used: the words around the controls,
- * and the kinds of titles on offer. A caller with a use of its own (a Live TV
- * channel, which plays movies and shows and says "Play") passes its own.
- */
-export interface RuleBuilderWords {
-  /** The accessible name of the sentence of controls. */
-  label: MessageKey;
-  /** Shown in the rule list while it has no rule. */
-  empty: MessageKey;
-  /** The sentence of controls, in its three forms (see `web.home.addRow.rules.sentence*`). */
-  sentence: { named: MessageKey; picked: MessageKey; all: MessageKey };
-  /** The kinds of titles offered, first the one an unset kind reads as. Unset offers every kind. */
-  scopes?: readonly NonNullable<QueryDefinition["media_scope"]>[];
-}
-
-const HOME_SENTENCE = {
-  named: "web.home.addRow.rules.sentenceNamed",
-  picked: "web.home.addRow.rules.sentencePicked",
-  all: "web.home.addRow.rules.sentenceAll",
-} as const;
-const CONTEXTS: Record<RuleContext, RuleBuilderWords> = {
-  homeRow: {
-    label: "web.home.addRow.rules.whatRowShows",
-    empty: "web.home.addRow.rules.noRulesRow",
-    sentence: HOME_SENTENCE,
-  },
-  collection: {
-    label: "web.home.addRow.rules.whatCollectionShows",
-    empty: "web.home.addRow.rules.noRulesCollectionYet",
-    sentence: HOME_SENTENCE,
-  },
-};
 
 const RULE_NAMES: { all: MessageKey; any: MessageKey } = {
   all: "web.home.addRow.rules.matchAll",
@@ -126,7 +89,6 @@ export function RuleBuilder({
   libraries,
   allowPersonalized = false,
   context = "homeRow",
-  words: wordsProp,
   allLibrariesLabel: allLibrariesProp,
   librariesId,
 }: {
@@ -136,13 +98,7 @@ export function RuleBuilder({
   /** Rows resolve per viewer, so the server accepts personalized rules and sorts. */
   allowPersonalized?: boolean;
   /** What the rules fill: a Home row or a Smart collection. */
-  context?: RuleContext;
-  /**
-   * The words and kinds of titles of another use, in place of `context`'s.
-   * A use that plays the same for every viewer leaves `allowPersonalized`
-   * off, so the fields that differ by viewer are not offered.
-   */
-  words?: RuleBuilderWords;
+  context?: "homeRow" | "collection";
   /** How the sentence names every library, when none is picked. */
   allLibrariesLabel?: string;
   /** An id for the libraries control, so another part of the page can move focus to it. */
@@ -151,13 +107,7 @@ export function RuleBuilder({
   const t = useT();
   const allLibrariesLabel = allLibrariesProp ?? t("web.home.addRow.rules.allLibraries");
   const { groups } = value;
-  const words = wordsProp ?? CONTEXTS[context];
-  const offered = words.scopes;
-  const scopes = offered
-    ? SCOPES.filter(([key]) => key !== "all" && offered.includes(key))
-    : SCOPES;
-  // A context without "all titles" reads an unset kind as its first.
-  const scope: MediaScope = value.media_scope ?? (words.scopes ? words.scopes[0]! : "all");
+  const scope: MediaScope = value.media_scope ?? "all";
   const shownRatingSources = useShownRatingSources();
   const capabilities = useQueryRuleCapabilities();
   const fieldOptions = getFilterRuleFieldOptions(
@@ -261,10 +211,10 @@ export function RuleBuilder({
       >
         {t(
           summaryShowsAName
-            ? words.sentence.named
+            ? "web.home.addRow.rules.sentenceNamed"
             : value.library_ids.length > 0
-              ? words.sentence.picked
-              : words.sentence.all,
+              ? "web.home.addRow.rules.sentencePicked"
+              : "web.home.addRow.rules.sentenceAll",
           {
             count: value.library_ids.length,
             rules: groups.length > 0 ? "yes" : "no",
@@ -277,8 +227,8 @@ export function RuleBuilder({
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className={TOUCH_TARGETS}>
-                  {scopes.map(([key, name]) => (
+                <SelectContent>
+                  {SCOPES.map(([key, name]) => (
                     <SelectItem key={key} value={key}>
                       {t(name)}
                     </SelectItem>
@@ -316,9 +266,13 @@ export function RuleBuilder({
         )}
       </div>
 
-      <div data-rule-list="" className="border-border grid gap-2.5 rounded-2xl border p-3 sm:p-4">
+      <div className="border-border grid gap-2.5 rounded-2xl border p-3 sm:p-4">
         {groups.length === 0 ? (
-          <p className="text-muted-foreground text-sm">{t(words.empty)}</p>
+          <p className="text-muted-foreground text-sm">
+            {context === "collection"
+              ? t("web.home.addRow.rules.noRulesCollectionYet")
+              : t("web.home.addRow.rules.noRulesRow")}
+          </p>
         ) : null}
         {groups.map((group, index) => (
           <div

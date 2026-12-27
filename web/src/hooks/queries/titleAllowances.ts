@@ -102,8 +102,6 @@ export function allowanceRowState(state: TitleAllowanceProfile["state"]): {
       };
     case "no_library_access":
       return { checked: false, disabled: true, note: t("web.profiles.allowances.noLibraryAccess") };
-    case "hidden_by_tag":
-      return { checked: false, disabled: true, note: t("web.profiles.allowances.hiddenByTag") };
     default:
       return { checked: false, disabled: false };
   }

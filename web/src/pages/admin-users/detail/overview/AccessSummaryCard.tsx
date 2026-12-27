@@ -27,7 +27,6 @@ import {
   inheritContextFor,
   libraryListText,
   videoTranscodingFromEffective,
-  withinTotal,
   type VideoTranscoding,
 } from "../access/policySources";
 import { userDetailTabSearch } from "../userDetailTabs";
@@ -144,10 +143,7 @@ export function AccessSummaryCard({ user }: { user: AdminUser }) {
   const curate = hasAssignedPermission(effective.permissions, PERMISSION_METADATA_CURATION);
   const videoText = videoTranscodingText(
     t,
-    withinTotal(
-      videoTranscodingFromEffective(effective.transcode_allowed, effective.max_transcodes),
-      effective.max_streams,
-    ),
+    videoTranscodingFromEffective(effective.transcode_allowed, effective.max_transcodes),
   );
   const videoCustom = user.transcode_allowed !== null || user.max_transcodes !== null;
   const remote = effective.max_remote_stream_bitrate_kbps;

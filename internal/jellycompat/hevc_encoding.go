@@ -2,9 +2,7 @@ package jellycompat
 
 import (
 	"context"
-	"errors"
 	"maps"
-	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
@@ -13,43 +11,23 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
-// applyCompatHEVCFallback reports a pending probe only when no current route
-// can play the source. The HEVC target followed HEVC's limits, so restore
-// H.264's own limits before checking the client's fallback profile.
-func (h *PlaybackHandler) applyCompatHEVCFallback(ctx context.Context, source *PlaybackMediaSource, profile DeviceProfile, probes map[string]tonemap.ProbeResult) bool {
-	if !source.SupportsTranscoding || compatSourceTargetVideoCodec(*source) != compatVideoCodecHEVC {
-		return false
-	}
-	ready, pending := h.compatHEVCExecutable(ctx, *source, probes)
-	if ready {
-		return false
-	}
-	source.TargetVideoCodec = compatTargetVideoCodec
-	source.TargetBitrateKbps, source.TargetResolution = source.h264TargetBitrateKbps, source.h264TargetResolution
-	source.encodeCeilingKbps = source.h264EncodeCeilingKbps
-	source.SupportsTranscoding = profile.supportsTranscodingOutput(source.Version, source.TargetAudioChannels, source.TargetBitrateKbps, source.TargetResolution)
-	return pending && !source.SupportsTranscoding && !source.SupportsDirectPlay && !source.SupportsDirectStream && !source.progressiveRemuxFallback
-}
-
 // compatHEVCExecutable checks complete recipes on executors allowed by policy.
-// A different worker may have passed tone mapping without an HEVC encoder.
-func (h *PlaybackHandler) compatHEVCExecutable(ctx context.Context, source PlaybackMediaSource, probes map[string]tonemap.ProbeResult) (ready, pending bool) {
+// Stored node reports keep negotiation independent of slow capability requests.
+func (h *PlaybackHandler) compatHEVCExecutable(ctx context.Context, source PlaybackMediaSource) bool {
 	compiled, err := noderouting.Candidates(noderouting.Request{
 		Workload: noderouting.WorkloadVideoTranscode, Delivery: noderouting.DeliveryHLSVideo,
 		Policy: h.playbackRoutingPolicy(), ProxyAllowed: h.JWTSecret != "",
 	})
 	if err != nil {
-		return false, false
+		return false
 	}
 	toneMapPolicy := h.compatHEVCToneMapPolicy(ctx, source)
 	for _, shape := range compiled.Candidates {
 		switch shape.Execution {
 		case noderouting.ExecutionAPI:
-			supported, retry := h.compatLocalHEVCSupportsSource(ctx, source, toneMapPolicy)
-			if supported {
-				return true, false
+			if h.compatLocalHEVCSupportsSource(ctx, source, toneMapPolicy) {
+				return true
 			}
-			pending = pending || retry
 		case noderouting.ExecutionTranscode:
 			enumerator, canList := h.NodePlanner.(compatTranscodeNodeEnumerator)
 			lookup, canLookup := h.NodePlanner.(compatTranscodeNodeLookup)
@@ -58,62 +36,46 @@ func (h *PlaybackHandler) compatHEVCExecutable(ctx context.Context, source Playb
 			}
 			for _, nodeURL := range enumerator.TranscodeNodeURLs() {
 				node, ok := lookup.TranscodeNodeByURL(nodeURL)
-				if !ok || !node.TakesNewWork() {
-					continue
+				if ok && node.TakesNewWork() && compatHEVCNodeSupportsSource(node, source, toneMapPolicy) {
+					return true
 				}
-				supported, retry := compatHEVCNodeSupportsSource(node, source, toneMapPolicy, probes)
-				if supported {
-					return true, false
-				}
-				pending = pending || retry
 			}
 		}
 	}
-	return false, pending
+	return false
 }
 
-func (h *PlaybackHandler) compatLocalHEVCSupportsSource(ctx context.Context, source PlaybackMediaSource, policy tonemap.Policy) (ready, pending bool) {
+func (h *PlaybackHandler) compatLocalHEVCSupportsSource(ctx context.Context, source PlaybackMediaSource, policy tonemap.Policy) bool {
 	registry, err := h.localAudioTransformationRegistry(ctx)
 	if err != nil || !registry.Available(playback.TransformationVideoToHEVCV3) ||
 		(compatHLSRecipeSourceAudioChannels(source) > 0 && !compatSupportsAudioBoost(registry.Advertised())) {
-		return false, false
+		return false
 	}
 	if !compatVersionRequiresToneMap(source.Version) {
-		return true, false
+		return true
 	}
 	capabilities, err := h.localToneMapCapabilities(ctx)
-	if err != nil {
-		return false, false
-	}
-	return compatHEVCToneMapSupported(source, capabilities, policy)
+	return err == nil && compatHEVCToneMapSupported(source, capabilities, policy)
 }
 
-func compatHEVCNodeSupportsSource(node *nodepool.Node, source PlaybackMediaSource, policy tonemap.Policy, probes map[string]tonemap.ProbeResult) (ready, pending bool) {
+func compatHEVCNodeSupportsSource(node *nodepool.Node, source PlaybackMediaSource, policy tonemap.Policy) bool {
+	if node == nil {
+		return false
+	}
 	info, ok := compatNodeReport(node)
-	if !ok || !compatSupportsHEVCEncoding(info.Transformations) ||
-		(compatHLSRecipeSourceAudioChannels(source) > 0 && !compatSupportsAudioBoost(info.Transformations)) {
-		return false, false
-	}
-	// Only the live probe carries the retry header. After recovery,
-	// startup still needs the health check to update the stored report.
-	probe, live := probes[strings.TrimRight(node.URL, "/")]
-	if live {
-		if supported, retry := compatHEVCToneMapSupported(source, probe, policy); !supported {
-			return false, retry
-		}
-	}
-	ready, pending = compatHEVCToneMapSupported(source, info.ToneMapProbe(), policy)
-	return ready, pending || (live && !ready)
+	return ok && compatSupportsHEVCEncoding(info.Transformations) &&
+		(compatHLSRecipeSourceAudioChannels(source) == 0 || compatSupportsAudioBoost(info.Transformations)) &&
+		compatHEVCToneMapSupported(source, info.ToneMapCapabilities, policy)
 }
 
-func compatHEVCToneMapSupported(source PlaybackMediaSource, capabilities tonemap.ProbeResult, policy tonemap.Policy) (ready, pending bool) {
+func compatHEVCToneMapSupported(source PlaybackMediaSource, capabilities tonemap.Capabilities, policy tonemap.Policy) bool {
 	if !compatVersionRequiresToneMap(source.Version) {
-		return true, false
+		return true
 	}
 	_, err := resolveCompatToneMapRecipeWithPolicy(&models.MediaFile{
 		ID: source.FileID, HDR: source.Version.HDR, VideoTracks: source.Version.VideoTracks,
-	}, capabilities, policy, "")
-	return err == nil, errors.Is(err, errToneMapCapabilityUnavailable)
+	}, capabilities, policy)
+	return err == nil
 }
 
 // compatHEVCRouting preserves the frozen codec while excluding executors that
@@ -127,10 +89,9 @@ func (h *PlaybackHandler) compatHEVCRouting(
 	toneMapPolicy := h.compatHEVCToneMapPolicy(ctx, source)
 	baseEligible := eligible
 	eligible = func(node *nodepool.Node) bool {
-		supported, _ := compatHEVCNodeSupportsSource(node, source, toneMapPolicy, nil)
-		return supported && (baseEligible == nil || baseEligible(node))
+		return compatHEVCNodeSupportsSource(node, source, toneMapPolicy) && (baseEligible == nil || baseEligible(node))
 	}
-	if supported, _ := h.compatLocalHEVCSupportsSource(ctx, source, toneMapPolicy); !supported {
+	if !h.compatLocalHEVCSupportsSource(ctx, source, toneMapPolicy) {
 		excludedShapes = maps.Clone(excludedShapes)
 		if excludedShapes == nil {
 			excludedShapes = make(map[string]struct{})

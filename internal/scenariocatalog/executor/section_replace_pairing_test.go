@@ -18,7 +18,7 @@ func sectionReplaceOverlay(t *testing.T, e *Env) {
 			t.Fatal(err)
 		}
 		rows := []userstore.SectionOverride{{ID: target.label + "-replacement-original", SectionID: "fixture-original", Hidden: true}}
-		if err := store.SaveSectionOverrides(e.ctx, target.profile, "home", "", nil, rows); err != nil {
+		if err := store.SaveSectionOverrides(e.ctx, target.profile, "home", "", rows); err != nil {
 			t.Fatal(err)
 		}
 	}

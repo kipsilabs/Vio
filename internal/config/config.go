@@ -275,7 +275,6 @@ type PlaybackConfig struct {
 	// (playback.trickplay_node_capacity).
 	TrickplayNodeCapacity int                   `yaml:"-"`
 	TranscodeEnabled      bool                  `yaml:"transcode_enabled"`
-	TranscodePreset       string                `yaml:"-"`
 	Routing               PlaybackRoutingPolicy `yaml:"-"`
 	// KeyframePlaylist is playback.copy_keyframe_playlist: copy-remux HLS
 	// from one complete keyframe-planned playlist (#1466).
@@ -514,9 +513,6 @@ type MetadataConfig struct {
 	// original language (metadata.fallback_language). Empty means none: the
 	// setting's "original" value. An empty stored setting is the default, en.
 	FallbackLanguage string `yaml:"-"`
-	// SavedLanguages is metadata.saved_languages, the language list refreshes
-	// also save titles and descriptions in. Empty means none.
-	SavedLanguages string `yaml:"-"`
 }
 
 // ClientIPConfig holds client IP resolution settings.
@@ -557,8 +553,6 @@ type Config struct {
 	ClientIP             ClientIPConfig             `yaml:"-"`
 	TMDBAPIKey           string                     `yaml:"-"`
 	MDBListAPIKey        string                     `yaml:"-"`
-	// SyncEnabled permits new Silo Sync enrollment on this API process.
-	SyncEnabled bool `json:"-"`
 }
 
 // configRaw is used for initial YAML unmarshaling with string durations.

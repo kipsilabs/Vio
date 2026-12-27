@@ -543,15 +543,15 @@ func (p *PluginProvider) ExportHistory(ctx context.Context, _ ServerConfig, conn
 func (p *PluginProvider) stopsEndedSessions() {}
 
 func (p *PluginProvider) Start(ctx context.Context, _ ServerConfig, conn Connection, event ScrobbleEvent) error {
-	return p.applyScrobble(ctx, conn, event, pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_START, nil)
+	return p.applyScrobble(ctx, conn, event, pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_START)
 }
 
 func (p *PluginProvider) Pause(ctx context.Context, _ ServerConfig, conn Connection, event ScrobbleEvent) error {
-	return p.applyScrobble(ctx, conn, event, pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_PAUSE, nil)
+	return p.applyScrobble(ctx, conn, event, pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_PAUSE)
 }
 
 func (p *PluginProvider) Stop(ctx context.Context, _ ServerConfig, conn Connection, event ScrobbleEvent) error {
-	return p.applyScrobble(ctx, conn, event, pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_STOP, nil)
+	return p.applyScrobble(ctx, conn, event, pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_STOP)
 }
 
 func (p *PluginProvider) applyScrobble(
@@ -559,13 +559,12 @@ func (p *PluginProvider) applyScrobble(
 	conn Connection,
 	event ScrobbleEvent,
 	operation pluginv1.WatchSyncOperation,
-	submission *partyStartSubmission,
 ) error {
 	watchEvent := watchEventFromScrobble(event, operation)
 	if !p.supportsMedia(watchEvent.GetMedia().GetMediaType()) {
 		return watchSyncProviderFaultError{message: unsupportedWatchSyncMediaMessage(watchEvent.GetMedia().GetMediaType())}
 	}
-	result, statuses, err := p.applyPluginEventsDetailed(ctx, conn, []*pluginv1.WatchSyncEvent{watchEvent}, []string{watchEvent.GetEventId()}, submission)
+	result, statuses, err := p.applyPluginEventsDetailed(ctx, conn, []*pluginv1.WatchSyncEvent{watchEvent}, []string{watchEvent.GetEventId()})
 	if err != nil {
 		return err
 	}

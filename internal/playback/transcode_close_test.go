@@ -1,78 +1,33 @@
 package playback
 
 import (
-	"context"
-	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
-// newRunningFakeSession returns a session running a stand-in FFmpeg that
-// lives until killed. The binary sits outside the output directory, which
-// Close removes.
-func newRunningFakeSession(t *testing.T) *TranscodeSession {
-	t.Helper()
+// CloseProcess must leave the output directory intact so a session sharing the
+// same directory (e.g. a concurrent reconstruct winner) keeps serving its
+// segments and init.mp4. Close, by contrast, removes the directory.
+func TestCloseProcessKeepsOutputDir(t *testing.T) {
 	dir := t.TempDir()
-	s := &TranscodeSession{
-		outputDir: dir,
-		opts: TranscodeOpts{
-			SessionID:  "sess-close",
-			FFmpegPath: fakeFFmpegScript(t),
-			OutputDir:  dir,
-		},
+	seg := filepath.Join(dir, "init.mp4")
+	if err := os.WriteFile(seg, []byte("data"), 0o644); err != nil {
+		t.Fatalf("seed segment: %v", err)
 	}
-	t.Cleanup(func() {
-		s.StopThrottler()
-		_ = s.Close()
-	})
-	if err := s.Restart(context.Background(), 0, 0); err != nil {
-		t.Fatal(err)
+
+	s := &TranscodeSession{outputDir: dir}
+	if err := s.CloseProcess(); err != nil {
+		t.Fatalf("CloseProcess: %v", err)
 	}
-	return s
-}
-
-// sessionClosers are the two ways a session ends; both are terminal.
-var sessionClosers = []struct {
-	name  string
-	close func(*TranscodeSession) error
-}{
-	{"Close", (*TranscodeSession).Close},
-	{"CloseProcess", (*TranscodeSession).CloseProcess},
-}
-
-// requireClosed fails unless s has no live generation: its current done is
-// closed and it reports nothing running.
-func requireClosed(t *testing.T, s *TranscodeSession, restartErr error) {
-	t.Helper()
-	select {
-	case <-s.Done():
-	default:
-		t.Fatalf("the session was closed with a generation alive (restart: %v)", restartErr)
+	if _, err := os.Stat(seg); err != nil {
+		t.Fatalf("CloseProcess must not remove output dir, but segment is gone: %v", err)
 	}
-	if s.IsRunning() {
-		t.Fatalf("a closed session runs (restart: %v)", restartErr)
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
-}
-
-// A restart that begins after the session closed is refused: it starts no
-// FFmpeg and runs no restart hook.
-func TestRestartAfterCloseIsRefused(t *testing.T) {
-	for _, closer := range sessionClosers {
-		t.Run(closer.name, func(t *testing.T) {
-			s := newRunningFakeSession(t)
-			hooked := false
-			s.SetRestartHook(func(context.Context) { hooked = true })
-			if err := closer.close(s); err != nil {
-				t.Fatal(err)
-			}
-
-			err := s.Restart(context.Background(), 10, 5)
-			if !errors.Is(err, ErrSessionSuperseded) {
-				t.Fatalf("restart after %s = %v, want ErrSessionSuperseded", closer.name, err)
-			}
-			requireClosed(t, s, err)
-			if hooked {
-				t.Fatal("a refused restart ran the restart hook")
-			}
-		})
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Close must remove output dir, stat err = %v", err)
 	}
 }

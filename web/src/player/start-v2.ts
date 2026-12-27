@@ -20,16 +20,9 @@ import {
   isTransientPlayerRequestError,
   playerFetchResponse,
   PlayerFetchError,
-  retryAfterSecondsOf,
 } from "./player-fetch";
 import { playerV2Origin } from "./player-v2";
-import {
-  FEATURE_H264_8BIT_ONLY_V3,
-  type DecisionResponseV3,
-  type ReplanRequestV3,
-  type StartRequestV3,
-} from "./protocol-v3";
-import { planSummariesSettled } from "./route-events-v2";
+import type { DecisionResponseV3, ReplanRequestV3, StartRequestV3 } from "./protocol-v3";
 import { registerSessionMutations } from "./session-mutations";
 
 export type PlaybackCapabilitiesV2 = components["schemas"]["PlaybackCapabilities"];
@@ -144,7 +137,6 @@ export async function startPlaybackV2(
   // A start that fails or returns no plan loads no media, so speed tests need
   // not wait for it.
   try {
-    await planSummariesSettled();
     const decision = await requestPlaybackStartV2(config, body, options);
     if (!decision.playback_plan) endStart();
     return decision;
@@ -208,13 +200,7 @@ async function requestPlaybackStartV2(
             // A non-problem body keeps the generic message.
           }
           if (code === "installation_changed") resetPlaybackCapabilitiesV2();
-          throw new PlayerFetchError(
-            response.status,
-            message,
-            code,
-            text,
-            retryAfterSecondsOf(response),
-          );
+          throw new PlayerFetchError(response.status, message, code, text);
         }
         const decision = decisionFromWireV2(
           JSON.parse(text) as components["schemas"]["PlaybackDecision"],
@@ -269,28 +255,6 @@ export function bufferingQualityWire<T extends StartRequestV3 | ReplanRequestV3>
   features: readonly string[],
 ): T {
   const result = { ...body, client_features: [...(body.client_features ?? [])] };
-  // Older servers apply a single depth list. Preserve their native High 10
-  // route even when a different decoder (e.g. hls.js) is limited to 8 bits.
-  const decoders = body.client_capabilities.video_decode;
-  const native = body.client_playback_context.deliveries.progressive;
-  const nativeHigh10 =
-    native?.video_codecs.includes("h264") && !native.features.includes(FEATURE_H264_8BIT_ONLY_V3);
-  if (
-    decoders &&
-    !nativeHigh10 &&
-    !features.includes(FEATURE_H264_8BIT_ONLY_V3) &&
-    Object.values(body.client_playback_context.deliveries).some(
-      (route) =>
-        route.enabled &&
-        route.supported_on_device &&
-        route.features.includes(FEATURE_H264_8BIT_ONLY_V3),
-    )
-  ) {
-    result.client_capabilities = {
-      ...body.client_capabilities,
-      video_decode: decoders.map((d) => (d.codec === "h264" ? { ...d, bit_depths: [8] } : d)),
-    };
-  }
   if (features.includes("buffering_quality_v1")) {
     if (!result.client_features.includes("buffering_quality_v1"))
       result.client_features.push("buffering_quality_v1");

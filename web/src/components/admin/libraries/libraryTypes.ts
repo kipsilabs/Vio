@@ -98,13 +98,10 @@ export function librarySettingSupport(type: string) {
     "podcast",
     "podcasts",
   ].includes(kind);
-  // Movies and shows are what previews and dialogue recaps cover.
-  const titles = ["movie", "movies", "series", "tv", "show", "tvshows", "mixed"].includes(kind);
   return {
     trailers: video,
     chapterThumbnails: video,
-    trickplay: titles,
-    dialogue: titles,
+    trickplay: ["movie", "movies", "series", "tv", "show", "tvshows", "mixed"].includes(kind),
     introDetection: kind === "series" || kind === "mixed" || kind === "movies",
     // Movies get local credits only, on a best-effort basis, so new movie
     // libraries leave detection off. Mixed libraries also hold episodes,

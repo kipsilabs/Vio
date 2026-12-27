@@ -51,9 +51,7 @@ func RequestLogger(nodeID string) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(wrapped, r)
 
-			// Redacted first: a request no route matched logs its path as
-			// its pattern too, and a stream reference can sit in that path.
-			pathPattern := activitylog.RedactSecretPathParams(r, r.URL.Path)
+			pathPattern := r.URL.Path
 			if routeCtx := chi.RouteContext(r.Context()); routeCtx != nil {
 				if route := routeCtx.RoutePattern(); route != "" {
 					pathPattern = route

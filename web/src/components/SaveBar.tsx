@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
-import { keepToastsAbove } from "@/lib/toastClearance";
 import { cn } from "@/lib/utils";
 import "@/styles/admin-settings.css";
 
@@ -100,7 +99,6 @@ export function SaveBar({
           }
         >
           <div
-            ref={visible ? keepToastsAbove : undefined}
             role={visible ? "region" : undefined}
             aria-label={visible ? (label ?? t("web.shell.saveBar.regionLabel")) : undefined}
             className={

@@ -562,12 +562,10 @@ export default function WebhookSyncSettings() {
       body: {
         mappings: mappingRows.map((row) => {
           const value = currentMappingDrafts[row.external_user_id] ?? row.vio_profile_id;
-          const profileId = !value || value === UNMAPPED_VALUE ? null : value;
           return {
             external_user_id: row.external_user_id,
             external_user_name: row.external_user_name,
-            silo_profile_id: profileId,
-            vio_profile_id: profileId,
+            vio_profile_id: !value || value === UNMAPPED_VALUE ? null : value,
           };
         }),
       },

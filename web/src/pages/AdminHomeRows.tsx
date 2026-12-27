@@ -15,7 +15,6 @@ import {
   type BatchFailure,
   type ShownBatchResult,
 } from "@/hooks/queries/homeRows/useAdminHomeRows";
-import { useOnNowAdminRows } from "@/hooks/queries/admin/onNowHomeRows";
 import { Copy, Pencil, RotateCcw, SquareCheckBig, Star, StarOff, Trash2 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -45,10 +44,9 @@ import { useRowDialog, useRowLinks } from "@/components/homeRows/useRowLinks";
 import { libraryPagesOf, pageLabel, pageParam } from "@/lib/homeRows/pages";
 import type { HomeRow, LibraryPage, PageRef } from "@/lib/homeRows/types";
 import { updateCheckboxSelection } from "@/lib/checkboxSelection";
-import { Button } from "@/components/ui/button";
 import { useT, type Translate } from "@/i18n";
 import { useHomeRowTitle, useSectionTitle } from "@/lib/sectionTitle";
-import { canBeHero, holdsCollections } from "@/lib/sectionTypes";
+import { holdsCollections } from "@/lib/sectionTypes";
 
 type RowTitle = ReturnType<typeof useHomeRowTitle>;
 
@@ -177,14 +175,7 @@ export default function AdminHomeRows() {
   const t = useT();
   const rowTitle = useHomeRowTitle();
   const sectionTitle = useSectionTitle();
-  // Home's On Now rows are listed among its sections and saved apart from them.
-  const {
-    adapter,
-    onNow,
-    deleteOnNow,
-    loadFailed: onNowFailed,
-    retry: retryOnNow,
-  } = useOnNowAdminRows(useAdminHomeRows());
+  const adapter = useAdminHomeRows();
   const { scope, serverCapabilities: capabilities } = adapter;
   const capabilitiesFailed = useAdminSectionCapabilities().isError;
   const activeLibraryId = adapter.libraryId ?? null;
@@ -238,11 +229,6 @@ export default function AdminHomeRows() {
   );
   const [confirmDeleteSection, setConfirmDeleteSection] = useState<PageSectionConfig | null>(null);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
-  // ⋯ Delete on an On Now row: the row being deleted.
-  const [deletingOnNow, setDeletingOnNow] = useState<HomeRow | null>(null);
-  const [deletingOnNowBusy, setDeletingOnNowBusy] = useState(false);
-  // The On Now rows a bulk delete takes, as selected when it was asked.
-  const [deleteOnNowIds, setDeleteOnNowIds] = useState<string[]>([]);
   const [selectMode, setSelectMode] = useState(false);
   // Selection belongs to one page; switching pages starts with nothing selected.
   const [selection, setSelection] = useState<{ page: string; ids: Set<string> }>({
@@ -279,11 +265,6 @@ export default function AdminHomeRows() {
     () => adapter.sections.filter((section) => selectedSectionIds.has(section.id)),
     [adapter.sections, selectedSectionIds],
   );
-  const selectedOnNowIds = useMemo(
-    () => rowIds.filter((id) => onNow.isOnNow(id) && selectedSectionIds.has(id)),
-    [rowIds, onNow, selectedSectionIds],
-  );
-  const selectedCount = selectedSections.length + selectedOnNowIds.length;
   const canManageCurrentScope = adapter.canEdit;
 
   function setSelectedSectionIds(update: (previous: Set<string>) => Set<string>) {
@@ -309,7 +290,7 @@ export default function AdminHomeRows() {
   }
 
   async function setSelectedShown(shown: boolean) {
-    const ids = [...selectedSections.map((section) => section.id), ...selectedOnNowIds];
+    const ids = selectedSections.map((section) => section.id);
     if (ids.length === 0 || ids.length > MAX_SELECTED_ROWS) return;
     try {
       reportShownBatch(t, rowTitle, await adapter.setShownMany(ids, shown), shown);
@@ -359,8 +340,7 @@ export default function AdminHomeRows() {
 
   /** Edit row…: reads the row as it is now, then opens it in the row dialog. */
   function openRow(row: HomeRow) {
-    if ((!sectionFor(row) && !onNow.isOnNow(row.id)) || !canManageCurrentScope || snapshotLoading)
-      return;
+    if (!sectionFor(row) || !canManageCurrentScope || snapshotLoading) return;
     const request = ++snapshotRequest.current;
     void prepareSnapshot(async () => {
       const session = await adapter.openEdit(row.id);
@@ -376,7 +356,7 @@ export default function AdminHomeRows() {
 
   useRowLinks({
     adapter,
-    catalog: onNow.catalog(recipeCatalog),
+    catalog: recipeCatalog,
     catalogFailed: recipeCatalogFailed,
     // Whether the page can change is known once the capabilities load (or
     // fail, which locks it); a row being read first finishes, as the buttons wait.
@@ -414,12 +394,10 @@ export default function AdminHomeRows() {
 
   function prepareBulkDelete() {
     const ids = selectedSections.map((section) => section.id);
-    if (selectedCount === 0 || selectedCount > MAX_SELECTED_ROWS) return;
-    const onNowIds = selectedOnNowIds;
+    if (ids.length === 0 || ids.length > MAX_SELECTED_ROWS) return;
     const request = ++snapshotRequest.current;
     void prepareSnapshot(async () => {
-      const targets = ids.length > 0 ? await fetchAdminSectionDeleteTargets(ids) : [];
-      setDeleteOnNowIds(onNowIds);
+      const targets = await fetchAdminSectionDeleteTargets(ids);
       if (request !== snapshotRequest.current) return;
       setDeleteTargets(targets);
       setConfirmDeleteSelected(true);
@@ -504,8 +482,7 @@ export default function AdminHomeRows() {
 
   function rowMenuItems(row: HomeRow, shared: SharedRowMenuItems): ActionMenuItem[] {
     const section = sectionFor(row);
-    const onNowRow = onNow.isOnNow(row.id);
-    const busy = !canManageCurrentScope || snapshotLoading || (!section && !onNowRow);
+    const busy = !canManageCurrentScope || snapshotLoading || !section;
     return [
       {
         key: "edit",
@@ -521,7 +498,7 @@ export default function AdminHomeRows() {
           : t("web.admin.homeRows.rowMenu.useAsHero"),
         icon: row.hero ? StarOff : Star,
         // A row of collections has no title to show as the hero.
-        disabled: !canManageCurrentScope || (!row.hero && !canBeHero(row.sectionType)),
+        disabled: !canManageCurrentScope || (!row.hero && holdsCollections(row.sectionType)),
         onSelect: () => void adapter.setHero(row.id, !row.hero),
       },
       shared.moveToTop,
@@ -546,7 +523,7 @@ export default function AdminHomeRows() {
         destructive: true,
         group: true,
         disabled: busy,
-        onSelect: () => (onNowRow ? askDeleteOnNow(row) : section && handleDelete(section)),
+        onSelect: () => section && handleDelete(section),
       },
     ];
   }
@@ -561,46 +538,13 @@ export default function AdminHomeRows() {
     snapshotLoading ||
     deleteSectionsMutation.isPending;
 
-  async function handleDeleteCapturedSections() {
-    if (deleteOnNowIds.length > 0) {
-      try {
-        await deleteOnNow(deleteOnNowIds);
-      } catch {
-        // The failure is shown; the sections are not deleted without the rest.
-        return;
-      }
-      setDeleteOnNowIds([]);
-    }
-    if (deleteTargets.length === 0) {
-      setSelectedSectionIds(() => new Set());
-      setConfirmDeleteSelected(false);
-      return;
-    }
+  function handleDeleteCapturedSections() {
     deleteSectionsMutation.mutate(deleteTargets, {
       onSuccess: (result) => {
         setSelectedSectionIds(() => new Set(result.failedIds));
         setConfirmDeleteSelected(false);
       },
     });
-  }
-
-  function askDeleteOnNow(row: HomeRow) {
-    deletedRow.current = false;
-    setDeletingOnNow(row);
-  }
-
-  function confirmDeleteOnNow() {
-    if (!deletingOnNow) return;
-    const id = deletingOnNow.id;
-    setDeletingOnNowBusy(true);
-    deleteOnNow([id])
-      .then(() => {
-        deletedRow.current = true;
-        focus.afterRemoval(id);
-        setDeletingOnNow(null);
-      })
-      .catch(() => undefined)
-      .finally(() => setDeletingOnNowBusy(false));
   }
 
   return (
@@ -632,7 +576,7 @@ export default function AdminHomeRows() {
                 label: (row) => t("web.admin.homeRows.select.rowLabel", { title: rowTitle(row) }),
                 bar: (
                   <SelectModeBar
-                    count={selectedCount}
+                    count={selectedSections.length}
                     busy={bulkBusy}
                     onTurnOn={() => void setSelectedShown(true)}
                     onTurnOff={() => void setSelectedShown(false)}
@@ -643,25 +587,11 @@ export default function AdminHomeRows() {
             : undefined
         }
         notices={
-          <>
-            {snapshotLoading ? (
-              <p role="status" className="text-muted-foreground text-sm">
-                {t("web.admin.homeRows.page.loadingRows")}
-              </p>
-            ) : null}
-            {onNowFailed ? (
-              // The On Now rows could not be read: said, not left out of the list unremarked.
-              <div
-                role="alert"
-                className="border-warning/40 bg-warning/10 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3 text-sm"
-              >
-                <p className="min-w-0 flex-1">{t("web.admin.homeRows.page.loadRowsFailed")}</p>
-                <Button size="sm" variant="outline" onClick={retryOnNow}>
-                  {t("common.retry")}
-                </Button>
-              </div>
-            ) : null}
-          </>
+          snapshotLoading ? (
+            <p role="status" className="text-muted-foreground text-sm">
+              {t("web.admin.homeRows.page.loadingRows")}
+            </p>
+          ) : null
         }
       >
         <AdminNextUpDefaultsCard />
@@ -688,29 +618,13 @@ export default function AdminHomeRows() {
             if (deletedRow.current) event.preventDefault();
           }}
         />
-        <DeleteRowDialog
-          rowTitle={deletingOnNow ? rowTitle(deletingOnNow) : ""}
-          pageLabel={currentPageLabel}
-          open={deletingOnNow !== null}
-          conflict={false}
-          busy={deletingOnNowBusy}
-          canConfirm
-          onConfirm={confirmDeleteOnNow}
-          onReload={() => undefined}
-          onOpenChange={(open) => {
-            if (!open) setDeletingOnNow(null);
-          }}
-          onCloseAutoFocus={(event) => {
-            if (deletedRow.current) event.preventDefault();
-          }}
-        />
         <DeleteRowsDialog
-          count={deleteTargets.length + deleteOnNowIds.length}
+          count={deleteTargets.length}
           pageLabel={currentPageLabel}
           open={confirmDeleteSelected}
           busy={deleteSectionsMutation.isPending}
           progress={deleteProgressLabel}
-          onConfirm={() => void handleDeleteCapturedSections()}
+          onConfirm={handleDeleteCapturedSections}
           onOpenChange={(open) => {
             if (!open) setConfirmDeleteSelected(false);
           }}
@@ -753,7 +667,7 @@ export default function AdminHomeRows() {
           <AddRowDialog
             key={rowDialog.key}
             adapter={adapter}
-            catalog={onNow.catalog(recipeCatalog)}
+            catalog={recipeCatalog}
             catalogFailed={recipeCatalogFailed}
             libraries={librariesList}
             session={rowDialog.session}
@@ -766,10 +680,6 @@ export default function AdminHomeRows() {
             }
             onDelete={(session) => {
               setRowDialog(null);
-              if (onNow.isOnNow(session.row.id)) {
-                askDeleteOnNow(session.row);
-                return;
-              }
               const section = sectionFor(session.row);
               if (section) handleDelete(section);
             }}

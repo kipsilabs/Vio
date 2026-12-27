@@ -78,18 +78,9 @@ func tokenPINRevision(t *testing.T, cfg *staticConfig, token string) *int64 {
 	return claims.PINRevision
 }
 
-// userTokens returns the access and refresh tokens a login or refresh
-// answered with in its user object.
-func userTokens(body map[string]any) (access, refresh string) {
-	user, _ := body["user"].(map[string]any)
-	access, _ = user["accessToken"].(string)
-	refresh, _ = user["refreshToken"].(string)
-	return access, refresh
-}
-
-// Tokens carry the PIN revision the sign-in checked through refresh, and
-// every authenticated request and refresh stops accepting them once the
-// profile's PIN revision moves.
+// Tokens carry the PIN revision the sign-in checked through refresh and
+// /authorize, and every authenticated request and refresh stops accepting
+// them once the profile's PIN revision moves.
 func TestTokensEndWhenProfilePINChanges(t *testing.T) {
 	verifier := &pinVerifier{revision: 3}
 	router, cfg := newProfilePINRouter(t, verifier)
@@ -100,7 +91,8 @@ func TestTokensEndWhenProfilePINChanges(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("login status = %d", code)
 	}
-	access, refresh := userTokens(body)
+	access, _ := body["accessToken"].(string)
+	refresh, _ := body["refreshToken"].(string)
 	for name, tok := range map[string]string{"access": access, "refresh": refresh} {
 		if rev := tokenPINRevision(t, cfg, tok); rev == nil || *rev != 3 {
 			t.Fatalf("login %s token pin_rev = %v, want 3", name, rev)
@@ -118,14 +110,18 @@ func TestTokensEndWhenProfilePINChanges(t *testing.T) {
 		return serveJSON(t, router, req)
 	}
 
-	if code, _ = authorize(access); code != http.StatusOK {
+	code, body = authorize(access)
+	if code != http.StatusOK {
 		t.Fatalf("authorize at the signed-in revision = %d", code)
+	}
+	if rev := tokenPINRevision(t, cfg, body["accessToken"].(string)); rev == nil || *rev != 3 {
+		t.Fatalf("authorize token pin_rev = %v, want 3", rev)
 	}
 	code, body = refreshWith(refresh)
 	if code != http.StatusOK {
 		t.Fatalf("refresh at the signed-in revision = %d", code)
 	}
-	access, refresh = userTokens(body)
+	access, refresh = body["accessToken"].(string), body["refreshToken"].(string)
 	for name, tok := range map[string]string{"access": access, "refresh": refresh} {
 		if rev := tokenPINRevision(t, cfg, tok); rev == nil || *rev != 3 {
 			t.Fatalf("refreshed %s token pin_rev = %v, want 3", name, rev)
@@ -143,5 +139,31 @@ func TestTokensEndWhenProfilePINChanges(t *testing.T) {
 	}
 	if code, _ := refreshWith(refresh); code != http.StatusUnauthorized {
 		t.Fatalf("refresh after the PIN changed = %d, want 401", code)
+	}
+}
+
+// A sign-in refused for the profile's PIN tells the client how to sign in,
+// and never as an outage.
+func TestLoginProfilePINRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{ErrProfilePINRequired, "username#profile with password#PIN"},
+		{ErrProfilePINIncorrect, "incorrect profile PIN"},
+		{ErrProfilePINLocked, "too many incorrect PINs"},
+	} {
+		h := New(Dependencies{
+			Config:        &staticConfig{secret: []byte("test-secret-32-bytes-aaaaaaaaaaaaa")},
+			TokenStore:    newMemTokenStore(),
+			MediaStore:    noopMediaStore{},
+			CredValidator: refusingValidator{err: tc.err},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"alice","password":"pw"}`))
+		rec := httptest.NewRecorder()
+		h.handleLogin(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%v: status %d body %q, want 401 containing %q", tc.err, rec.Code, rec.Body.String(), tc.want)
+		}
 	}
 }

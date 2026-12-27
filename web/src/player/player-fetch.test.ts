@@ -7,7 +7,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => null,
   getProfileId: () => null,
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "web-player-device" }),
+  getDeviceId: () => "web-player-device",
 };
 
 afterEach(() => {

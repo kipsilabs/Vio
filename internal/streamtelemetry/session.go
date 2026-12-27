@@ -85,7 +85,6 @@ type transfer struct {
 	subject            Subject
 	profileID          string
 	mediaFileID        int
-	startedAt          time.Time
 	bytesFolded        int64
 	lastSweptBytes     int64
 	lastByteAccepted   time.Time

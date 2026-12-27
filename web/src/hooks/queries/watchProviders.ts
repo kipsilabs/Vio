@@ -173,6 +173,11 @@ export interface WatchProviderSyncRun {
   created_at: string;
 }
 
+export interface WatchProviderManualSyncResponse {
+  run: WatchProviderSyncRun;
+  retry_after_seconds: number;
+}
+
 export type UpdateWatchProviderConnection = Partial<
   Pick<
     WatchProviderConnection,

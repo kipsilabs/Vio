@@ -3,27 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { onTestFinished, type vi } from "vitest";
 
 import { v2Problem } from "@/api/v2/problems.test-support";
-import { SETTING_DEFINITIONS, SETTINGS_API_VERSION, type SettingKey } from "@/lib/settingsContract";
+import { SETTINGS_API_VERSION } from "@/lib/settingsContract";
+import { resolveSettingValues, type StoredSettingRow } from "@/lib/settingsResolve";
 import { storage } from "@/utils/storage";
-
-/** One value stored for profile-1, or for its device-1. */
-export interface StoredSettingRow {
-  key: SettingKey;
-  scope: "profile" | "profile_device";
-  profileId: string;
-  deviceId?: string;
-  value: unknown;
-}
-
-/** The stored row the key's own resolution order puts first, or its default. */
-function effectiveValue(key: SettingKey, rows: readonly StoredSettingRow[]) {
-  const { defaultValue, resolutionOrder } = SETTING_DEFINITIONS[key];
-  for (const scope of resolutionOrder) {
-    const row = rows.find((stored) => stored.key === key && stored.scope === scope);
-    if (row) return { value: row.value, source: row.scope };
-  }
-  return { value: defaultValue, source: "default" };
-}
 
 export function createHarness() {
   // Effective reads wait for an active profile; the fake server answers as
@@ -40,14 +22,15 @@ export function createHarness() {
 
 /**
  * A server stand-in for one setting key, answering through `v2Mock` (the
- * caller's mock of `v2`). It answers with the stored row the contract's
- * resolution order puts first rather than a canned value, so a profile_device
+ * caller's mock of `v2`). It resolves through the shared client resolver,
+ * which mirrors internal/settingsresolve. Using it rather than a canned answer
+ * is what makes scope-precedence assertions mean something: a profile_device
  * row really does outrank a profile row here. Pass `manifestRevision` to also
  * answer the settings contract capabilities read.
  */
 export function fakeSettingsServer(
   v2Mock: ReturnType<typeof vi.fn>,
-  key: SettingKey,
+  key: string,
   initial: StoredSettingRow[] = [],
   manifestRevision?: number,
 ) {
@@ -65,24 +48,20 @@ export function fakeSettingsServer(
           api_version: SETTINGS_API_VERSION,
           manifest_revision: manifestRevision,
           contract_etag: "etag",
-          supports_batched_effective: true,
         });
       }
       if (operation === "GET /api/v2/settings/values/effective") {
+        const resolved = resolveSettingValues([key], rows, {
+          profileId: "profile-1",
+          deviceId: "device-1",
+        })[0]!;
         return Promise.resolve({
           revision: 1,
-          items: [{ key, ...effectiveValue(key, rows), definition_revision: 1 }],
-        });
-      }
-      const scope = options?.query?.scope;
-      if (operation === "GET /api/v2/settings/values") {
-        return Promise.resolve({
-          items: rows
-            .filter((row) => row.scope === scope)
-            .map((row) => ({ key: row.key, value: row.value, is_set: true })),
+          items: [{ key, value: resolved.value, source: resolved.source, definition_revision: 1 }],
         });
       }
       const rowKey = options?.path?.key;
+      const scope = options?.query?.scope;
       if (!rowKey || !scope) return Promise.resolve(undefined);
       const index = rows.findIndex((row) => row.key === rowKey && row.scope === scope);
       if (operation.startsWith("DELETE ")) {
@@ -93,7 +72,7 @@ export function fakeSettingsServer(
         return Promise.resolve(undefined);
       }
       const row: StoredSettingRow = {
-        key: rowKey as SettingKey,
+        key: rowKey,
         scope: scope as StoredSettingRow["scope"],
         profileId: "profile-1",
         deviceId: scope === "profile_device" ? "device-1" : undefined,

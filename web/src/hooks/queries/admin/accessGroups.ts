@@ -14,13 +14,13 @@ import {
 import { adminKeys } from "../keys";
 
 export const accessGroupsKey = (scope = accessGroupScope()) => [...adminKeys.accessGroups(), scope];
-export function useAccessGroups({ enabled = true }: { enabled?: boolean } = {}) {
+export function useAccessGroups() {
   const context = captureProfileRequestContext();
   const scope = accessGroupScope(context);
   return useQuery({
     queryKey: accessGroupsKey(scope),
     queryFn: () => listAccessGroups(context ?? captureAccessGroupAuthority()),
-    enabled: enabled && context !== null,
+    enabled: context !== null,
     retry: false,
     staleTime: 30_000,
   });

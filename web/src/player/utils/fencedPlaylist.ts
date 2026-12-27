@@ -252,7 +252,7 @@ export function createFencedPlaylistLoader(
           response: LoaderResponse,
           stats: LoaderStats,
           loadedContext: LoaderContext,
-          networkDetails,
+          networkDetails: unknown,
         ) => {
           const body = typeof response.data === "string" ? response.data : null;
           // A new fence while this refetch was in flight is another rotation,
@@ -310,7 +310,11 @@ export function createFencedPlaylistLoader(
         },
         ...(callbacks.onAbort
           ? {
-              onAbort: (stats: LoaderStats, abortContext: LoaderContext, networkDetails) => {
+              onAbort: (
+                stats: LoaderStats,
+                abortContext: LoaderContext,
+                networkDetails: unknown,
+              ) => {
                 this.currentContext = null;
                 callbacks.onAbort?.(stats, abortContext as PlaylistLoaderContext, networkDetails);
               },

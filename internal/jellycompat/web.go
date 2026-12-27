@@ -48,7 +48,17 @@ func newCompatWebHandler(webFS fs.FS, version string) http.Handler {
 
 		if fileExists(webFS, relPath) {
 			if relPath == "index.html" {
-				serveCompatWebIndex(w, r, webFS)
+				indexBytes, err := fs.ReadFile(webFS, "index.html")
+				if err != nil {
+					http.Error(w, "index.html not found", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(indexBytes)
+				}
 				return
 			}
 
@@ -66,21 +76,22 @@ func newCompatWebHandler(webFS fs.FS, version string) http.Handler {
 		}
 
 		if shouldServeCompatWebIndex(relPath) {
-			serveCompatWebIndex(w, r, webFS)
+			indexBytes, err := fs.ReadFile(webFS, "index.html")
+			if err != nil {
+				http.Error(w, "index.html not found", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(indexBytes)
+			}
 			return
 		}
 
 		http.NotFound(w, r)
 	})
-}
-
-func serveCompatWebIndex(w http.ResponseWriter, r *http.Request, webFS fs.FS) {
-	indexBytes, err := fs.ReadFile(webFS, "index.html")
-	if err != nil {
-		http.Error(w, "index.html not found", http.StatusInternalServerError)
-		return
-	}
-	writeBytesWithETag(w, r, "text/html; charset=utf-8", "no-cache", indexBytes)
 }
 
 func newDynamicCompatWebHandler(deps Dependencies) http.Handler {

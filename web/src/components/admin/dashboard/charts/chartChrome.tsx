@@ -37,7 +37,7 @@ export function ChartLegend({
   return (
     <div
       className={cn(
-        "text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem]",
+        "text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]",
         className,
       )}
     >
@@ -88,22 +88,12 @@ export function ChartTooltip({
       className={cn("pointer-events-none absolute top-0 z-10", className)}
       style={{ left: `${ratio * 100}%`, transform: `translateX(${shift})` }}
     >
-      <ChartTooltipCard title={title}>{children}</ChartTooltipCard>
-    </div>
-  );
-}
-
-/**
- * The readout's frame without the positioning, for charts that anchor it
- * themselves (the heatmap puts it in a floating tooltip on the hovered cell).
- */
-export function ChartTooltipCard({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <div className="border-border bg-popover/95 text-popover-foreground rounded-md border px-2.5 py-1.5 shadow-md">
-      <div className="text-muted-foreground mb-1 text-[0.625rem] whitespace-nowrap tabular-nums">
-        {title}
+      <div className="border-border bg-popover/95 text-popover-foreground rounded-md border px-2.5 py-1.5 shadow-md">
+        <div className="text-muted-foreground mb-1 text-[10px] whitespace-nowrap tabular-nums">
+          {title}
+        </div>
+        {children}
       </div>
-      {children}
     </div>
   );
 }
@@ -122,7 +112,7 @@ export function ChartTooltipRow({
   value: string;
 }) {
   return (
-    <div className="flex items-center gap-2 text-[0.6875rem] whitespace-nowrap">
+    <div className="flex items-center gap-2 text-[11px] whitespace-nowrap">
       {color ? (
         <span
           aria-hidden="true"

@@ -32,6 +32,8 @@ type Client struct {
 	unhealthy bool
 }
 
+func (c *Client) StartSeq() uint64 { return c.startSeq }
+
 type MetadataProviderClient struct {
 	client pluginv1.MetadataProviderClient
 	// orders serves ListEpisodeOrders; nil when the capability does not
@@ -125,6 +127,12 @@ type ConfigurationChecksClient struct {
 	timeout time.Duration
 }
 
+// NewConfigurationChecksClient wraps a configuration checks connection with
+// the default timeout for tests outside pluginhost.
+func NewConfigurationChecksClient(client pluginv1.ConfigurationChecksClient) *ConfigurationChecksClient {
+	return &ConfigurationChecksClient{client: client, timeout: DefaultConfigurationCheckTimeout}
+}
+
 // IngressToken identifies the process that answers these provider RPCs.
 func (c *NetworkAccessProviderClient) IngressToken() string { return c.ingressToken }
 
@@ -183,6 +191,12 @@ func (c *Client) ImageResolver(capabilityID string) (*ImageResolverClient, error
 		client:  c.rpc.ImageResolver(),
 		timeout: DefaultMetadataTimeout,
 	}, nil
+}
+
+// NewMarkerProviderClient wraps a marker provider connection with the default
+// call timeout, for callers that hold the gRPC client directly.
+func NewMarkerProviderClient(client pluginv1.MarkerProviderClient) *MarkerProviderClient {
+	return &MarkerProviderClient{client: client, timeout: DefaultMarkerProviderTimeout}
 }
 
 func (c *Client) MarkerProvider(capabilityID string) (*MarkerProviderClient, error) {

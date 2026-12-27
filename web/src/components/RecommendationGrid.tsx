@@ -58,7 +58,6 @@ function RecommendationItemCard({
       <div className="group/media relative">
         <ViewTransitionLink
           to={`/item/${encodeURIComponent(itemId)}`}
-          itemType={item.type}
           aria-label={item.title}
           className="group block"
         >

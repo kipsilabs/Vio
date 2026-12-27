@@ -4,7 +4,6 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 
-import { fetchAdminMemberIds, fetchAdminTitles } from "@/api/adminCollections";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SaveBar } from "@/components/SaveBar";
 import { UnsavedChangesGuard } from "@/components/UnsavedChangesGuard";
@@ -137,17 +136,13 @@ async function collectionTitlesIn(collectionId: string, libraryId: number, signa
  * "3 titles are only in Kids: …" when unticking libraries would drop titles a
  * server collection holds. Reads each saved library's titles only while an
  * untick is pending, all of them, since a title past the first page of a kept
- * library still shows. A collection that hides watched titles leaves the
- * administrator's own out of those reads, so its movies, series and episodes are
- * also read the way an administrator sees them, which doesn't change as titles
- * are watched. That read has no books, so a finished one goes unnamed.
+ * library still shows.
  */
 function useUntickWarning(
   collectionId: string | undefined,
   saved: readonly number[],
   chosen: readonly number[],
   libraries: ReadonlyArray<{ id: number; name: string }>,
-  hidesWatched: boolean,
 ) {
   const t = useT();
   const removed = saved.filter((id) => !chosen.includes(id));
@@ -161,34 +156,18 @@ function useUntickWarning(
       staleTime: 60 * 1000,
     })),
   });
-  const members = useQuery({
-    queryKey: [...catalogKeys.all, "collectionMembers", collectionId],
-    queryFn: async ({ signal }) =>
-      fetchAdminTitles(await fetchAdminMemberIds(collectionId!, signal), signal),
-    enabled: pending && hidesWatched,
-    staleTime: 60 * 1000,
-  });
   // A kept library not read yet would make every title read as only in the others.
-  if (!pending || titlesIn.some((titles) => !titles.data) || (hidesWatched && !members.data))
-    return null;
-  const titlesOf = saved.map((libraryId, index) => [
-    ...(titlesIn[index]?.data ?? []),
-    ...(hidesWatched ? (members.data ?? []) : []).filter((item) =>
-      item.library_ids.includes(String(libraryId)),
-    ),
-  ]);
+  if (!pending || titlesIn.some((titles) => !titles.data)) return null;
   const kept = new Set(
     saved
-      .flatMap((libraryId, index) => (chosen.includes(libraryId) ? (titlesOf[index] ?? []) : []))
-      .map((item) => item.content_id),
+      .flatMap((libraryId, index) => (chosen.includes(libraryId) ? [titlesIn[index]] : []))
+      .flatMap((titles) => titles?.data?.map((item) => item.content_id) ?? []),
   );
   const onlyRemoved = new Map<string, string>();
   saved.forEach((libraryId, index) => {
     if (chosen.includes(libraryId)) return;
-    for (const item of titlesOf[index] ?? []) {
-      // The catalog's own title comes first and is in the viewer's language.
-      if (!kept.has(item.content_id) && !onlyRemoved.has(item.content_id))
-        onlyRemoved.set(item.content_id, item.title);
+    for (const item of titlesIn[index]?.data ?? []) {
+      if (!kept.has(item.content_id)) onlyRemoved.set(item.content_id, item.title);
     }
   });
   if (onlyRemoved.size === 0) return null;
@@ -438,7 +417,6 @@ export function CollectionEditor<Raw extends WireCollection>({
     editor.base.libraryIds,
     draft.libraryIds,
     libraryOptions,
-    view?.server?.hideWatched ?? false,
   );
   const otherProfileNames = isServer
     ? []
@@ -529,7 +507,6 @@ export function CollectionEditor<Raw extends WireCollection>({
   async function deleteServerCollection() {
     if (!view || !editor.etag) return;
     const rows = deletingRows ?? savedRows ?? [];
-    let etag = editor.etag;
     setDeleteError(null);
     if (rows.length > 0) {
       // A deleted row can't come back: check the collection's token first, so
@@ -547,19 +524,17 @@ export function CollectionEditor<Raw extends WireCollection>({
         return;
       }
       setDeletingRows(rows);
-      const done = await deleteRows
-        .mutateAsync({ collectionId: view.id, rows, etag })
-        .catch(() => ({ remaining: [...rows], etag: undefined }));
-      if (done.remaining.length > 0) {
-        setDeletingRows(done.remaining);
-        setDeleteError(rowsLeftMessage(rowLabels(done.remaining, libraryNames)));
+      const { remaining } = await deleteRows
+        .mutateAsync({ collectionId: view.id, rows })
+        .catch(() => ({ remaining: [...rows] }));
+      if (remaining.length > 0) {
+        setDeletingRows(remaining);
+        setDeleteError(rowsLeftMessage(rowLabels(remaining, libraryNames)));
         return;
       }
-      // Writing its rows moved its revision.
-      etag = done.etag ?? etag;
     }
     remove.mutate(
-      { id: view.id, etag },
+      { id: view.id, etag: editor.etag },
       // Read the rows again, so the dialog shows what still stands in the way.
       // refetch() ignores `enabled`, so ask only a server that reports rows.
       {
@@ -781,7 +756,6 @@ export function CollectionEditor<Raw extends WireCollection>({
       <ManualContentsPanel
         scope={scope}
         collectionId={editor.id}
-        hidesWatched={view?.server?.hideWatched}
         searchLibraries={isServer ? chosenLibraries : []}
         librariesLine={
           isServer ? (
@@ -861,9 +835,6 @@ export function CollectionEditor<Raw extends WireCollection>({
           draft={draft}
           onChange={editor.setDraft}
           showOnly={!isServer && !smart}
-          // A new synced list is created by an import that takes no such
-          // setting; it can be turned on once the list exists.
-          hideWatched={isServer && !draft.synced}
           nameNote={synced ? syncedNameNote(draft) : undefined}
         />
         {contents}

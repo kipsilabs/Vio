@@ -1,6 +1,8 @@
 import type { AudioTrackV3, SubtitleInventoryItemV3 } from "./protocol-v3";
 import type { PlayerMarkerSegment } from "./types";
 
+export type PlaybackRealtimeMessageType = "command" | "event" | "hello" | "ack" | "result";
+
 export type PlaybackCommandName =
   | "pause"
   | "unpause"

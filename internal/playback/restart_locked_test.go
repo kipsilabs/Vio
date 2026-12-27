@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -32,35 +32,29 @@ func newFakeFFmpegSession(t *testing.T) *TranscodeSession {
 	}
 }
 
-// A copy-mode restart at a missing segment resumes on the manifest's own
-// timeline: seek to the segment's listed start, keep the stream origin, and
-// number from the playlist's first segment. The MPEG-TS row covers the
-// playlist with no init map and .ts names.
 func TestRestartSegmentLocked_UsesResolvedCopyAnchorAndManifestNumber(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mpegts bool
-		header []string
-		ext    string
-	}{
-		{name: "fMP4", header: []string{"#EXT-X-VERSION:7", "#EXT-X-TARGETDURATION:3", "#EXT-X-MEDIA-SEQUENCE:9", "#EXT-X-MAP:URI=\"init.mp4\""}, ext: ".m4s"},
-		{name: "MPEG-TS", mpegts: true, header: []string{"#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:3", "#EXT-X-MEDIA-SEQUENCE:9"}, ext: ".ts"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			lines := append([]string{"#EXTM3U"}, tc.header...)
-			lines = append(lines,
-				"#EXTINF:2.669000,", "seg_00009"+tc.ext,
-				"#EXTINF:1.669000,", "seg_00010"+tc.ext,
-				"#EXTINF:1.668000,", "seg_00011"+tc.ext,
-				"")
-			if err := os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
-				t.Fatalf("write manifest: %v", err)
-			}
+	dir := t.TempDir()
+	manifest := strings.Join([]string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:7",
+		"#EXT-X-TARGETDURATION:3",
+		"#EXT-X-MEDIA-SEQUENCE:9",
+		"#EXT-X-MAP:URI=\"init.mp4\"",
+		"#EXTINF:2.669000,",
+		"seg_00009.m4s",
+		"#EXTINF:1.669000,",
+		"seg_00010.m4s",
+		"#EXTINF:1.668000,",
+		"seg_00011.m4s",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
 
-			argsPath := filepath.Join(dir, "restart-args")
-			ffmpegPath := filepath.Join(dir, "ffmpeg")
-			ffmpeg := `#!/bin/sh
+	argsPath := filepath.Join(dir, "restart-args")
+	ffmpegPath := filepath.Join(dir, "ffmpeg")
+	ffmpeg := `#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "framecrc" ]; then
     printf '%s\n' '#tb 0: 1/1000'
@@ -71,64 +65,61 @@ done
 printf '%s\n' "$@" > "` + argsPath + `"
 exec sleep 30
 `
-			if err := os.WriteFile(ffmpegPath, []byte(ffmpeg), 0o755); err != nil {
-				t.Fatalf("write fake ffmpeg: %v", err)
-			}
+	if err := os.WriteFile(ffmpegPath, []byte(ffmpeg), 0o755); err != nil {
+		t.Fatalf("write fake ffmpeg: %v", err)
+	}
 
-			s := &TranscodeSession{
-				outputDir: dir,
-				opts: TranscodeOpts{
-					SessionID:              "sess-copy",
-					InputPath:              "/media/movie.mkv",
-					OutputDir:              dir,
-					FFmpegPath:             ffmpegPath,
-					SeekSeconds:            18.261,
-					StreamOriginSeconds:    18,
-					CopySeekAnchorResolved: true,
-					TargetCodecVideo:       "copy",
-					TargetCodecAudio:       "copy",
-					CopyVideoMPEGTS:        tc.mpegts,
-					SegmentDuration:        2,
-					StartSegmentNumber:     9,
-				},
-			}
-			m := NewTranscodeManager()
-			m.RegisterTranscodeSession("sess-copy", s)
-			t.Cleanup(func() { _ = s.Close() })
+	s := &TranscodeSession{
+		outputDir: dir,
+		opts: TranscodeOpts{
+			SessionID:              "sess-copy",
+			InputPath:              "/media/movie.mkv",
+			OutputDir:              dir,
+			FFmpegPath:             ffmpegPath,
+			SeekSeconds:            18.261,
+			StreamOriginSeconds:    18,
+			CopySeekAnchorResolved: true,
+			TargetCodecVideo:       "copy",
+			TargetCodecAudio:       "copy",
+			SegmentDuration:        2,
+			StartSegmentNumber:     9,
+		},
+	}
+	m := NewTranscodeManager()
+	m.RegisterTranscodeSession("sess-copy", s)
+	t.Cleanup(func() { _ = s.Close() })
 
-			target, ok, err := m.RestartSegmentLocked(context.Background(), "sess-copy", s, 10, time.Time{})
+	target, ok, err := m.RestartSegmentLocked(context.Background(), "sess-copy", s, 10)
+	if err != nil {
+		t.Fatalf("RestartSegmentLocked: %v", err)
+	}
+	if !ok {
+		t.Fatal("RestartSegmentLocked returned ok=false")
+	}
+	if math.Abs(target.SeekSeconds-20.669) > 0.0001 || math.Abs(target.StreamOriginSeconds-18) > 0.0001 ||
+		target.StartSegmentNumber != 9 || !target.CopySeekAnchorResolved {
+		t.Fatalf("restart target = %+v, want seek=20.669 origin=18 start=9 resolved=true", target)
+	}
+
+	opts := s.Opts()
+	if math.Abs(opts.SeekSeconds-20.669) > 0.0001 || math.Abs(opts.StreamOriginSeconds-18) > 0.0001 ||
+		opts.StartSegmentNumber != 9 || !opts.CopySeekAnchorResolved {
+		t.Fatalf("live restart opts = %+v, want resolved copy timeline", opts)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var args []byte
+	for {
+		args, err = os.ReadFile(argsPath)
+		if err == nil && strings.Contains(string(args), "-ss\n20.669\n") && strings.Contains(string(args), "-start_number\n9\n") {
+			break
+		}
+		if time.Now().After(deadline) {
 			if err != nil {
-				t.Fatalf("RestartSegmentLocked: %v", err)
+				t.Fatalf("read restart args: %v", err)
 			}
-			if !ok {
-				t.Fatal("RestartSegmentLocked returned ok=false")
-			}
-			if math.Abs(target.SeekSeconds-20.669) > 0.0001 || math.Abs(target.StreamOriginSeconds-18) > 0.0001 ||
-				target.StartSegmentNumber != 9 || !target.CopySeekAnchorResolved {
-				t.Fatalf("restart target = %+v, want seek=20.669 origin=18 start=9 resolved=true", target)
-			}
-
-			opts := s.Opts()
-			if math.Abs(opts.SeekSeconds-20.669) > 0.0001 || math.Abs(opts.StreamOriginSeconds-18) > 0.0001 ||
-				opts.StartSegmentNumber != 9 || !opts.CopySeekAnchorResolved || opts.CopyVideoMPEGTS != tc.mpegts {
-				t.Fatalf("live restart opts = %+v, want resolved copy timeline", opts)
-			}
-			deadline := time.Now().Add(2 * time.Second)
-			var args []byte
-			for {
-				args, err = os.ReadFile(argsPath)
-				if err == nil && strings.Contains(string(args), "-ss\n20.669\n") && strings.Contains(string(args), "-start_number\n9\n") {
-					break
-				}
-				if time.Now().After(deadline) {
-					if err != nil {
-						t.Fatalf("read restart args: %v", err)
-					}
-					t.Fatalf("restart args do not preserve resolved timeline:\n%s", args)
-				}
-				time.Sleep(time.Millisecond) //nolint:forbidigo // Polls observable state: the fake FFmpeg writes its arguments from its own process.
-			}
-		})
+			t.Fatalf("restart args do not preserve resolved timeline:\n%s", args)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -176,6 +167,77 @@ func TestRestartSessionLocked_WaitsForLifecycleLock(t *testing.T) {
 	}
 }
 
+// Concurrent restarts on the same session (e.g. audio-switch racing
+// segment-recovery) must serialize: the winner spawns exactly one live ffmpeg
+// and neither call reports failure.
+func TestRestartSessionLocked_ConcurrentRestartsSerialize(t *testing.T) {
+	m := NewTranscodeManager()
+	s := newFakeFFmpegSession(t)
+	const sid = "sess-x"
+	m.RegisterTranscodeSession(sid, s)
+	t.Cleanup(func() { _ = s.Close() })
+
+	const n = 8
+	errs := make(chan error, n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			errs <- m.RestartSessionLocked(context.Background(), sid, s, 0, 0)
+		}()
+	}
+	close(start)
+
+	for i := 0; i < n; i++ {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatalf("concurrent RestartSessionLocked returned error: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("concurrent RestartSessionLocked did not complete")
+		}
+	}
+	if !s.IsRunning() {
+		t.Fatal("expected exactly one live ffmpeg after concurrent restarts settle")
+	}
+}
+
+// A segment request can wait on the lifecycle lock behind another restart and
+// be abandoned there when the player seeks again. Once it gets the lock it must
+// not restart FFmpeg for a position nobody is waiting on.
+func TestRestartSegmentLocked_SkipsRequestThatEnded(t *testing.T) {
+	m := NewTranscodeManager()
+	s := newFakeFFmpegSession(t)
+	const sid = "sess-x"
+	m.RegisterTranscodeSession(sid, s)
+	t.Cleanup(func() { _ = s.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := m.RestartSegmentLocked(ctx, sid, s, 40); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RestartSegmentLocked error = %v, want context.Canceled", err)
+	}
+	if s.IsRunning() {
+		t.Fatal("restarted FFmpeg for a request that had ended")
+	}
+}
+
+// A restart whose session was torn down (or replaced by a reconstruct winner)
+// while it waited must not re-spawn ffmpeg for the stale handle.
+func TestRestartSessionLocked_SupersededWhenUnregistered(t *testing.T) {
+	m := NewTranscodeManager()
+	s := newFakeFFmpegSession(t)
+
+	err := m.RestartSessionLocked(context.Background(), "sess-x", s, 0, 0)
+	if !errors.Is(err, ErrSessionSuperseded) {
+		t.Fatalf("want ErrSessionSuperseded for an unmapped session, got %v", err)
+	}
+	if s.IsRunning() {
+		t.Fatal("a superseded restart must not spawn ffmpeg")
+	}
+}
+
 func TestRestartSessionLocked_SupersededWhenReplaced(t *testing.T) {
 	m := NewTranscodeManager()
 	stale := newFakeFFmpegSession(t)
@@ -196,153 +258,396 @@ func TestRestartSessionLocked_SupersededWhenReplaced(t *testing.T) {
 	}
 }
 
-// The exit monitor drops a crashed local transcode so the client can rebuild
-// it. A rebuild starts on GPU decode again and dies at the same frame, so the
-// monitor restarts this failure on CPU decode itself, and drops the transcode
-// as before when that restart cannot start.
-func TestLocalExitMonitorRestartsFilterReinitFailureOnCPUDecode(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		stderr         string
-		ffmpegMissing  bool
-		wantRegistered bool
-	}{
-		{name: "restart starts", wantRegistered: true},
-		{name: "restart cannot start", ffmpegMissing: true},
-		// FFmpeg was stopped at its AV1 decoder's first rejection (#4279).
-		{name: "AV1 decoder without a GPU", wantRegistered: true,
-			stderr: "[av1 @ 0x1] Your platform doesn't support hardware accelerated AV1 decoding.\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resetDeviceLoad(t)
-			fakeOpenableDevices(t, qsvPairDevA)
-			synctest.Test(t, func(t *testing.T) {
-				const sessionID = "reinit-local"
-				dir := t.TempDir()
-				argsPath := filepath.Join(dir, "restart-args")
-				ffmpegPath := filepath.Join(dir, "ffmpeg")
-				if !tc.ffmpegMissing {
-					// The replacement exits at once: a process left running
-					// would hold the bubble's clock.
-					script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argsPath + "\"\n"
-					if err := os.WriteFile(ffmpegPath, []byte(script), 0o755); err != nil {
-						t.Fatal(err)
-					}
-				}
-				exited := make(chan struct{})
-				close(exited)
-				stderr := newBoundedTailBuffer(0)
-				if tc.stderr == "" {
-					tc.stderr = "[vf#0:0 @ 0x5ad071e0c0c0] Error reinitializing filters!\n"
-				}
-				_, _ = stderr.Write([]byte(tc.stderr))
-				s := &TranscodeSession{
-					outputDir: dir, done: exited, waitErr: errors.New("exit status 187"), stderr: stderr,
-					lastRequestedSegment: 312,
-					opts: TranscodeOpts{
-						InputPath: "/nonexistent/input.mkv", OutputDir: dir, SessionID: sessionID,
-						TargetCodecVideo: "h264", TargetCodecAudio: "aac", SegmentDuration: 2, StartSegmentNumber: 300,
-						FFmpegPath: ffmpegPath, HWAccel: transcodeHWQSV, HWDevice: qsvPairDevA,
-					},
-				}
-				m := NewTranscodeManager()
-				m.RegisterTranscodeSession(sessionID, s)
-				m.MonitorLocalTranscodeExit(sessionID, s)
-				time.Sleep(3 * time.Second) //nolint:forbidigo // synctest advances virtual time past the monitor's two-second delay
-				synctest.Wait()
-
-				if got := m.GetTranscodeSession(sessionID) == s; got != tc.wantRegistered {
-					t.Fatalf("session still registered = %v, want %v", got, tc.wantRegistered)
-				}
-				if !tc.wantRegistered {
-					return
-				}
-				args, err := os.ReadFile(argsPath)
-				if err != nil {
-					t.Fatalf("the exit monitor did not restart the session: %v", err)
-				}
-				restart := "\n" + string(args)
-				if strings.Contains(restart, "\n-hwaccel\n") {
-					t.Fatalf("the restart repeated the GPU decode that had just failed:\n%s", restart)
-				}
-				// It resumes at the last segment the client downloaded.
-				if !strings.Contains(restart, "\n-start_number\n312\n") {
-					t.Fatalf("the restart did not resume at the client's position:\n%s", restart)
-				}
-			})
-		})
+// A copy-mode segment request past the produced manifest window must restart
+// FFmpeg in place at the bounded estimate for the requested segment instead of
+// reporting an unresolved target. The handler turns "unresolved" into a 404,
+// which forces the client through a full replan (provider re-resolve +
+// transport startup). The fallback begins a fresh emit at the requested
+// segment number using the probed keyframe origin.
+func TestRestartSegmentLocked_CopyForwardJumpRestartsPastProducedWindow(t *testing.T) {
+	dir := t.TempDir()
+	manifest := strings.Join([]string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:7",
+		"#EXT-X-TARGETDURATION:3",
+		"#EXT-X-MEDIA-SEQUENCE:9",
+		"#EXT-X-MAP:URI=\"init.mp4\"",
+		"#EXTINF:2.669000,",
+		"seg_00009.m4s",
+		"#EXTINF:1.669000,",
+		"seg_00010.m4s",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
 	}
-}
 
-// encodedFakeFFmpegSession is newFakeFFmpegSession for an encoded transcode
-// with 2 s segments.
-func encodedFakeFFmpegSession(t *testing.T) *TranscodeSession {
-	t.Helper()
-	s := newFakeFFmpegSession(t)
-	s.opts.TargetCodecVideo = "h264"
-	s.opts.SegmentDuration = 2
+	argsPath := filepath.Join(dir, "restart-args")
+	ffmpegPath := filepath.Join(dir, "ffmpeg")
+	// The anchor probe runs before the restart; report a real keyframe past the
+	// manifest's last URI (79s) so segmentNumberAtSourceTime cannot align it.
+	ffmpeg := `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "framecrc" ]; then
+    printf '%s\n' '#tb 0: 1/1000'
+    printf '%s\n' '0, 79000, 79000, 41, 1024, 0x12345678'
+    exit 0
+  fi
+done
+printf '%s\n' "$@" > "` + argsPath + `"
+exec sleep 30
+`
+	if err := os.WriteFile(ffmpegPath, []byte(ffmpeg), 0o755); err != nil {
+		t.Fatalf("write fake ffmpeg: %v", err)
+	}
+
+	s := &TranscodeSession{
+		outputDir: dir,
+		opts: TranscodeOpts{
+			SessionID:              "sess-copy-jump",
+			InputPath:              "/media/movie.mkv",
+			OutputDir:              dir,
+			FFmpegPath:             ffmpegPath,
+			SeekSeconds:            18.261,
+			StreamOriginSeconds:    18,
+			CopySeekAnchorResolved: true,
+			TargetCodecVideo:       "copy",
+			TargetCodecAudio:       "copy",
+			SegmentDuration:        2,
+			StartSegmentNumber:     9,
+			TotalDuration:          120,
+		},
+	}
+	m := NewTranscodeManager()
+	m.RegisterTranscodeSession("sess-copy-jump", s)
 	t.Cleanup(func() { _ = s.Close() })
-	return s
-}
 
-// A restart for a segment that requests just below it are waiting for starts
-// at the lowest of them, so the new run writes theirs too: none of them times
-// out and comes back as a retry below the new run's start, which would
-// restart FFmpeg a second time.
-func TestRestartSegmentSince_StartsAtLowestWaitingSegment(t *testing.T) {
-	s := encodedFakeFFmpegSession(t)
-	for _, n := range []int{12, 13} {
-		t.Cleanup(s.awaitSegment(n))
+	const requested = 40
+	target, ok, err := m.RestartSegmentLocked(context.Background(), "sess-copy-jump", s, requested)
+	if err != nil {
+		t.Fatalf("RestartSegmentLocked: %v", err)
+	}
+	if !ok {
+		t.Fatal("RestartSegmentLocked returned ok=false for a segment inside the seek envelope")
+	}
+	// base 18 + (40-9)*2 = 80, inside the 120s envelope.
+	if math.Abs(target.SeekSeconds-80) > 0.0001 || math.Abs(target.StreamOriginSeconds-79) > 0.0001 ||
+		target.StartSegmentNumber != requested || !target.CopySeekAnchorResolved {
+		t.Fatalf("restart target = %+v, want seek=80 origin=79 start=%d resolved=true", target, requested)
 	}
 
-	target, ok, err := s.RestartSegmentSince(context.Background(), 14, time.Time{})
-	if err != nil || !ok {
-		t.Fatalf("RestartSegmentSince = %v, %v", ok, err)
-	}
-	if target.StartSegmentNumber != 12 || target.SeekSeconds != 24 {
-		t.Fatalf("restarted at segment %d (%gs), want 12 (24s)", target.StartSegmentNumber, target.SeekSeconds)
-	}
-	for _, n := range []int{12, 13, 14} {
-		if d := s.SegmentRecoveryDecision(n, time.Now()); !d.Wait {
-			t.Fatalf("segment %d after the restart: %s, want a wait for the new run", n, d.Reason)
+	// The restart must spawn FFmpeg at the requested segment. Wait on the
+	// observable argument file rather than a fixed sleep.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		args, readErr := os.ReadFile(argsPath)
+		if readErr == nil && strings.Contains(string(args), "-ss\n80.000\n") && strings.Contains(string(args), "-start_number\n40\n") {
+			break
 		}
+		if time.Now().After(deadline) {
+			if readErr != nil {
+				t.Fatalf("read restart args: %v", readErr)
+			}
+			t.Fatalf("restart args do not target the requested segment:\n%s", args)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
-// Issue #243: requests of one parallel fetch can each decide to restart
-// FFmpeg before any of them does. Once one has, a request the new run covers
-// waits for it rather than replacing it, and so does one whose segment is on
-// disk (a request can't open any segment while a restart is under way); one
-// the run doesn't cover still restarts.
-func TestRestartSegmentSince_JoinsNewerRunThatCoversIt(t *testing.T) {
-	s := encodedFakeFFmpegSession(t)
-	ctx := context.Background()
-	if err := s.Restart(ctx, 0, 0); err != nil {
-		t.Fatal(err)
+// TestRestartKeepsInputWhenRefreshReturnsSamePath proves an in-place restart
+// whose refresh hands back the pinned input does not release the cleanup that
+// owns the live relay. Reuse semantics (#158) depend on this: that cleanup
+// releases the very relay the replacement generation opens, so releasing it
+// would delete the transport out from under the restart.
+func TestRestartKeepsInputWhenRefreshReturnsSamePath(t *testing.T) {
+	const pinnedInput = "/relay/source/pinned-token/movie.mp4"
+	var releases int
+	s := newFakeFFmpegSession(t)
+	s.opts.InputPath = pinnedInput
+	s.opts.InputCleanup = func() { releases++ }
+	s.opts.RefreshInput = func(context.Context) (string, func(), error) {
+		// Reuse: same path, no new cleanup.
+		return pinnedInput, nil, nil
 	}
-	seen := s.SegmentProgress(time.Now()).GenerationStartedAt
-	if _, _, err := s.RestartSegmentSince(ctx, 900, seen); err != nil {
-		t.Fatal(err)
-	}
-	run := s.SegmentProgress(time.Now()).GenerationStartedAt
+	t.Cleanup(func() { _ = s.Close() })
 
-	target, ok, err := s.RestartSegmentSince(ctx, 901, seen)
-	if err != nil || !ok || !target.Joined {
-		t.Fatalf("RestartSegmentSince(901) = %+v, %v, %v, want to join the run at 900", target, ok, err)
+	if err := s.Restart(context.Background(), 12, 3); err != nil {
+		t.Fatalf("Restart: %v", err)
 	}
-	if got := s.SegmentProgress(time.Now()).GenerationStartedAt; !got.Equal(run) {
-		t.Fatal("restarted FFmpeg for a segment the newer run writes")
+	if releases != 0 {
+		t.Fatalf("input cleanup ran %d times, want 0 (reuse must keep the pinned relay)", releases)
 	}
-
-	if err := os.WriteFile(filepath.Join(s.outputDir, "seg_00898.ts"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if target, _, err := s.RestartSegmentSince(ctx, 898, seen); err != nil || !target.Joined {
-		t.Fatalf("RestartSegmentSince(898) = %+v, %v, want no restart for a segment on disk", target, err)
-	}
-
-	target, ok, err = s.RestartSegmentSince(ctx, 950, seen)
-	if err != nil || !ok || target.Joined || target.StartSegmentNumber != 950 {
-		t.Fatalf("RestartSegmentSince(950) = %+v, %v, %v, want a restart at 950", target, ok, err)
+	if got := s.Opts().InputPath; got != pinnedInput {
+		t.Fatalf("InputPath = %q, want the unchanged pinned input %q", got, pinnedInput)
 	}
 }
+
+// TestRestartReleasesRedundantCleanupOnSamePath proves a same-path refresh that
+// still supplies a cleanup does not leak it: the retained cleanup owns the live
+// relay, so the refresh's redundant registration is released immediately and is
+// never installed as the session's input cleanup. Before the fix the same-path
+// branch discarded the refresh cleanup outright (#158).
+func TestRestartReleasesRedundantCleanupOnSamePath(t *testing.T) {
+	const pinnedInput = "/relay/source/pinned-token/movie.mp4"
+	var retainedReleases, redundantReleases int
+	s := newFakeFFmpegSession(t)
+	s.opts.InputPath = pinnedInput
+	s.opts.InputCleanup = func() { retainedReleases++ }
+	s.opts.RefreshInput = func(context.Context) (string, func(), error) {
+		// Same path but a fresh cleanup: a redundant re-registration of the
+		// same relay, which the restart must release rather than leak.
+		return pinnedInput, func() { redundantReleases++ }, nil
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Restart(context.Background(), 12, 3); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if redundantReleases != 1 {
+		t.Fatalf("refresh cleanup ran %d times, want 1 (same-path refresh must not leak it)", redundantReleases)
+	}
+	if retainedReleases != 0 {
+		t.Fatalf("retained cleanup ran %d times, want 0 (reuse must keep the pinned relay)", retainedReleases)
+	}
+	if got := s.Opts().InputPath; got != pinnedInput {
+		t.Fatalf("InputPath = %q, want the unchanged pinned input %q", got, pinnedInput)
+	}
+
+	// The retained cleanup still owns the relay and runs exactly once at close;
+	// the redundant cleanup is not installed, so close does not run it again.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if retainedReleases != 1 {
+		t.Fatalf("retained cleanup ran %d times total, want 1 at close", retainedReleases)
+	}
+	if redundantReleases != 1 {
+		t.Fatalf("refresh cleanup ran %d times total, want 1 (never the installed cleanup)", redundantReleases)
+	}
+}
+
+// TestRestartReleasesPreviousInputOnNewPath proves a refresh that supplies a
+// genuinely new input releases the previous cleanup exactly once and never runs
+// the replacement's cleanup during the swap, so a rotated relay does not leak
+// and the replacement relay is not torn down.
+func TestRestartReleasesPreviousInputOnNewPath(t *testing.T) {
+	const newInput = "/relay/source/new-token/movie.mp4"
+	var releases int
+	s := newFakeFFmpegSession(t)
+	s.opts.InputPath = "/relay/source/old-token/movie.mp4"
+	s.opts.InputCleanup = func() { releases++ }
+	var newReleases int
+	s.opts.RefreshInput = func(context.Context) (string, func(), error) {
+		return newInput, func() { newReleases++ }, nil
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Restart(context.Background(), 12, 3); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if releases != 1 {
+		t.Fatalf("old input cleanup ran %d times, want 1", releases)
+	}
+	if got := s.Opts().InputPath; got != newInput {
+		t.Fatalf("InputPath = %q, want the refreshed input %q", got, newInput)
+	}
+	if newReleases != 0 {
+		t.Fatalf("new input cleanup ran %d times before session close, want 0", newReleases)
+	}
+
+	// The replacement is installed as the session's cleanup: close releases it
+	// exactly once, while the old cleanup is never run a second time.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if newReleases != 1 {
+		t.Fatalf("new input cleanup ran %d times after close, want 1", newReleases)
+	}
+	if releases != 1 {
+		t.Fatalf("old input cleanup ran %d times total, want exactly 1", releases)
+	}
+}
+
+// TestRestartRotationDoesNotLeakAcrossRestarts proves repeated path-changing
+// restarts release each superseded input exactly once and retain only the final
+// replacement, so a chain of relay rotations cannot leak a registration or tear
+// down the live one.
+func TestRestartRotationDoesNotLeakAcrossRestarts(t *testing.T) {
+	var firstReleases, secondReleases, finalReleases int
+	s := newFakeFFmpegSession(t)
+	s.opts.InputPath = "/relay/source/token-0/movie.mp4"
+	s.opts.InputCleanup = func() { firstReleases++ }
+	started := 0
+	s.opts.RefreshInput = func(context.Context) (string, func(), error) {
+		started++
+		if started == 1 {
+			return "/relay/source/token-1/movie.mp4", func() { secondReleases++ }, nil
+		}
+		return "/relay/source/token-2/movie.mp4", func() { finalReleases++ }, nil
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Restart(context.Background(), 12, 3); err != nil {
+		t.Fatalf("first restart: %v", err)
+	}
+	if err := s.Restart(context.Background(), 14, 4); err != nil {
+		t.Fatalf("second restart: %v", err)
+	}
+	if got, want := s.Opts().InputPath, "/relay/source/token-2/movie.mp4"; got != want {
+		t.Fatalf("InputPath = %q, want the final rotated input %q", got, want)
+	}
+	if firstReleases != 1 {
+		t.Fatalf("token-0 cleanup ran %d times, want 1", firstReleases)
+	}
+	if secondReleases != 1 {
+		t.Fatalf("token-1 cleanup ran %d times, want 1", secondReleases)
+	}
+	if finalReleases != 0 {
+		t.Fatalf("final cleanup ran %d times before session close, want 0", finalReleases)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if finalReleases != 1 {
+		t.Fatalf("final cleanup ran %d times after close, want 1", finalReleases)
+	}
+	if firstReleases != 1 || secondReleases != 1 {
+		t.Fatalf("superseded cleanups ran again after close: token-0=%d token-1=%d, want 1 each", firstReleases, secondReleases)
+	}
+}
+
+// TestRestartSessionLockedSupersededWhenClosedFirst proves a close that
+// unregisters the session before the restart starts makes the restart refuse
+// with ErrSessionSuperseded and never re-spawn ffmpeg.
+func TestRestartSessionLockedSupersededWhenClosedFirst(t *testing.T) {
+	m := NewTranscodeManager()
+	s := newFakeFFmpegSession(t)
+	const sid = "sess-x"
+	m.RegisterTranscodeSession(sid, s)
+	t.Cleanup(func() { _ = s.Close() })
+
+	m.CloseTranscodeSession(sid, "")
+
+	err := m.RestartSessionLocked(context.Background(), sid, s, 0, 0)
+	if !errors.Is(err, ErrSessionSuperseded) {
+		t.Fatalf("restart after close = %v, want ErrSessionSuperseded", err)
+	}
+	if s.IsRunning() {
+		t.Fatal("a restart after a close must not spawn ffmpeg")
+	}
+}
+
+// TestRestartSessionLockedSupersededWhenClosedMidRestart proves the restart's
+// liveness re-check stops a replacement that a stop unregistered after the
+// manager's guard but before the spawn: the restart returns ErrSessionSuperseded
+// and spawns no ffmpeg.
+func TestRestartSessionLockedSupersededWhenClosedMidRestart(t *testing.T) {
+	m := NewTranscodeManager()
+	s := newFakeFFmpegSession(t)
+	const sid = "sess-x"
+	s.opts.InputPath = "/media/movie.mkv"
+	m.RegisterTranscodeSession(sid, s)
+	t.Cleanup(func() { _ = s.Close() })
+
+	// Pause the restart after the guard and before the spawn so the close lands
+	// in the exact window the liveness re-check exists to cover.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	s.opts.RefreshInput = func(context.Context) (string, func(), error) {
+		once.Do(func() { close(entered) })
+		<-release
+		return "/media/movie.mkv", nil, nil
+	}
+
+	restartDone := make(chan error, 1)
+	go func() { restartDone <- m.RestartSessionLocked(context.Background(), sid, s, 0, 0) }()
+	<-entered
+
+	m.CloseTranscodeSession(sid, "")
+	close(release)
+
+	err := <-restartDone
+	if !errors.Is(err, ErrSessionSuperseded) {
+		t.Fatalf("restart closed mid-flight = %v, want ErrSessionSuperseded", err)
+	}
+	if s.IsRunning() {
+		t.Fatal("a restart superseded mid-flight must not leave ffmpeg running")
+	}
+}
+
+// TestCloseTranscodeSessionDuringRestartKillsReplacement proves a close landing
+// after a restart spawned cannot leave the replacement ffmpeg running: the close
+// stops the process the restart produced.
+func TestCloseTranscodeSessionDuringRestartKillsReplacement(t *testing.T) {
+	m := NewTranscodeManager()
+	s := newFakeFFmpegSession(t)
+	const sid = "sess-x"
+	m.RegisterTranscodeSession(sid, s)
+	t.Cleanup(func() { _ = s.Close() })
+
+	hookEntered := make(chan struct{})
+	hookRelease := make(chan struct{})
+	s.SetRestartHook(func(context.Context) {
+		close(hookEntered)
+		<-hookRelease
+	})
+
+	restartDone := make(chan error, 1)
+	go func() { restartDone <- m.RestartSessionLocked(context.Background(), sid, s, 0, 0) }()
+	<-hookEntered // the restart has spawned ffmpeg and is past its liveness checks
+
+	// The close unregisters and stops the session while the restart is still in
+	// its critical section.
+	m.CloseTranscodeSession(sid, "")
+	close(hookRelease)
+	if err := <-restartDone; err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+
+	if m.GetTranscodeSession(sid) != nil {
+		t.Fatal("session still registered after close")
+	}
+	if s.IsRunning() {
+		t.Fatal("the restart's replacement ffmpeg survived the close")
+	}
+}
+
+// The replacement FFmpeg can write stderr as soon as it starts, before restart
+// publishes the new options. Logging that line must not race the restart.
+// Only `go test -race` tells fixed from unfixed code here.
+func TestRestartLogsReplacementStderrWithoutRacingOptions(t *testing.T) {
+	s := newFakeFFmpegSession(t)
+	bin := filepath.Join(s.outputDir, "chatty-ffmpeg.sh")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'replacement started' >&2\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write fake ffmpeg: %v", err)
+	}
+	sink := &lineSignalingFFmpegLogSink{lines: make(chan string, 1)}
+	s.opts.FFmpegPath = bin
+	s.opts.FFmpegLogSink = sink
+	t.Cleanup(func() { _ = s.Close() })
+
+	if err := s.Restart(context.Background(), 0, 0); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	select {
+	case line := <-sink.lines:
+		if line != "replacement started" {
+			t.Fatalf("logged line = %q, want the replacement's stderr line", line)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the replacement's stderr line never reached the log sink")
+	}
+}
+
+type lineSignalingFFmpegLogSink struct{ lines chan string }
+
+func (s *lineSignalingFFmpegLogSink) WriteLine(_ context.Context, _ string, _ FFmpegLogAttrs, line string) {
+	select {
+	case s.lines <- line:
+	default:
+	}
+}
+
+func (s *lineSignalingFFmpegLogSink) WriteEvent(context.Context, string, FFmpegLogAttrs, string) {}

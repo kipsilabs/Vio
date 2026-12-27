@@ -57,26 +57,15 @@ func (d *CommandDispatcher) DispatchToSession(
 		result.DispatchErr = err
 		return result
 	}
-	if _, err := ControllableSession(d.sessions, command.SessionID); err != nil {
+	if _, err := d.sessions.GetSession(command.SessionID); err != nil {
 		result.DispatchErr = err
 		return result
 	}
-	track := func() {
-		if deadline > 0 && d.tracker != nil {
-			d.tracker.Track(command.CommandID, deadline, fallback)
-			result.Tracked = true
-		}
+	if deadline > 0 && d.tracker != nil {
+		d.tracker.Track(command.CommandID, deadline, fallback)
+		result.Tracked = true
 	}
-	var err error
-	if command.Name.NeedsReadyPlayer() {
-		// The deadline starts with the write, so a command that is refused after
-		// waiting for the lane has no fallback that could end the play.
-		err = d.hub.SendReady(command.SessionID, command, track)
-	} else {
-		track()
-		err = d.hub.Send(command.SessionID, command)
-	}
-	if err != nil {
+	if err := d.hub.Send(command.SessionID, command); err != nil {
 		if result.Tracked && d.tracker != nil {
 			d.tracker.Result(command.CommandID)
 		}
@@ -120,12 +109,7 @@ func (d *CommandDispatcher) DispatchToAll(
 		return nil
 	}
 
-	var sessions []*Session
-	if m, ok := d.sessions.(interface{ ControllableSessions() []*Session }); ok {
-		sessions = m.ControllableSessions()
-	} else {
-		sessions = d.sessions.AllSessions()
-	}
+	sessions := d.sessions.AllSessions()
 	results := make([]CommandDispatchResult, 0, len(sessions))
 	for _, session := range sessions {
 		command, deadline, fallback, err := build(session)

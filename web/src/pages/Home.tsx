@@ -37,9 +37,6 @@ import { isFirefoxEngine, isWebKitEngine } from "@/hooks/useImmediateSidebarColl
 import { prefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { SIDEBAR_DETAILS_REVEAL_DEADLINE_MS } from "@/components/sidebarItemNavigation";
 import { markCriticalContentLoaded } from "@/lib/startupPriority";
-import { HomeOnNowPlace } from "@/components/tv/HomeOnNowPlace";
-import { useHomeOnNowRows } from "@/hooks/useHomeOnNowRows";
-import { withOnNowRows } from "@/lib/homeRows/onNowRows";
 import { homeBannerHint, storage } from "@/utils/storage";
 
 const MAX_CONCURRENT_SECTION_REQUESTS = 5;
@@ -57,7 +54,6 @@ export default function Home() {
   const { cardPresentation } = useUICustomization();
   const sectionTitle = useSectionTitle();
   const t = useT();
-  const onNowItems = useHomeOnNowRows();
   const [rowRestorationReady, setRowRestorationReady] = useState(
     () => !shouldWaitForSidebarReturn(),
   );
@@ -375,8 +371,8 @@ export default function Home() {
   const hasHeroSlot = heroSlot !== null;
   // Remember whether this profile's Home has a banner once that is settled,
   // so the next cold load's skeleton reserves one only when it will be drawn.
-  // The profile is the one Home opened with: the active one can change while
-  // this Home is still loading.
+  // The profile is the one Home opened with: another tab can change the stored
+  // one while this Home is still loading.
   const [profileId] = useState(() => storage.get(storage.KEYS.PROFILE_ID));
   const heroSettled = data !== undefined && viewModel.hero?.state !== "loading";
   useEffect(() => {
@@ -415,16 +411,10 @@ export default function Home() {
   return (
     <>
       <h1 className="sr-only">{t("web.home.page.title")}</h1>
-      <div
-        className={`space-y-10 ${hasHeroSlot ? "pb-2" : "first-row-clears-activity-button pt-6 pb-2 lg:pt-14"}`}
-      >
+      <div className={`space-y-10 ${hasHeroSlot ? "pb-2" : "pt-6 pb-2"}`}>
         {heroSlot}
 
-        {withOnNowRows(viewModel.rows, (slot) => slot.layout.id, onNowItems).map((place) => {
-          if (place.kind === "onNow") {
-            return <HomeOnNowPlace key={`on-now:${place.row.id}`} row={place.row} />;
-          }
-          const slot = place.section;
+        {viewModel.rows.map((slot) => {
           if (slot.state === "empty") {
             return null;
           }
@@ -467,7 +457,7 @@ export default function Home() {
           );
         })}
 
-        {layout.length === 0 && onNowItems.length === 0 && !isLoading && (
+        {layout.length === 0 && !isLoading && (
           <div className="surface-panel flex h-64 flex-col items-center justify-center gap-3 rounded-[1.8rem] border-0 px-6 text-center">
             <LayoutDashboard className="text-muted-foreground h-10 w-10" />
             <p className="text-muted-foreground text-sm">{t("web.home.page.emptyLayout")}</p>
@@ -682,7 +672,6 @@ function renderHeroSlot(
     return (
       <HeroBanner
         items={hero.section.items}
-        libraryId={hero.section.library_id}
         maxSlides={hero.layout.item_limit}
         onRefreshItems={() => refreshSection(hero.layout.id)}
       />
@@ -721,7 +710,7 @@ function renderHeroSlot(
 
 function HomePageSkeleton({ banner, posterSize }: { banner: boolean; posterSize: PosterSize }) {
   return (
-    <div className={`space-y-10 ${banner ? "pb-2" : "pt-6 pb-2 lg:pt-14"}`}>
+    <div className={`space-y-10 ${banner ? "pb-2" : "pt-6 pb-2"}`}>
       {banner && <Skeleton className={`${HERO_BANNER_SIZE} w-full rounded-[1.8rem]`} />}
       {Array.from({ length: 3 }).map((_, i) => (
         <SectionLoadingRow key={i} posterSize={posterSize} />

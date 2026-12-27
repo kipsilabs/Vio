@@ -101,9 +101,12 @@ func (f *fakeNextUp) HasNextUpForImport(_ context.Context, _ int, _, seriesID st
 
 var reconcileNow = time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 
-func reconcileService(drops *fakeSeriesDrops, nextUp *fakeNextUp) *Service {
+func reconcileService(drops *fakeSeriesDrops, nextUp *fakeNextUp, matcherRepo *matcherRepoStub) *Service {
+	if matcherRepo == nil {
+		matcherRepo = &matcherRepoStub{}
+	}
 	return &Service{
-		matcher: NewMatcher(nil), seriesDrops: drops, nextUp: nextUp,
+		matcher: NewMatcher(matcherRepo), seriesDrops: drops, nextUp: nextUp,
 		now: func() time.Time { return reconcileNow },
 	}
 }
@@ -115,6 +118,35 @@ func surfaceAll(drops *fakeSeriesDrops) *fakeNextUp {
 		surfaced[seriesID] = true
 	}
 	return &fakeNextUp{surfaced: surfaced}
+}
+
+// Playback that saves while the drop is written is newer than the last
+// imported play, so the drop is taken back.
+func TestReconcileContinueWatchingTakesBackADropRacedByPlayback(t *testing.T) {
+	t.Parallel()
+
+	played := time.Date(2026, 10, 1, 21, 0, 0, 0, time.UTC)
+	drops := &fakeSeriesDrops{
+		seriesOf:        map[string]string{"raced-1": "s-raced", "hidden-1": "s-hidden"},
+		activityAtWrite: map[string]time.Time{"s-raced": reconcileNow.Add(-time.Millisecond)},
+	}
+	service := reconcileService(drops, surfaceAll(drops), nil)
+
+	row := ContinueWatchingRow{SourceSeriesIDs: map[string]bool{}, IncludesNextUp: true, UnfinishedSourceSeries: map[string]bool{"src-raced": true, "src-hidden": true}}
+	episodes := []importedEpisode{
+		{itemID: "raced-1", sourceSeriesID: "src-raced", at: played},
+		{itemID: "hidden-1", sourceSeriesID: "src-hidden", at: played},
+	}
+	dropped, err := service.reconcileContinueWatching(context.Background(), 7, "p", row, importedShowsOf(t, service.seriesDrops, episodes))
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if dropped != 1 || !slices.Equal(drops.importedIDs(), []string{"s-hidden"}) {
+		t.Fatalf("kept %d %v, want only s-hidden", dropped, drops.importedIDs())
+	}
+	if len(drops.deleted) != 1 || drops.deleted[0].seriesID != "s-raced" || !drops.deleted[0].droppedAt.Equal(reconcileNow) {
+		t.Fatalf("taken back = %+v, want s-raced fenced on its drop time", drops.deleted)
+	}
 }
 
 func TestReconcileContinueWatchingKeepsTheProfilesOwnChoices(t *testing.T) {
@@ -137,7 +169,7 @@ func TestReconcileContinueWatchingKeepsTheProfilesOwnChoices(t *testing.T) {
 		// Watched in Silo after the source's last play.
 		activity: map[string]time.Time{"s-watched-here": after, "s-ended": imported},
 	}
-	service := reconcileService(drops, surfaceAll(drops))
+	service := reconcileService(drops, surfaceAll(drops), nil)
 
 	row := ContinueWatchingRow{SourceSeriesIDs: map[string]bool{}, IncludesNextUp: true, UnfinishedSourceSeries: map[string]bool{}}
 	var episodes []importedEpisode

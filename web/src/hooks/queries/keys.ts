@@ -51,7 +51,7 @@ export const itemKeys = {
     ["items", "detail", id, libraryId ?? "default"] as const,
   matchHints: (id: string, libraryId?: number) =>
     ["items", "matchHints", id, libraryId ?? "default"] as const,
-  watchDetail: (id: string, _fileId?: number, libraryId?: number) =>
+  watchDetail: (id: string, libraryId?: number) =>
     ["items", "watchDetail", id, libraryId ?? "default"] as const,
   watchTrickplay: (id: string, fileId: number) => ["items", "watchTrickplay", id, fileId] as const,
   markers: (id: string) => ["items", "markers", id] as const,
@@ -67,26 +67,25 @@ export const catalogKeys = {
   list: (params: CatalogParams) => ["catalog", "list", params] as const,
   filters: (params: Omit<CatalogParams, "limit">) => ["catalog", "filters", params] as const,
   allLetters: ["catalog", "letters"] as const,
-  customTags: ["catalog", "customTags"] as const,
   letters: (params: Pick<CatalogParams, "library_id" | "type" | "query_fingerprint">) =>
     ["catalog", "letters", params] as const,
   allCounts: ["catalog", "count"] as const,
   count: (params: Pick<CatalogParams, "library_id" | "type" | "query_fingerprint">) =>
     ["catalog", "count", params] as const,
+  // The detail key carries the viewer's selected file only when one is passed:
+  // the selection changes the effective playback answer, so it is its own
+  // cache entry. Callers that pass no file keep the original key, and every
+  // prefix-based invalidation of the item's detail still reaches both.
   itemDetail: (id: string, libraryId?: number, fileId?: number) =>
     fileId != null
       ? (["catalog", "items", id, "detail", libraryId ?? "default", fileId] as const)
       : (["catalog", "items", id, "detail", libraryId ?? "default"] as const),
   itemVersions: (id: string) => ["catalog", "items", id, "versions"] as const,
   // Batched liveness verdicts for a set of file_ids (see versionLiveness.ts).
+  // Prefix-matched to invalidate every mounted batch at once.
   versionLiveness: ["catalog", "versions", "check"] as const,
   audiobookGroups: (libraryId: number, groupBy: string, sort: string, search: string) =>
     ["catalog", "audiobookGroups", libraryId, groupBy, sort, search] as const,
-  itemUnavailableEpisodes: (id: string, libraryId?: number) =>
-    ["catalog", "items", id, "unavailable-episodes", libraryId ?? "default"] as const,
-  // Outside the catalog prefix: media-surface refreshes invalidate catalogKeys.all
-  // on every watch or favorite, and the capability does not change with them.
-  unavailableEpisodesCapability: () => ["unavailable-episodes", "capability"] as const,
   itemEpisodes: (id: string, libraryId?: number) =>
     ["catalog", "items", id, "episodes", libraryId ?? "default"] as const,
   seriesSeasons: (seriesId: string, libraryId?: number) =>
@@ -158,9 +157,6 @@ export const collectionKeys = {
     ["collections", "preview", scope, fingerprint] as const,
   templates: () => ["collections", "templates"] as const,
   mdblistSearch: (query: string) => ["collections", "mdblist", "search", query] as const,
-  /** The lists of the MDBList account behind a scope's key. */
-  mdblistAccountLists: (scope: "server" | "personal") =>
-    ["collections", "mdblist", "account-lists", scope] as const,
 };
 
 export const requestKeys = {
@@ -183,25 +179,11 @@ export const requestKeys = {
     ["requests", "detail", mediaType, tmdbID, seasonSource] as const,
   mine: (params: Record<string, unknown>) => ["requests", "mine", params] as const,
   one: (id: string) => ["requests", "one", id] as const,
-  /** A season's request state (getCatalogItemRequestState), grouped by series so one request re-reads the title's seasons. */
-  seasonState: (seriesId: string, seasonId: string, libraryId?: number) =>
-    ["requests", "season-state", seriesId, seasonId, libraryId ?? "default"] as const,
-  seasonStateTitle: (seriesId: string) => ["requests", "season-state", seriesId] as const,
-  seasonStateAll: () => ["requests", "season-state"] as const,
   // Prefixes for refreshing every params variant at once.
   discoverBrowseAll: () => ["requests", "discover", "browse"] as const,
   detailAll: () => ["requests", "detail"] as const,
   mineAll: () => ["requests", "mine"] as const,
   searchAll: () => ["requests", "search"] as const,
-};
-
-/** Issues. Profile-scoped: a profile switch drops everything under "issues". */
-export const issueKeys = {
-  all: ["issues"] as const,
-  status: () => ["issues", "status"] as const,
-  listRoot: () => ["issues", "list"] as const,
-  list: (params: Record<string, unknown>) => ["issues", "list", params] as const,
-  one: (id: string) => ["issues", "one", id] as const,
 };
 
 export const libraryCollectionKeys = {
@@ -221,21 +203,9 @@ export const libraryCollectionTitleKeys = {
   library: (libraryId: number) => ["libraryCollectionTitles", libraryId] as const,
 };
 
-/**
- * The Watch Companion's reads (player/companion/useWatchCompanion.ts). Its capability is under
- * `all` too.
- */
-export const watchCompanionKeys = {
-  all: ["watch-companion"] as const,
-  reads: () => ["watch-companion", "read"] as const,
-  earlier: () => ["watch-companion", "earlier"] as const,
-  justSaid: () => ["watch-companion", "just-said"] as const,
-};
-
 export const profileKeys = {
   all: ["profiles"] as const,
   list: () => ["profiles", "list"] as const,
-  avatarCatalog: (locale: string) => ["profiles", "avatar-catalog", locale] as const,
   householdSessions: () => ["profiles", "household", "sessions"] as const,
 };
 
@@ -318,8 +288,6 @@ export const notificationKeys = {
   discordPreferences: () => ["notifications", "discord-preferences"] as const,
   capability: () => ["notifications", "capability"] as const,
   webhooks: () => ["notifications", "webhooks"] as const,
-  pluginChannels: () => ["notifications", "plugin-channels"] as const,
-  pluginDestinations: () => ["notifications", "plugin-destinations"] as const,
   webPushSubscriptions: () => ["notifications", "web-push-subscriptions"] as const,
 };
 
@@ -419,9 +387,6 @@ export const themeKeys = {
   branding: () => ["theme", "branding"] as const,
 };
 
-export const appKeyCapabilityKey = (serverOrigin: string) =>
-  ["app-key-capability", serverOrigin] as const;
-
 export const adminKeys = {
   users: () => ["admin", "users"] as const,
   // Outside users(): saving an account does not change the server defaults.
@@ -474,14 +439,12 @@ export const adminKeys = {
   nodes: () => ["admin", "nodes"] as const,
   // Outside "nodes": every node write refreshes the list, not what the build supports.
   nodeCapabilities: () => ["admin", "nodeCapabilities"] as const,
-  nodePairing: (id: string) => ["admin", "nodePairing", id] as const,
   stats: () => ["admin", "stats"] as const,
   sessions: () => ["admin", "sessions"] as const,
   downloadPreparations: () => ["admin", "downloadPreparations"] as const,
   downloadStorage: () => ["admin", "downloadStorage"] as const,
   backups: () => ["admin", "backups"] as const,
   serverSettings: () => ["admin", "serverSettings"] as const,
-  customOverlays: () => ["admin", "customOverlays"] as const,
   serverStatus: () => ["admin", "serverStatus"] as const,
   dashboardLayout: () => ["admin", "dashboard", "layout"] as const,
   // Dashboard insight endpoints are keyed by their window so a 1h tile and a
@@ -489,10 +452,10 @@ export const adminKeys = {
   // dashboard's Refresh invalidates, which covers every window at once.
   dashboardTimeseriesRoot: () => ["admin", "dashboard", "timeseries"] as const,
   dashboardTimeseries: (hours: number) => ["admin", "dashboard", "timeseries", hours] as const,
-  topActivityRoot: () => ["admin", "dashboard", "top-activity"] as const,
-  topActivity: (days: number) => ["admin", "dashboard", "top-activity", days] as const,
   playbackActivityRoot: () => ["admin", "dashboard", "playback-activity"] as const,
   playbackActivity: (hours: number) => ["admin", "dashboard", "playback-activity", hours] as const,
+  topActivityRoot: () => ["admin", "dashboard", "top-activity"] as const,
+  topActivity: (days: number) => ["admin", "dashboard", "top-activity", days] as const,
   downloadsStatsRoot: () => ["admin", "dashboard", "downloads-stats"] as const,
   downloadsStats: (limit: number) => ["admin", "dashboard", "downloads-stats", limit] as const,
   apiClientsRoot: () => ["admin", "dashboard", "api-clients"] as const,
@@ -500,23 +463,12 @@ export const adminKeys = {
   apiClientEndpoints: (sessionId: string, hours: number) =>
     ["admin", "dashboard", "api-clients", "endpoints", sessionId, hours] as const,
   restartKeys: () => ["admin", "restartKeys"] as const,
-  profileMetadataLanguages: () => ["admin", "profileMetadataLanguages"] as const,
   catalogSearchStatus: () => ["admin", "catalogSearchStatus"] as const,
   jellyfinCompatStatus: () => ["admin", "jellyfinCompatStatus"] as const,
   networkAccessCapabilities: () => ["admin", "networkAccess", "capabilities"] as const,
   networkAccessStatusRoot: () => ["admin", "networkAccess", "status"] as const,
   networkAccessStatus: (provider: string) =>
     ["admin", "networkAccess", "status", provider] as const,
-  // Issues: the queue, its counts and one issue sit under
-  // issuesRoot, so every queue action refreshes them.
-  issuesRoot: () => ["admin", "issues"] as const,
-  issueQueueRoot: () => ["admin", "issues", "queue"] as const,
-  issueQueue: (params: Record<string, unknown>) => ["admin", "issues", "queue", params] as const,
-  issueCounts: () => ["admin", "issues", "counts"] as const,
-  issue: (id: string) => ["admin", "issues", "one", id] as const,
-  issueSettings: () => ["admin", "issueSettings"] as const,
-  issueTrackerKinds: () => ["admin", "issueTrackers", "kinds"] as const,
-  issueTrackerConnections: () => ["admin", "issueTrackers", "connections"] as const,
   requestsRoot: () => ["admin", "requests"] as const,
   // The queue, its view counts, and a request's history sit under
   // requestsRoot, so every request action refreshes them.
@@ -569,28 +521,6 @@ export const adminKeys = {
     completed?: string;
     limit?: number;
   }) => ["admin", "playbackHistory", params] as const,
-  virtualItems: (limit: number) => ["admin", "virtualItems", limit] as const,
-  playbackHistoryDetail: (sessionId: string) =>
-    ["admin", "playbackHistory", "detail", sessionId] as const,
-  insightsRoot: () => ["admin", "insights"] as const,
-  insightsCapabilities: () => ["admin", "insights", "capabilities"] as const,
-  insightsActivity: (params: Record<string, unknown>) =>
-    ["admin", "insights", "activity", params] as const,
-  insightsPeople: (params: Record<string, unknown>) =>
-    ["admin", "insights", "people", params] as const,
-  insightsDevices: (params: Record<string, unknown>) =>
-    ["admin", "insights", "devices", params] as const,
-  insightsBandwidth: (params: Record<string, unknown>) =>
-    ["admin", "insights", "bandwidth", params] as const,
-  insightsDownloads: (params: Record<string, unknown>) =>
-    ["admin", "insights", "downloads", params] as const,
-  insightsAI: (params: Record<string, unknown>) => ["admin", "insights", "ai", params] as const,
-  insightsTitles: (params: Record<string, unknown>) =>
-    ["admin", "insights", "titles", params] as const,
-  insightsLibrary: (params: Record<string, unknown>) =>
-    ["admin", "insights", "library", params] as const,
-  insightsTitle: (contentId: string, params: Record<string, unknown>) =>
-    ["admin", "insights", "title", contentId, params] as const,
   userIPs: (userId: number, days?: number) => ["admin", "users", userId, "ips", days] as const,
   ipUsers: (ip: string, days?: number) => ["admin", "ips", ip, days] as const,
   operationalLogsRoot: () => ["admin", "logs", "app"] as const,
@@ -663,6 +593,7 @@ export const adminKeys = {
           ignored ? "ignored" : "unmatched",
           search,
         ] as const),
+  virtualItems: (limit: number) => ["admin", "virtualItems", limit] as const,
   itemImages: (id: string) => ["admin", "items", id, "images"] as const,
   buildInfo: () => ["admin", "system", "buildInfo"] as const,
   hwAccel: () => ["admin", "system", "hwAccel"] as const,
@@ -678,30 +609,3 @@ export const adminKeys = {
   autoscanEvents: (params?: Record<string, unknown>) =>
     ["admin", "autoscan", "events", params ?? {}] as const,
 };
-
-/**
- * Matches a title page's recap read, whose fifth part is `titlePage`: watch state moves what it
- * answers for, which is what Play would start. A player's read names the file playing instead.
- */
-export function isTitlePageRecapKey(queryKey: readonly unknown[]): boolean {
-  return queryKey[0] === "watch-companion" && queryKey[1] === "read" && queryKey[4] === true;
-}
-
-/** Matches every cached catalogKeys.itemUnavailableEpisodes list, whatever season it belongs to. */
-export function isItemUnavailableEpisodesKey(queryKey: readonly unknown[]): boolean {
-  return (
-    queryKey[0] === "catalog" && queryKey[1] === "items" && queryKey[3] === "unavailable-episodes"
-  );
-}
-
-/**
- * Matches every cached catalogKeys.itemEpisodes and itemUnavailableEpisodes
- * list: a season grid merges the two by episode number.
- */
-export function isItemEpisodeListKey(queryKey: readonly unknown[]): boolean {
-  return (
-    queryKey[0] === "catalog" &&
-    queryKey[1] === "items" &&
-    (queryKey[3] === "episodes" || queryKey[3] === "unavailable-episodes")
-  );
-}

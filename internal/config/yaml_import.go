@@ -15,6 +15,15 @@ func setIfNonEmpty(m map[string]string, key, value string) {
 	}
 }
 
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func yamlHasPath(data []byte, path ...string) (bool, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {

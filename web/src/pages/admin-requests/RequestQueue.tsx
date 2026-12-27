@@ -1,4 +1,3 @@
-import { RequestAppAttribution } from "@/components/RequestAppAttribution";
 import { useEffect, useMemo, useState } from "react";
 import type { MouseEvent } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -709,7 +708,6 @@ function QueueRow({
               </span>
             ) : null}
           </p>
-          <RequestAppAttribution name={request.requested_by_app} />
         </div>
         <RequestStateSummary request={request} />
         <TargetList request={request} />

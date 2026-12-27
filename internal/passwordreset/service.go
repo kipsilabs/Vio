@@ -182,7 +182,7 @@ func (s *Service) Issue(ctx context.Context, in IssueInput) (*IssueResult, error
 	if err != nil {
 		return nil, err
 	}
-	if !user.HasLocalPassword() {
+	if !user.LocalPasswordLoginEnabled || user.PasswordHash == "" {
 		return nil, auth.ErrPasswordLoginDisabled
 	}
 	if !user.Enabled {
@@ -297,7 +297,7 @@ func (s *Service) sendRequested(ctx context.Context, login string) error {
 	if err != nil {
 		return fmt.Errorf("looking up account: %w", err)
 	}
-	if !user.Enabled || !user.HasLocalPassword() {
+	if !user.Enabled || !user.LocalPasswordLoginEnabled || user.PasswordHash == "" {
 		return nil
 	}
 	if _, err := auth.ValidateEmail(user.Email); errors.Is(err, auth.ErrInvalidEmail) {
@@ -379,7 +379,9 @@ func (s *Service) Complete(ctx context.Context, token, password, deviceName, ip 
 	if err != nil {
 		return nil, nil, err
 	}
-	auth.RunSessionCleanup(ctx, user.ID, s.sessionsRevoked)
+	if s.sessionsRevoked != nil {
+		s.sessionsRevoked(ctx, user.ID)
+	}
 	// An account may have only an email; sign-in resolves either.
 	login := user.Username
 	if login == "" {

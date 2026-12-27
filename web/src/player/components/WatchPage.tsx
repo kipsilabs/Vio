@@ -31,8 +31,6 @@ import {
 } from "../utils/resolveEffectiveVersion";
 import { resolveVersionSubstitution } from "../utils/versionSubstitution";
 import { VideoPlayer } from "./VideoPlayer";
-import { PlayerLoadingCover } from "./PlayerLoadingCover";
-import { useT } from "@/i18n";
 import { fetchWatchDetail } from "@/hooks/queries/items";
 import {
   applyVersionAvailability,
@@ -327,7 +325,6 @@ function WatchPagePlayer({
   backdrop,
   playbackRequestKey,
   fileId,
-  detailFileId,
   libraryId,
   versions,
   versionLiveness = EMPTY_VERSION_LIVENESS,
@@ -369,9 +366,7 @@ function WatchPagePlayer({
   onReturnFromPostRoll,
   watchTogetherRoomId,
   watchTogetherRoomToken,
-  live,
 }: WatchPageProps) {
-  const t = useT();
   const config = usePlayerConfig();
   const queryClient = useQueryClient();
   const playbackController = useWatchPlaybackController();
@@ -421,7 +416,7 @@ function WatchPagePlayer({
     forceInitialPosition,
     qualityPreference,
     maxBitrateKbps,
-    live ? undefined : resumeHints,
+    resumeHints,
     explicitAudioTrackIndex,
     initialSubtitleTrackIndexByFileId,
     initialBitmapSubtitleTrackIndexByFileId,
@@ -458,17 +453,6 @@ function WatchPagePlayer({
       ? `${watchTogetherRoomId}:${watchTogetherRoomToken}:${fallbackRoom.selection_revision}:${fileId}:${session.playbackAttemptId}:${fallbackReason}`
       : null;
   const fallingBack = fallbackKey !== null && pendingFallbackKey === fallbackKey;
-  const startFailed = !session.plan && !session.loading && !fallingBack && session.error !== null;
-  const onStartFailed = live?.onStartFailed;
-  const failureTransient = session.errorTransient === true;
-  const failureRetryAfter = session.errorRetryAfterSeconds;
-  useEffect(() => {
-    if (!startFailed) return;
-    onStartFailed?.({
-      transient: failureTransient,
-      ...(failureRetryAfter === undefined ? {} : { retryAfterSeconds: failureRetryAfter }),
-    });
-  }, [failureRetryAfter, failureTransient, onStartFailed, startFailed]);
 
   useEffect(() => {
     if (
@@ -624,8 +608,8 @@ function WatchPagePlayer({
     // Re-read the watch detail so the version list and the indexer releases
     // both come from the server's answer rather than a client-side merge.
     const detail = await queryClient.fetchQuery({
-      queryKey: itemKeys.watchDetail(contentId, detailFileId, libraryId),
-      queryFn: () => fetchWatchDetail(contentId, detailFileId, libraryId),
+      queryKey: itemKeys.watchDetail(contentId, libraryId),
+      queryFn: () => fetchWatchDetail(contentId, fileId, libraryId),
       staleTime: 0,
     });
     // The refreshed list is the server's, but it carries no liveness verdict —
@@ -648,7 +632,7 @@ function WatchPagePlayer({
       ),
     );
     setIndexerReleaseRows(detail.indexer_releases ?? []);
-  }, [awaitAdminJob, contentId, detailFileId, libraryId, queryClient, versionLiveness, versions]);
+  }, [awaitAdminJob, contentId, fileId, libraryId, queryClient, versionLiveness, versions]);
   const handleCancelRefresh = useCallback(async () => {
     await cancelVirtualCandidatesRefresh(contentId);
   }, [contentId]);
@@ -1019,7 +1003,7 @@ function WatchPagePlayer({
         // key would keep reading the mount version's inventory (or a cached
         // payload for it) and never see the newly selected version's probe.
         const detail = await queryClient.fetchQuery({
-          queryKey: itemKeys.watchDetail(contentId, mediaFileId, libraryId),
+          queryKey: itemKeys.watchDetail(contentId, libraryId),
           queryFn: () =>
             fetchWatchDetail(contentId, mediaFileId, libraryId, { signal: controller.signal }),
           staleTime: isFirstAttempt ? 0 : WATCH_DETAIL_STALE_TIME_MS,
@@ -1199,6 +1183,10 @@ function WatchPagePlayer({
   );
 
   useEffect(() => {
+    chapterRefreshAttemptsRef.current.clear();
+  }, [contentId, playbackRequestKey]);
+
+  useEffect(() => {
     if (watchTogetherConnection.replacementReason) return;
     const room = watchTogetherConnection.room;
     if (!watchTogetherRoomId || !watchTogetherRoomToken || !room) {
@@ -1246,10 +1234,6 @@ function WatchPagePlayer({
   ]);
 
   useEffect(() => {
-    chapterRefreshAttemptsRef.current.clear();
-  }, [contentId, playbackRequestKey]);
-
-  useEffect(() => {
     if (!session.sessionId || !session.mediaFileId || session.loading || session.replacing) {
       return;
     }
@@ -1270,13 +1254,13 @@ function WatchPagePlayer({
     // payload that still lacks chapters would otherwise be returned without a
     // network request, spending this file's single repair attempt for nothing.
     void queryClient.fetchQuery({
-      queryKey: itemKeys.watchDetail(contentId, detailFileId, libraryId),
-      queryFn: () => fetchWatchDetail(contentId, detailFileId, libraryId),
+      queryKey: itemKeys.watchDetail(contentId, libraryId),
+      queryFn: () => fetchWatchDetail(contentId, fileId, libraryId),
       staleTime: 0,
     });
   }, [
     contentId,
-    detailFileId,
+    fileId,
     libraryId,
     queryClient,
     session.loading,
@@ -1321,8 +1305,8 @@ function WatchPagePlayer({
     // re-applied below before this list replaces them.
     void queryClient
       .fetchQuery({
-        queryKey: itemKeys.watchDetail(contentId, detailFileId, libraryId),
-        queryFn: () => fetchWatchDetail(contentId, detailFileId, libraryId),
+        queryKey: itemKeys.watchDetail(contentId, libraryId),
+        queryFn: () => fetchWatchDetail(contentId, fileId, libraryId),
         staleTime: 0,
       })
       .then((detail) => {
@@ -1357,7 +1341,7 @@ function WatchPagePlayer({
       });
   }, [
     contentId,
-    detailFileId,
+    fileId,
     libraryId,
     queryClient,
     realtimeConnectionState,
@@ -1487,17 +1471,6 @@ function WatchPagePlayer({
             </span>
           </div>
         </div>
-      );
-    }
-
-    // The channel's page shows this failure in its own words.
-    if (onStartFailed) {
-      return (
-        <PlayerLoadingCover
-          backdrop={backdrop}
-          label={t("web.player.watch.loadingPlayer")}
-          className="fixed inset-0 z-50"
-        />
       );
     }
 
@@ -1680,11 +1653,7 @@ function WatchPagePlayer({
   const activeChapters =
     (playbackVersions.find((v) => v.file_id === session.mediaFileId) ?? selectedVersion)
       ?.chapters ?? [];
-  // A channel plays what the schedule says from where the schedule is: none
-  // of a library title's skippable parts, episode order or versions apply.
-  const activeMarkers = live
-    ? { intro: null, credits: null, recap: null, preview: null }
-    : resolveActiveVersionMarkers(selectedVersion);
+  const activeMarkers = resolveActiveVersionMarkers(selectedVersion);
 
   return (
     <>
@@ -1751,14 +1720,14 @@ function WatchPagePlayer({
         showForcedSubtitles={session.initialSubtitleError ? false : showForcedSubtitles}
         profileLanguage={profileLanguage}
         intro={activeMarkers.intro}
-        introSkipMode={live ? "never" : introSkipMode}
+        introSkipMode={introSkipMode}
         credits={activeMarkers.credits}
         recap={activeMarkers.recap}
-        autoSkipRecap={live ? false : autoSkipRecap}
+        autoSkipRecap={autoSkipRecap}
         preview={activeMarkers.preview}
-        markerSegments={live ? undefined : selectedVersion?.marker_segments}
+        markerSegments={selectedVersion?.marker_segments}
         autoPlayNextPreview={autoPlayNextPreview}
-        canEditMarkers={live ? false : canEditMarkers}
+        canEditMarkers={canEditMarkers}
         onMarkersEdited={(fileId, markers) =>
           setPlaybackVersions((current) =>
             patchVersionMarkers(

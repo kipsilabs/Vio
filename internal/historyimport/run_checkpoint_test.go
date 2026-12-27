@@ -2,6 +2,7 @@ package historyimport
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -224,6 +225,74 @@ func TestStaleSweepRequeuesOnlyRunsThatCanContinue(t *testing.T) {
 	}
 }
 
+// A value the database rejects fails the same way on every resume, so it
+// stays that record's warning and the rest of the run imports.
+func TestRejectedMatchValueStaysOnItsRecord(t *testing.T) {
+	repo := limitsRepository(t)
+	ctx := t.Context()
+	queued, err := repo.EnqueueAdminRun(ctx, 1, AdminRunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, claim, err := repo.claimAdminRun(ctx)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	records := checkpointRecords(time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC))
+	records[1].TMDBID = "99\x009" // Postgres text cannot hold a NUL byte
+	checkpointService(ctx, repo).executeRunWithClaim(claimed, &pagedProvider{records: records, stopAt: -1}, claim, true)
+	got := runRow(t, repo, queued.ID)
+	if got.Status != RunStatusCompleted || got.Matched != 2 || len(got.Warnings) == 0 {
+		t.Fatalf("run = %s matched=%d warnings=%v (%q)", got.Status, got.Matched, got.Warnings, got.ErrorMessage)
+	}
+	if history := limitsHistory(t, repo); len(history) != 2 {
+		t.Fatalf("history = %v, want the two matched items", history)
+	}
+}
+
+// Only one very large run proceeds at a time, and its slot frees with it.
+func TestOnlyOneLargeImportSlot(t *testing.T) {
+	repo := limitsRepository(t)
+	ctx := t.Context()
+	first, err := repo.EnqueueAdminRun(ctx, 1, AdminRunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := repo.EnqueueAdminRun(ctx, 2, AdminRunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, claimFirst, err := repo.claimAdminRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, claimSecond, err := repo.claimAdminRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimFirst.RunID != first.ID || claimSecond.RunID != second.ID {
+		t.Fatalf("claims = %s, %s", claimFirst.RunID, claimSecond.RunID)
+	}
+	if ok, err := repo.tryLargeImportSlot(ctx, claimFirst); err != nil || !ok {
+		t.Fatalf("first = %v %v", ok, err)
+	}
+	if ok, err := repo.tryLargeImportSlot(ctx, claimSecond); err != nil || ok {
+		t.Fatalf("second while held = %v %v", ok, err)
+	}
+	if _, err := repo.pool.Exec(ctx, `UPDATE history_import_runs SET status='completed',completed_at=now() WHERE id=$1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A worker whose claim moved on while it waited must not take the slot.
+	stale := claimSecond
+	stale.Generation++
+	if ok, err := repo.tryLargeImportSlot(ctx, stale); !errors.Is(err, ErrRunClaimLost) || ok {
+		t.Fatalf("stale claim = %v %v, want ErrRunClaimLost", ok, err)
+	}
+	if ok, err := repo.tryLargeImportSlot(ctx, claimSecond); err != nil || !ok {
+		t.Fatalf("second after release = %v %v", ok, err)
+	}
+}
+
 // progressWrites counts the progress writes an import makes.
 type progressWrites struct {
 	*pgstore.PostgresUserStore
@@ -246,7 +315,7 @@ func TestReimportWritesOnlyPlaysSiloLacks(t *testing.T) {
 	}
 	store := &progressWrites{PostgresUserStore: inner.(*pgstore.PostgresUserStore)}
 	records := checkpointRecords(time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC))
-	run := func(name string, wantWrites, wantProgress, wantHistory, wantSkipped int) Run {
+	run := func(name string, wantWrites, wantProgress, wantHistory, wantSkipped int) {
 		t.Helper()
 		queued, err := repo.EnqueueAdminRun(ctx, 1, AdminRunOptions{})
 		if err != nil {
@@ -263,18 +332,6 @@ func TestReimportWritesOnlyPlaysSiloLacks(t *testing.T) {
 			t.Errorf("%s: writes=%d progress=%d history=%d skipped=%d, want %d %d %d %d (%q)", name, store.n,
 				got.ProgressUpdated, got.HistoryCreated, got.Skipped, wantWrites, wantProgress, wantHistory, wantSkipped, got.ErrorMessage)
 		}
-		return got
-	}
-	// A title kept for another profile's history is not a new import target.
-	if _, err := repo.pool.Exec(ctx, `DELETE FROM media_item_libraries`); err != nil {
-		t.Fatal(err)
-	}
-	removed := run("removed movie and series", 0, 0, 0, 0)
-	if removed.Status != RunStatusCompleted || removed.Fetched != 3 || removed.Matched != 0 || removed.Unmatched != 3 {
-		t.Fatalf("removed titles: status=%s fetched=%d matched=%d unmatched=%d", removed.Status, removed.Fetched, removed.Matched, removed.Unmatched)
-	}
-	if _, err := repo.pool.Exec(ctx, `INSERT INTO media_item_libraries VALUES ('movie'),('series')`); err != nil {
-		t.Fatal(err)
 	}
 	run("first import", 2, 2, 2, 0)
 	run("unchanged", 0, 0, 0, 2)

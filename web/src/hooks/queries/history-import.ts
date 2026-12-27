@@ -4,6 +4,7 @@ import type {
   CreateHistoryImportRunRequest,
   EmbyConnectLoginRequest,
   EmbyConnectLoginResponse,
+  PlexPinResponse,
 } from "@/api/types";
 import { v2, V2ProblemError, type V2Body } from "@/api/v2/request";
 import { historyImportKeys } from "./keys";
@@ -171,6 +172,17 @@ export function useLoginEmbyConnect() {
     onError: (err) => {
       toast.error(
         err instanceof Error ? err.message : t("web.common.toast.historyImport.embyConnectFailed"),
+      );
+    },
+  });
+}
+
+export function useCreatePlexPin() {
+  return useMutation({
+    mutationFn: (): Promise<PlexPinResponse> => v2("POST /api/v2/history-imports/plex/auth/pin"),
+    onError: (err) => {
+      toast.error(
+        err instanceof Error ? err.message : t("web.common.toast.historyImport.plexSignInFailed"),
       );
     },
   });

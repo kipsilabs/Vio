@@ -9,8 +9,7 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { FieldGroup } from "@/pages/admin-settings/FieldGroup";
 
-import { restoreCaveats } from "./restoreExplanation";
-import { restorePlan, type SelectionKeys } from "./restoreModel";
+import { restoreCaveats, restorePlan, type SelectionKeys } from "./restoreModel";
 
 export interface RestoreRefusal {
   message: string;

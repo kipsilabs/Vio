@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect, useRef, type ChangeEvent } from "react";
+import { useState, useMemo, useCallback, useRef, type ChangeEvent } from "react";
 import { joinList } from "@/lib/appLocale";
 import { Check, Loader2, AlertCircle, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -6,22 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { ItemDetail, RemoteImage } from "@/api/types";
-import {
-  useItemImages,
-  useApplyItemImage,
-  useItemImageWritePending,
-  useItemMetadataResetPending,
-  useItemMetadataSavePending,
-  useUploadItemImage,
-} from "@/hooks/queries/items";
+import { useItemImages, useApplyItemImage, useUploadItemImage } from "@/hooks/queries/items";
 import { numberText, useT, type MessageKey } from "@/i18n";
 
 import { cn } from "@/lib/utils";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { FloatingSaveBar } from "@/components/FloatingSaveBar";
-import { useReportUnsavedChanges } from "@/hooks/useUnsavedChanges";
 
-export type ImageTab = "poster" | "backdrop" | "logo" | "still";
+type ImageTab = "poster" | "backdrop" | "logo";
 
 const IMAGE_TABS: {
   key: ImageTab;
@@ -51,21 +41,10 @@ const IMAGE_TABS: {
     apply: "web.item.images.applyLogo",
     aspect: "aspect-video",
   },
-  {
-    key: "still",
-    label: "web.item.images.stills",
-    upload: "web.item.images.uploadStill",
-    apply: "web.item.images.applyStill",
-    aspect: "aspect-video",
-  },
 ];
 
 // Seasons store a poster and a backdrop; the server rejects logos for them.
-const SEASON_TABS = IMAGE_TABS.filter((tab) => tab.key === "poster" || tab.key === "backdrop");
-// Movies and series store a poster, a backdrop and a logo.
-const ITEM_TABS = IMAGE_TABS.filter((tab) => tab.key !== "still");
-// Episodes store only a still.
-const EPISODE_TABS = IMAGE_TABS.filter((tab) => tab.key === "still");
+const SEASON_TABS = IMAGE_TABS.filter((tab) => tab.key !== "logo");
 
 // The server takes JPEG, PNG and WebP uploads up to 10 MiB.
 const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -80,66 +59,25 @@ function isUploadedImage(img: RemoteImage) {
 interface ImageSelectorTabProps {
   item: ItemDetail;
   enabled: boolean;
-  /**
-   * In the page (Metadata Manager) the grid can run long, so a chosen image is
-   * applied or dropped from the floating save bar instead of a button below it.
-   */
-  inline?: boolean;
-  /**
-   * When the host switches image slots (Artwork master-detail rail), hide the
-   * internal Posters/Backdrops/Logos tabs and keep providers + actions on one row.
-   */
-  controlledTab?: ImageTab;
-  /**
-   * Reports whether the user has an unapplied image selected so a host rail
-   * can confirm before switching slots or unmounting this picker.
-   */
-  onDirtyChange?: (dirty: boolean) => void;
+  onImageApplied?: () => void;
 }
 
-export default function ImageSelectorTab({
-  item,
-  enabled,
-  inline = false,
-  controlledTab,
-  onDirtyChange,
-}: ImageSelectorTabProps) {
+export default function ImageSelectorTab({ item, enabled, onImageApplied }: ImageSelectorTabProps) {
   const t = useT();
-  const availableTabs =
-    item.type === "season" ? SEASON_TABS : item.type === "episode" ? EPISODE_TABS : ITEM_TABS;
-  const [ownTab, setOwnTab] = useState<ImageTab>(controlledTab ?? availableTabs[0]!.key);
-  const activeTab = controlledTab ?? ownTab;
+  const availableTabs = item.type === "season" ? SEASON_TABS : IMAGE_TABS;
+  const [activeTab, setActiveTab] = useState<ImageTab>("poster");
   const [textlessOnly, setTextlessOnly] = useState(false);
   // null shows every provider's choices.
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState<RemoteImage | null>(null);
-  const [pendingOwnTab, setPendingOwnTab] = useState<ImageTab | null>(null);
-  // Reset local selection and filters after the host confirms a slot change.
-  const [seenControlledTab, setSeenControlledTab] = useState(controlledTab);
-  if (controlledTab !== seenControlledTab) {
-    setSeenControlledTab(controlledTab);
-    setSelectedImage(null);
-    setTextlessOnly(false);
-    setProviderFilter(null);
-  }
   // Track which images were applied in this session (original_url per type).
   const [appliedImages, setAppliedImages] = useState<Record<string, string>>({});
 
-  const { data, isLoading, isError, isFetching, refetch } = useItemImages(item.content_id, enabled);
+  const { data, isLoading, isError } = useItemImages(item.content_id, enabled);
   const applyMutation = useApplyItemImage();
   const uploadMutation = useUploadItemImage();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // Another mounted or recently unmounted picker for this item may still have
-  // an image write running, and a metadata save or reset writes the lock list.
-  const imageWriting = useItemImageWritePending(item.content_id);
-  const metadataSaving = useItemMetadataSavePending(item.content_id);
-  const resetting = useItemMetadataResetPending(item.content_id);
-  const pending =
-    applyMutation.isPending ||
-    uploadMutation.isPending ||
-    imageWriting ||
-    metadataSaving ||
-    resetting;
+  const pending = applyMutation.isPending || uploadMutation.isPending;
 
   const images = useMemo(() => data?.images ?? [], [data]);
 
@@ -151,9 +89,7 @@ export default function ImageSelectorTab({
   const { providers, visibleImages, filteredImages, activeProvider } = useMemo(() => {
     const ofType = images.filter((img) => img.type === activeTab);
     const visible =
-      textlessOnly && activeTab !== "logo" && activeTab !== "still"
-        ? ofType.filter((img) => img.language === "")
-        : ofType;
+      textlessOnly && activeTab !== "logo" ? ofType.filter((img) => img.language === "") : ofType;
     // Chips follow the server's order, so local artwork's chip comes first.
     const counts = new Map<string, number>(ofType.map((img) => [img.provider_id, 0]));
     for (const img of visible) counts.set(img.provider_id, (counts.get(img.provider_id) ?? 0) + 1);
@@ -186,64 +122,38 @@ export default function ImageSelectorTab({
         return current.backdrop_url ?? "";
       case "logo":
         return current.logo_url ?? "";
-      case "still":
-        return current.still_url ?? "";
     }
   }, [current, activeTab]);
 
   const handleApply = useCallback(() => {
-    if (!selectedImage || pending) return;
-    const submitted = selectedImage;
+    if (!selectedImage) return;
     applyMutation.mutate(
       {
         item,
         request: {
-          original_url: submitted.original_url,
-          type: submitted.type,
-          provider_id: submitted.provider_id,
+          original_url: selectedImage.original_url,
+          type: selectedImage.type,
+          provider_id: selectedImage.provider_id,
         },
       },
       {
         onSuccess: () => {
+          onImageApplied?.();
           setAppliedImages((prev) => ({
             ...prev,
-            [submitted.type]: submitted.original_url,
+            [selectedImage.type]: selectedImage.original_url,
           }));
-          // Only clear the draft if it still belongs to the write that finished.
-          setSelectedImage((current) =>
-            current &&
-            current.type === submitted.type &&
-            current.original_url === submitted.original_url &&
-            current.provider_id === submitted.provider_id
-              ? null
-              : current,
-          );
+          setSelectedImage(null);
         },
       },
     );
-  }, [selectedImage, pending, applyMutation, item]);
-  // A chosen image that was never applied counts as an unsaved change.
-  const hasSelection = selectedImage !== null;
-  useReportUnsavedChanges(inline && hasSelection);
-  useEffect(() => {
-    onDirtyChange?.(hasSelection);
-  }, [onDirtyChange, hasSelection]);
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
-
-  const switchOwnTab = (next: ImageTab) => {
-    setOwnTab(next);
-    setSelectedImage(null);
-    setTextlessOnly(false);
-    setProviderFilter(null);
-  };
+  }, [selectedImage, applyMutation, item, onImageApplied]);
 
   const handleUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     // Clear the input so choosing the same file again uploads it again.
     event.target.value = "";
-    // The picker may have opened before a save, reset or other image write
-    // started; don't start this one beside it.
-    if (!file || pending) return;
+    if (!file) return;
     // A browser that cannot name the type leaves it empty; the server checks
     // those bytes itself.
     if (file.type && !UPLOAD_TYPES.includes(file.type)) {
@@ -255,100 +165,63 @@ export default function ImageSelectorTab({
       return;
     }
     const type = activeTab;
-    const draftAtUpload = selectedImage;
     uploadMutation.mutate(
       { item, type, file },
       {
         onSuccess: () => {
+          onImageApplied?.();
           // The list marks the upload as current once it reloads.
           setAppliedImages((prev) => {
             const next = { ...prev };
             delete next[type];
             return next;
           });
-          // Only clear a draft that predates this upload on the same slot.
-          setSelectedImage((current) =>
-            current && current.type === type && current === draftAtUpload ? null : current,
-          );
+          setSelectedImage(null);
         },
       },
     );
   };
 
-  const providerFilterChips = providers.length > 1 && (
-    <div
-      role="group"
-      aria-label={t("web.item.images.filterByProvider")}
-      className="flex shrink-0 flex-wrap items-center gap-1"
-    >
-      {[{ id: null, count: visibleImages.length }, ...providers].map((p) => (
-        <button
-          key={p.id === null ? "all" : `provider:${p.id}`}
-          type="button"
-          aria-pressed={activeProvider === p.id}
-          onClick={() => selectProvider(p.id)}
-          className={cn(
-            "flex items-center gap-1 rounded-md px-2.5 py-1 text-[0.6875rem] font-medium transition-colors",
-            activeProvider === p.id
-              ? "bg-primary/10 text-primary"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground",
-          )}
-        >
-          {p.id === null ? t("web.item.images.allProviders") : p.id.toUpperCase()}
-          <span className="text-muted-foreground font-normal tabular-nums">
-            {numberText(p.count)}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      {/* Info banner; in the page the save bar applies a choice instead. */}
-      {!inline && (
-        <div className="bg-muted/50 text-muted-foreground shrink-0 rounded-lg px-3 py-2 text-[0.6875rem]">
-          {t("web.item.images.immediateNotice")}
-        </div>
-      )}
+    <div className="flex h-full flex-col gap-3">
+      {/* Info banner */}
+      <div className="bg-muted/50 text-muted-foreground shrink-0 rounded-lg px-3 py-2 text-[11px]">
+        {t("web.item.images.immediateNotice")}
+      </div>
 
       {item.type === "season" && (
-        <div className="flex shrink-0 items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-300">
+        <div className="flex shrink-0 items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-1.5 text-[11px] text-amber-600 dark:text-amber-400">
           <AlertCircle className="size-3.5 shrink-0" />
           <span>{t("web.item.images.seasonNotice")}</span>
         </div>
       )}
 
-      {/* Toolbar: slot tabs (standalone) or provider chips (when host picks the slot), plus Textless & Upload */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-        {controlledTab === undefined
-          ? availableTabs.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => {
-                  if (tab.key === activeTab) return;
-                  if (selectedImage !== null) {
-                    setPendingOwnTab(tab.key);
-                    return;
-                  }
-                  switchOwnTab(tab.key);
-                }}
-                className={cn(
-                  "rounded-md px-3 py-1.5 text-[0.75rem] font-medium transition-colors",
-                  activeTab === tab.key
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                )}
-              >
-                {t(tab.label)}
-              </button>
-            ))
-          : providerFilterChips}
+      {/* Image type tabs; the filter and upload controls wrap below them on narrow screens */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
+        {availableTabs.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => {
+              setActiveTab(tab.key);
+              setSelectedImage(null);
+              setTextlessOnly(false);
+              setProviderFilter(null);
+            }}
+            className={cn(
+              "rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors",
+              activeTab === tab.key
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            {t(tab.label)}
+          </button>
+        ))}
 
         <div className="ms-auto flex items-center gap-1">
-          {/* Textless filter, hidden for logos and stills, which carry no language */}
-          {activeTab !== "logo" && activeTab !== "still" && (
+          {/* Textless filter, hidden for logos */}
+          {activeTab !== "logo" && (
             <button
               type="button"
               onClick={() => {
@@ -357,7 +230,7 @@ export default function ImageSelectorTab({
                 setSelectedImage(null);
               }}
               className={cn(
-                "rounded-md px-2.5 py-1.5 text-[0.6875rem] font-medium transition-colors",
+                "rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors",
                 textlessOnly
                   ? "bg-primary/10 text-primary"
                   : "text-muted-foreground hover:text-foreground",
@@ -373,7 +246,7 @@ export default function ImageSelectorTab({
             onClick={() => fileInputRef.current?.click()}
             disabled={pending}
             aria-label={t(tabConfig.upload)}
-            className="text-muted-foreground hover:bg-muted hover:text-foreground flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[0.6875rem] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50"
+            className="text-muted-foreground hover:bg-muted hover:text-foreground flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50"
           >
             {uploadMutation.isPending ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -394,29 +267,41 @@ export default function ImageSelectorTab({
             data-testid="image-upload-input"
             onChange={handleUpload}
           />
-          {/* Apply sits with the other image actions, not below the grid, so
-              the grid keeps the dialog's height. The page uses the save bar. */}
-          {!inline && selectedImage && (
-            <Button onClick={handleApply} disabled={pending} size="sm" className="ms-1 h-7 text-xs">
-              {applyMutation.isPending ? (
-                <>
-                  <Loader2 className="size-3.5 animate-spin" />
-                  {t("web.item.dialog.applying")}
-                </>
-              ) : (
-                t(tabConfig.apply)
-              )}
-            </Button>
-          )}
         </div>
       </div>
 
-      {/* Provider filter on its own row only when standalone slot tabs take the first row */}
-      {controlledTab === undefined && providerFilterChips}
+      {/* Provider filter — only useful with more than one source */}
+      {providers.length > 1 && (
+        <div
+          role="group"
+          aria-label={t("web.item.images.filterByProvider")}
+          className="flex shrink-0 flex-wrap items-center gap-1"
+        >
+          {[{ id: null, count: visibleImages.length }, ...providers].map((p) => (
+            <button
+              key={p.id === null ? "all" : `provider:${p.id}`}
+              type="button"
+              aria-pressed={activeProvider === p.id}
+              onClick={() => selectProvider(p.id)}
+              className={cn(
+                "flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                activeProvider === p.id
+                  ? "bg-primary/10 text-primary"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              {p.id === null ? t("web.item.images.allProviders") : p.id.toUpperCase()}
+              <span className="text-muted-foreground font-normal tabular-nums">
+                {numberText(p.count)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Provider errors */}
       {providerErrors && Object.keys(providerErrors).length > 0 && (
-        <div className="flex shrink-0 items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-300">
+        <div className="flex shrink-0 items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-1.5 text-[11px] text-amber-600 dark:text-amber-400">
           <AlertCircle className="size-3.5 shrink-0" />
           <span>
             {t("web.item.images.providerErrors", {
@@ -426,39 +311,14 @@ export default function ImageSelectorTab({
         </div>
       )}
 
-      {/* Refresh error when cached images remain visible */}
-      {isError && data && (
-        <div
-          role="alert"
-          className="border-destructive/30 bg-destructive/10 text-destructive-label flex shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
-        >
-          <span>{t("web.item.images.loadFailed")}</span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={isFetching}
-            onClick={() => void refetch()}
-            className="h-6 px-2 text-xs"
-          >
-            {t("common.tryAgain")}
-          </Button>
-        </div>
-      )}
-
       {/* Image grid */}
-      {isLoading && !data ? (
+      {isLoading ? (
         <div className="flex flex-1 items-center justify-center">
           <Loader2 className="text-muted-foreground size-6 animate-spin" />
         </div>
-      ) : isError && !data ? (
-        <div
-          role="alert"
-          className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
-        >
+      ) : isError ? (
+        <div className="flex flex-1 items-center justify-center">
           <p className="text-muted-foreground text-sm">{t("web.item.images.loadFailed")}</p>
-          <Button size="sm" variant="outline" disabled={isFetching} onClick={() => void refetch()}>
-            {t("common.tryAgain")}
-          </Button>
         </div>
       ) : filteredImages.length === 0 ? (
         <div className="flex flex-1 items-center justify-center">
@@ -470,11 +330,8 @@ export default function ImageSelectorTab({
         <ScrollArea className="min-h-0 flex-1">
           <div
             className={cn(
-              "grid p-0.5 pe-3 pb-1",
-              controlledTab !== undefined ? "gap-3" : "gap-2.5",
-              activeTab === "poster"
-                ? "grid-cols-[repeat(auto-fill,minmax(145px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(168px,1fr))]"
-                : "grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(260px,1fr))]",
+              "grid gap-2 pe-3 pb-1",
+              activeTab === "poster" ? "grid-cols-3 sm:grid-cols-4" : "grid-cols-2 sm:grid-cols-3",
             )}
           >
             {filteredImages.map((img, index) => {
@@ -483,7 +340,6 @@ export default function ImageSelectorTab({
                 isUploadedImage(img) ||
                 img.original_url === currentOriginalUrl ||
                 img.original_url === currentStoredPath;
-              const isLogo = activeTab === "logo";
 
               return (
                 <button
@@ -499,22 +355,13 @@ export default function ImageSelectorTab({
                         : "border-border hover:border-foreground/20",
                   )}
                 >
-                  <div
-                    className={cn(
-                      tabConfig.aspect,
-                      "bg-muted",
-                      isLogo &&
-                        "bg-[repeating-conic-gradient(var(--muted)_0_25%,transparent_0_50%)] bg-[length:16px_16px]",
-                    )}
-                  >
+                  <div className={cn(tabConfig.aspect, "bg-muted")}>
                     <img
                       src={img.url}
                       alt=""
                       loading="lazy"
-                      className={cn(
-                        "absolute inset-0 h-full w-full",
-                        isLogo ? "object-contain p-3" : "object-cover",
-                      )}
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full object-cover"
                       onError={(e) => {
                         e.currentTarget.style.display = "none";
                       }}
@@ -523,7 +370,7 @@ export default function ImageSelectorTab({
 
                   {/* Current indicator */}
                   {isCurrent && (
-                    <div className="bg-primary text-primary-foreground absolute start-1 top-1 flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold">
+                    <div className="bg-primary text-primary-foreground absolute start-1 top-1 flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9px] font-semibold">
                       <Check className="size-2.5" />
                       {t("web.item.images.current")}
                     </div>
@@ -540,7 +387,7 @@ export default function ImageSelectorTab({
                   <div className="absolute end-1 bottom-1">
                     <Badge
                       variant="secondary"
-                      className="bg-black/60 px-1 py-0 text-[0.5625rem] text-white backdrop-blur-sm"
+                      className="bg-black/60 px-1 py-0 text-[9px] text-white backdrop-blur-sm"
                     >
                       {img.provider_id.toUpperCase()}
                     </Badge>
@@ -552,34 +399,21 @@ export default function ImageSelectorTab({
         </ScrollArea>
       )}
 
-      {inline && selectedImage && (
-        <FloatingSaveBar
-          title={item.title}
-          saving={applyMutation.isPending && applyMutation.variables?.request.type === activeTab}
-          disabled={pending}
-          onDiscard={() => setSelectedImage(null)}
-          onSave={handleApply}
-          saveLabel={t(tabConfig.apply)}
-          savingLabel={t("web.item.dialog.applying")}
-        />
+      {/* Apply button */}
+      {selectedImage && (
+        <div className="border-border/50 shrink-0 border-t pt-3">
+          <Button onClick={handleApply} disabled={pending} className="w-full" size="sm">
+            {applyMutation.isPending ? (
+              <>
+                <Loader2 className="size-4 animate-spin" />
+                {t("web.item.dialog.applying")}
+              </>
+            ) : (
+              t(tabConfig.apply)
+            )}
+          </Button>
+        </div>
       )}
-
-      <ConfirmDialog
-        open={pendingOwnTab !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingOwnTab(null);
-        }}
-        title={t("web.shell.unsavedChanges.title")}
-        description={t("web.shell.unsavedChanges.description")}
-        confirmLabel={t("web.shell.unsavedChanges.discard")}
-        variant="destructive"
-        onConfirm={() => {
-          if (!pendingOwnTab) return;
-          const next = pendingOwnTab;
-          setPendingOwnTab(null);
-          switchOwnTab(next);
-        }}
-      />
     </div>
   );
 }

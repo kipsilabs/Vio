@@ -126,10 +126,9 @@ relay claims existing lanes and tracks new ones without requiring a restart.
 - Relay traffic stays off `silo:playback`. Plugin event consumers and
   admin-stats cache invalidation subscribe to that channel, and must not see
   administrator commands.
-- Beside its claim, the holder records whether the lane's player has said hello
-  (`silo:playback:lane-ready:<session_id>`), which the administrator session lists
-  show. The record counts only while the claim names the same replica. Older
-  replicas claim lanes without it, so the lists use the live row for those.
+- Mixed builds during a rolling upgrade keep the single-replica behavior. Older
+  replicas neither claim lanes nor forward requests, so a request that touches
+  an older replica runs locally.
 
 ## Limits
 

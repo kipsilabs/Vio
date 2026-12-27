@@ -86,7 +86,7 @@ export function useTestSubtitleProvider() {
   });
 }
 
-function testSubtitleProvider(provider: string, config: SubtitleProviderTestRequest) {
+export function testSubtitleProvider(provider: string, config: SubtitleProviderTestRequest) {
   return v2("POST /api/v2/admin/subtitle-providers/{provider}/test", {
     path: { provider },
     body: config,

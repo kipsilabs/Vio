@@ -295,7 +295,7 @@ const CHATGPT_TYPE = "chatgpt";
  * new custom endpoint is assumed to serve until the administrator says
  * otherwise.
  */
-function AddAIProviderDialog({
+export function AddAIProviderDialog({
   open,
   onOpenChange,
   types,

@@ -19,7 +19,7 @@ const config: PlayerConfig = {
   apiBaseUrl: "/api/v1",
   getAccessToken: () => "synthetic",
   getProfileId: () => "profile-1",
-  getDeviceHeaders: () => ({ "X-Silo-Device-Id": "synthetic-device" }),
+  getDeviceId: () => "synthetic-device",
 };
 
 function mockProviderStatus(status: Promise<unknown>) {

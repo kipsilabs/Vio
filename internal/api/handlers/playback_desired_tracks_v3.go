@@ -161,12 +161,8 @@ func (h *PlaybackHandler) applyDesiredTracksV3(ctx context.Context, desired *pla
 	if desired == nil || target == nil || request == nil {
 		return false, nil
 	}
-	audio := desired.Audio
-	if alternate := desired.AlternateAudio; alternate != nil && alternate.FileID == target.ID {
-		audio = alternate
-	}
-	if audio != nil && len(target.AudioTracks) > 0 {
-		index := audio.ResolveOn(target)
+	if desired.Audio != nil && len(target.AudioTracks) > 0 {
+		index := desired.Audio.ResolveOn(target)
 		request.AudioTrackIndex = &index
 		request.AudioTrackID = playback.TrackIDV3(target.ID, "audio", index)
 	} else {
@@ -220,24 +216,24 @@ func trackIdentityIndexV3(identity *playback.TrackIdentityV3, file *models.Media
 	return -1
 }
 
-// startIntentV3 records the viewer's selection across version changes.
+// startIntentV3 is what a start asked for on the requested file, captured
+// before any version fallback remaps it.
 type startIntentV3 struct {
-	// Positive only after validating the member and the pending selection.
-	partyRevision int64
-	// An explicit or saved choice stays on the requested file. An automatic
-	// choice may be refined on the version the server selects.
-	audio, alternateAudio *playback.DesiredAudioTrackV3
+	// audioIndex is the audio resolved on the requested file, from the
+	// request or the viewer's preferences.
+	audioIndex int
 	// subtitle is the subtitle the request named, or nil when it named none.
 	subtitle *playback.TrackIdentityV3
 }
 
-// startDesiredTracksV3 records the chosen audio and the subtitle the
-// client asked for or, when it asked for none, the one the plan selected.
+// startDesiredTracksV3 is a new attempt's intent: the audio resolved on the
+// requested file before any version fallback, and the subtitle the client
+// asked for there or, when it asked for none, the one the plan selected.
 func (h *PlaybackHandler) startDesiredTracksV3(ctx context.Context, requestedFile *models.MediaFile, intent startIntentV3, effectiveFile *models.MediaFile, plan *playback.PlanV3, recipe playback.ExecutableRecipeV3) *playback.DesiredTracksV3 {
 	if plan == nil {
 		return nil
 	}
-	desired := &playback.DesiredTracksV3{PlanID: plan.PlanID, Audio: intent.audio, AlternateAudio: intent.alternateAudio}
+	desired := &playback.DesiredTracksV3{PlanID: plan.PlanID, Audio: playback.DesiredAudioFromFile(requestedFile, intent.audioIndex)}
 	subtitleFile, subtitleIndex := requestedFile, trackIdentityIndexV3(intent.subtitle, requestedFile, "subtitle")
 	if intent.subtitle == nil {
 		subtitleFile, subtitleIndex = effectiveFile, trackIdentityIndexV3(plan.SelectedTracks.Subtitle, effectiveFile, "subtitle")
@@ -333,7 +329,6 @@ func (h *PlaybackHandler) updateDesiredTracksV3(ctx context.Context, desired *pl
 		if index := trackIdentityIndexV3(requested.Audio, file, "audio"); index >= 0 && index != trackIdentityIndexV3(current.Audio, file, "audio") {
 			if audio := playback.DesiredAudioFromFile(file, index); audio != nil {
 				next.Audio = audio
-				next.AlternateAudio = nil
 			}
 		}
 	}

@@ -60,12 +60,11 @@ func AudiobookTagRereadResetErr(ctx context.Context) error {
 	return mark.resetErr
 }
 
-// runAudiobookTagRereadReset runs the mark's reset for contentID in tx, and
-// reports whether there was one.
-func runAudiobookTagRereadReset(ctx context.Context, tx pgx.Tx, contentID string) (bool, error) {
+// runAudiobookTagRereadReset runs the mark's reset for contentID in tx.
+func runAudiobookTagRereadReset(ctx context.Context, tx pgx.Tx, contentID string) error {
 	mark, _ := ctx.Value(audiobookTagRereadKey{}).(*audiobookTagReread)
 	if mark == nil || mark.reset == nil || !mark.covers(contentID) {
-		return false, nil
+		return nil
 	}
 	err := mark.reset(ctx, tx)
 	if err != nil {
@@ -73,7 +72,7 @@ func runAudiobookTagRereadReset(ctx context.Context, tx pgx.Tx, contentID string
 		mark.resetErr = err
 		mark.resetMu.Unlock()
 	}
-	return true, err
+	return err
 }
 
 // WithAudiobookLibraryTagReread marks a library scan as an admin's explicit

@@ -87,7 +87,7 @@ export default function CatalogFilterBar({
       );
 
   return (
-    <div data-nav-group="toolbar" className="flex flex-wrap items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       {showMediaScopeSelector ? (
         <Select
           value={state.mediaScope}

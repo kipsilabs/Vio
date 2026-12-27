@@ -2,6 +2,7 @@ package markers
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -50,5 +51,23 @@ func TestContributeLogsSanitizedSubmissionFailure(t *testing.T) {
 		if !strings.Contains(value, "rejected") {
 			t.Fatal("useful diagnostic lost")
 		}
+	}
+}
+
+type failingContributionResolver struct{ err error }
+
+func (r failingContributionResolver) ResolveForFile(context.Context, *models.MediaFile) (ExternalIDs, error) {
+	return ExternalIDs{}, r.err
+}
+
+func TestContributeSanitizesResolverFailure(t *testing.T) {
+	service := newContribService(&fakeSubmitter{id: "introdb"}, fakeConfig{}, &fakeRecorder{})
+	service.resolver = failingContributionResolver{errors.New("resolve failed: password=FAKE_FIXTURE_VALUE")}
+	_, err := service.ContributeFile(t.Context(), newContribFile(), ContributeOptions{})
+	if err == nil {
+		t.Fatal("missing resolver failure")
+	}
+	if strings.Contains(err.Error(), "FAKE_FIXTURE_VALUE") || !strings.Contains(err.Error(), "resolve failed") {
+		t.Fatal("resolver diagnostic was not sanitized")
 	}
 }

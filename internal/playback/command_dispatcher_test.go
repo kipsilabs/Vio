@@ -8,21 +8,21 @@ import (
 type dispatchTestConn struct {
 	mu       sync.Mutex
 	messages []any
-	// written, when set, receives a signal after each message.
-	written chan struct{}
 }
 
 func (c *dispatchTestConn) WriteJSON(v any) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.messages = append(c.messages, v)
-	c.mu.Unlock()
-	if c.written != nil {
-		select {
-		case c.written <- struct{}{}:
-		default:
-		}
-	}
 	return nil
+}
+
+// sent is the safe reader for tests where a command is dispatched from a
+// background goroutine rather than inline.
+func (c *dispatchTestConn) sent() []any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]any(nil), c.messages...)
 }
 
 // startPlaybackTestSession starts a session and fails the test on error.

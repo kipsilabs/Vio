@@ -15,9 +15,6 @@ export async function lookupPublicInvitation(token: string, signal: AbortSignal)
     signal,
     retryAuthentication: false,
   });
-  // Older nodes return neither flag during a rolling upgrade. Only the
-  // password form existed there. Acceptance still enforces server policy.
-  const legacy = result?.password_join === undefined && result?.app_join === undefined;
   if (
     !result ||
     typeof result.email !== "string" ||
@@ -28,13 +25,11 @@ export async function lookupPublicInvitation(token: string, signal: AbortSignal)
     typeof result.inviter_name !== "string" ||
     typeof result.show_tour !== "boolean" ||
     typeof result.acceptance_available !== "boolean" ||
-    (!legacy &&
-      (typeof result.password_join !== "boolean" || typeof result.app_join !== "boolean")) ||
     typeof result.expires_at !== "string"
   ) {
     throw new V2TransportError("lookupInvitation", 200, "Invalid invitation response");
   }
-  return legacy ? { ...result, password_join: true, app_join: false } : result;
+  return result;
 }
 
 /**

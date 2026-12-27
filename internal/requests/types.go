@@ -37,9 +37,11 @@ const StatusFailed Status = "failed" // target-only status; requests use outcome
 type Outcome string
 
 const (
-	OutcomeActive    Outcome = "active"
-	OutcomeDeclined  Outcome = "declined"
-	OutcomeCancelled Outcome = "cancelled"
+	OutcomeActive   Outcome = "active"
+	OutcomeDeclined Outcome = "declined"
+	// The stored and wire value is the contract's and the database check
+	// constraint's spelling; a rename needs a migration and a client release.
+	OutcomeCancelled Outcome = "cancelled" //nolint:misspell // persisted contract value.
 	OutcomeFailed    Outcome = "failed"
 )
 
@@ -193,11 +195,9 @@ const (
 )
 
 type Viewer struct {
-	GrantedAppKeyID string `json:"-"`
-	GrantedAppName  string `json:"-"`
-	UserID          int
-	ProfileID       string
-	IsAdmin         bool
+	UserID    int
+	ProfileID string
+	IsAdmin   bool
 }
 
 type Settings struct {
@@ -215,7 +215,9 @@ type Settings struct {
 }
 
 type FeatureStatus struct {
-	RequestsEnabled bool `json:"requests_enabled"`
+	ReleaseDateOverrides bool `json:"release_date_overrides"`
+	NeedsReleaseMetadata bool `json:"needs_release_metadata"`
+	RequestsEnabled      bool `json:"requests_enabled"`
 	// RatingRestrictionsEnforced advertises that discovery/search results are
 	// filtered by the profile's max content rating and that over-ceiling
 	// detail (404) and create (403) requests are rejected. Additive v1
@@ -258,8 +260,6 @@ type EffectivePolicy struct {
 }
 
 type Request struct {
-	GrantedAppKeyID      string    `json:"-"`
-	GrantedAppName       string    `json:"-"`
 	ID                   string    `json:"id"`
 	Provider             string    `json:"provider"`
 	MediaType            MediaType `json:"media_type"`
@@ -309,10 +309,6 @@ type Request struct {
 	// season's episode counts once the series is in the library.
 	Seasons        []int            `json:"-"`
 	SeasonProgress []SeasonProgress `json:"-"`
-	// SeasonDetails describe the requested seasons as TMDB had them when the
-	// request was made (see SeasonDetail); empty for whole-series requests
-	// and requests from before they were kept.
-	SeasonDetails []SeasonDetail `json:"-"`
 	// Followers are the profiles, other than the requester's, that asked to be
 	// told when the title is available; loaded for the fulfilled notification.
 	Followers []Follower `json:"-"`
@@ -526,10 +522,6 @@ type MediaDetail struct {
 }
 
 type CreateRequestInput struct {
-	// CatalogSeason binds a card offer to the catalog rows checked at insert.
-	// Only the catalog adapter sets it. Discovery requests have no local subject.
-	CatalogSeason *SeasonRequestTitle `json:"-"`
-
 	MediaType    MediaType `json:"media_type"`
 	TMDBID       int       `json:"tmdb_id"`
 	TVDBID       *int      `json:"tvdb_id,omitempty"`
@@ -574,12 +566,8 @@ type ListFilter struct {
 	// service sets it for a profile blocked from requests; no client input
 	// reaches it.
 	RequestedByProfileID string
-	// AvailableCandidates narrows the list to requests whose state can be
-	// available: completed ones, and season requests past pending, which
-	// turn available once their seasons are in (Request.State).
-	AvailableCandidates bool
-	Limit               int
-	Offset              int
+	Limit                int
+	Offset               int
 }
 
 // AdminView groups the admin queue by what an admin does next.

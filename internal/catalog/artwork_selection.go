@@ -34,7 +34,6 @@ const (
 	artworkLogoSourceColumn     = "logo_source_path"
 	artworkPosterThumbColumn    = "poster_thumbhash"
 	artworkBackdropThumbColumn  = "backdrop_thumbhash"
-	artworkItemsTable           = "media_items"
 )
 
 // ErrUnsupportedArtworkSelection reports a target/image-type combination that
@@ -121,8 +120,8 @@ func (t *ArtworkRevisionTracker) TrackArtworkRevision(ctx context.Context, origi
 }
 
 // ArtworkSelection describes a manually selected, already-cached artwork
-// revision. PublishArtworkSelection makes the database pointer and the lock of
-// the slot it fills visible atomically, then schedules the displaced revision for delayed cleanup.
+// revision. PublishArtworkSelection makes the database pointer and image lock
+// visible atomically, then schedules the displaced revision for delayed cleanup.
 type ArtworkSelection struct {
 	TargetType      string
 	TargetContentID string
@@ -138,7 +137,7 @@ type ArtworkSelection struct {
 // to a real artwork column, so handlers can reject unsupported requests before
 // downloading or uploading anything.
 func ValidateArtworkSelectionTarget(targetType, imageType string) error {
-	_, err := artworkTargetColumns(
+	_, _, _, _, _, err := artworkTargetColumns(
 		strings.ToLower(strings.TrimSpace(targetType)),
 		strings.ToLower(strings.TrimSpace(imageType)),
 	)
@@ -146,8 +145,7 @@ func ValidateArtworkSelectionTarget(targetType, imageType string) error {
 }
 
 // PublishArtworkSelection atomically changes the selected artwork, records its
-// source, locks that one slot against automatic image refreshes on the row
-// that shows it, and queues the old immutable revision
+// source, locks automatic image refreshes, and queues the old immutable revision
 // for reference-aware garbage collection after a grace period.
 func (s *DetailService) PublishArtworkSelection(ctx context.Context, selection ArtworkSelection) error {
 	if s == nil || s.itemRepo == nil || s.itemRepo.pool == nil {
@@ -173,46 +171,62 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 	selection.TargetType = strings.ToLower(strings.TrimSpace(selection.TargetType))
 	selection.ImageType = strings.ToLower(strings.TrimSpace(selection.ImageType))
 	selection.TargetContentID = strings.TrimSpace(selection.TargetContentID)
+	selection.ParentContentID = strings.TrimSpace(selection.ParentContentID)
 	selection.StoredPath = strings.TrimSpace(selection.StoredPath)
 	if selection.TargetContentID == "" || selection.StoredPath == "" {
 		return fmt.Errorf("catalog: artwork target and stored path are required")
 	}
 
-	slot, err := artworkTargetColumns(selection.TargetType, selection.ImageType)
+	table, pathColumn, sourceColumn, thumbhashColumn, notFound, err := artworkTargetColumns(selection.TargetType, selection.ImageType)
 	if err != nil {
 		return err
 	}
 
 	var previousPath string
-	selectSQL := fmt.Sprintf("SELECT COALESCE(%s, '') FROM %s WHERE content_id = $1 FOR UPDATE", slot.pathColumn, slot.table)
+	selectSQL := fmt.Sprintf("SELECT COALESCE(%s, '') FROM %s WHERE content_id = $1 FOR UPDATE", pathColumn, table)
 	if err := tx.QueryRow(ctx, selectSQL, selection.TargetContentID).Scan(&previousPath); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return slot.notFound
+			return notFound
 		}
 		return fmt.Errorf("catalog: lock artwork target: %w", err)
 	}
 
-	// The pointer and the slot's lock change in one statement on the row
-	// locked above, so a refresh upsert of that row sees both or neither.
 	setThumbhash := ""
-	args := []any{selection.StoredPath, selection.SourcePath, selection.TargetContentID, slot.lockField}
-	if slot.thumbhashColumn != "" {
-		setThumbhash = fmt.Sprintf(", %s = $5", slot.thumbhashColumn)
+	args := []any{selection.StoredPath, selection.SourcePath, selection.TargetContentID}
+	if thumbhashColumn != "" {
+		setThumbhash = fmt.Sprintf(", %s = $4", thumbhashColumn)
 		args = append(args, selection.Thumbhash)
 	}
 	updateSQL := fmt.Sprintf(`
 		UPDATE %s
-		SET %s = $1, %s = $2%s,
-			locked_fields = CASE
-				WHEN $4 = ANY(COALESCE(locked_fields, '{}'::integer[])) THEN COALESCE(locked_fields, '{}'::integer[])
-				ELSE array_append(COALESCE(locked_fields, '{}'::integer[]), $4)
-			END,
-			updated_at = NOW()
-		WHERE content_id = $3`, slot.table, slot.pathColumn, slot.sourceColumn, setThumbhash)
+		SET %s = $1, %s = $2%s, updated_at = NOW()
+		WHERE content_id = $3`, table, pathColumn, sourceColumn, setThumbhash)
 	if _, err := tx.Exec(ctx, updateSQL, args...); err != nil {
 		return fmt.Errorf("catalog: publish artwork pointer: %w", err)
 	}
-	if err := dropReplacedArtworkCacheJob(ctx, tx, slot, selection); err != nil {
+
+	lockContentID := selection.TargetContentID
+	if selection.TargetType == artworkTargetSeason || selection.TargetType == artworkTargetEpisode {
+		lockContentID = selection.ParentContentID
+	}
+	if lockContentID == "" {
+		return fmt.Errorf("catalog: parent content ID is required for %s artwork", selection.TargetType)
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE media_items
+		SET locked_fields = CASE
+				WHEN $2 = ANY(COALESCE(locked_fields, '{}'::integer[])) THEN COALESCE(locked_fields, '{}'::integer[])
+				ELSE array_append(COALESCE(locked_fields, '{}'::integer[]), $2)
+			END,
+			updated_at = NOW()
+		WHERE content_id = $1`, lockContentID, selection.LockField)
+	if err != nil {
+		return fmt.Errorf("catalog: lock manual artwork: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrItemNotFound
+	}
+	if err := dropReplacedArtworkCacheJob(ctx, tx, artworkCacheTarget(selection.TargetType), selection); err != nil {
 		return err
 	}
 	// The selected revision is referenced by construction once this transaction
@@ -230,6 +244,18 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 	return nil
 }
 
+// artworkCacheTarget names the image cache job target_type for a selection target.
+func artworkCacheTarget(targetType string) string {
+	switch targetType {
+	case artworkTargetSeason:
+		return artworkTargetSeason
+	case artworkTargetEpisode:
+		return artworkTargetEpisode
+	default:
+		return artworkCacheTargetItem
+	}
+}
+
 // dropReplacedArtworkCacheJob deletes the slot's image cache job when it is for
 // a source other than the one just published. The queue keeps one job per slot,
 // and one that succeeded tells a later enqueue of the same source that the slot
@@ -238,12 +264,12 @@ func PublishArtworkSelectionInTx(ctx context.Context, tx pgx.Tx, selection Artwo
 // finished job would keep the picked image on screen. Deleting a running job
 // also keeps its worker, which finishes only a job it still holds, from
 // recording that success after this transaction.
-func dropReplacedArtworkCacheJob(ctx context.Context, tx pgx.Tx, slot artworkSlot, selection ArtworkSelection) error {
+func dropReplacedArtworkCacheJob(ctx context.Context, tx pgx.Tx, cacheTarget string, selection ArtworkSelection) error {
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM metadata_image_cache_jobs
 		WHERE target_type = $1 AND target_content_id = $2 AND image_type = $3 AND target_language = ''
 		  AND source_path <> $4`,
-		slot.cacheTarget, selection.TargetContentID, selection.ImageType, strings.TrimSpace(selection.SourcePath)); err != nil {
+		cacheTarget, selection.TargetContentID, selection.ImageType, strings.TrimSpace(selection.SourcePath)); err != nil {
 		return fmt.Errorf("catalog: drop replaced artwork cache job: %w", err)
 	}
 	return nil
@@ -324,16 +350,10 @@ func upsertArtworkRevision(
 func lockedArtworkAssignments(table, lockedSQL string, columns ...string) string {
 	assignments := make([]string, len(columns))
 	for i, column := range columns {
-		assignments[i] = column + " = " + lockedArtworkExpression(table, lockedSQL, column, columns[0])
+		assignments[i] = fmt.Sprintf("%[3]s = CASE WHEN %[2]s AND COALESCE(%[1]s.%[4]s, '') <> '' THEN %[1]s.%[3]s ELSE EXCLUDED.%[3]s END",
+			table, lockedSQL, column, columns[0])
 	}
 	return strings.Join(assignments, ",\n\t\t\t")
-}
-
-// lockedArtworkExpression is the value the conflict update gives column of the
-// slot whose path column is pathColumn; see lockedArtworkAssignments.
-func lockedArtworkExpression(table, lockedSQL, column, pathColumn string) string {
-	return fmt.Sprintf("CASE WHEN %[2]s AND COALESCE(%[1]s.%[4]s, '') <> '' THEN %[1]s.%[3]s ELSE EXCLUDED.%[3]s END",
-		table, lockedSQL, column, pathColumn)
 }
 
 // imagesLockedSQL holds when the locked_fields column named by lockedFields
@@ -342,25 +362,12 @@ func imagesLockedSQL(lockedFields string) string {
 	return fmt.Sprintf("%d = ANY(%s)", fieldImagesLocked, lockedFields)
 }
 
-// itemSlotLockedSQL holds when an item's slot, named by its lock field, keeps
-// its image: the slot's own lock or FieldImages is set in the locked_fields
-// column named by lockedFields.
-func itemSlotLockedSQL(lockedFields string, slotField int) string {
-	return fmt.Sprintf("(%s OR %d = ANY(%s))", imagesLockedSQL(lockedFields), slotField, lockedFields)
-}
-
 // seriesImagesLockedSQL holds when the series of the table row being written
-// has FieldImages locked, which locks every season and episode image.
+// has FieldImages locked, which is where an admin pick of a season poster or
+// episode still sets the lock.
 func seriesImagesLockedSQL(table string) string {
 	return fmt.Sprintf("EXISTS (SELECT 1 FROM media_items WHERE content_id = %s.series_id AND %s)",
 		table, imagesLockedSQL("media_items.locked_fields"))
-}
-
-// childSlotLockedSQL holds when a season's or episode's slot, named by its
-// lock field, keeps its image: the row has the slot locked, which is where an
-// admin pick sets it, or its series has FieldImages locked.
-func childSlotLockedSQL(table string, slotField int) string {
-	return fmt.Sprintf("(%d = ANY(%s.locked_fields) OR %s)", slotField, table, seriesImagesLockedSQL(table))
 }
 
 // artworkUpsertTxOptions runs a season or episode upsert at READ COMMITTED, so
@@ -369,11 +376,11 @@ var artworkUpsertTxOptions = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 
 // lockArtworkRowsForUpsert locks the existing rows a season or episode upsert
 // is about to update, in content-id order, and returns their content IDs; query
-// selects content_id. PublishArtworkSelection changes a season or episode
-// row's artwork and its slot lock in one statement under the row's lock, so
-// once these locks are held, the next statement's snapshot either includes a
-// publication of these rows or none can commit until the upsert does. Rows are
-// locked as the upsert would lock them anyway, child before series.
+// selects content_id. PublishArtworkSelection changes a season or episode row
+// and its series' images lock in one transaction, so once these locks are
+// held, the next statement's snapshot either includes a publication of these
+// rows or none can commit until the upsert does. Rows are locked as the upsert
+// would lock them anyway, child before series.
 //
 // A row another writer creates after this query is not covered, so the upsert
 // passes each row it updated (rather than inserted) to checkArtworkRowLocked.
@@ -438,41 +445,34 @@ func compactArtworkObjectKeys(keys []string) []string {
 	return result
 }
 
-// artworkSlot is the table, columns and lock of one artwork slot, and the
-// target type its image cache jobs carry.
-type artworkSlot struct {
-	cacheTarget                                      string
-	table, pathColumn, sourceColumn, thumbhashColumn string
-	lockField                                        int
-	notFound                                         error
-}
-
-// artworkTargetColumns maps a selection target to its artwork slot. Season
+// artworkTargetColumns maps a selection target to its artwork columns. Season
 // and episode rows have dedicated tables; every other catalog item type
 // (movie, series, audiobook, ebook, manga, ...) stores artwork on its
 // media_items row.
-func artworkTargetColumns(targetType, imageType string) (artworkSlot, error) {
+func artworkTargetColumns(targetType, imageType string) (table, pathColumn, sourceColumn, thumbhashColumn string, notFound error, err error) {
 	switch targetType {
 	case artworkTargetSeason:
 		switch imageType {
 		case artworkImagePoster:
-			return artworkSlot{artworkTargetSeason, "seasons", artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, fieldPosterLocked, ErrSeasonNotFound}, nil
+			return "seasons", artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, ErrSeasonNotFound, nil
 		case artworkImageBackdrop:
-			return artworkSlot{artworkTargetSeason, "seasons", artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, fieldBackdropLocked, ErrSeasonNotFound}, nil
+			return "seasons", artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, ErrSeasonNotFound, nil
 		}
 	case artworkTargetEpisode:
 		if imageType == artworkImageStill {
-			return artworkSlot{artworkTargetEpisode, "episodes", "still_path", "still_source_path", "still_thumbhash", fieldStillLocked, ErrEpisodeNotFound}, nil
+			return "episodes", "still_path", "still_source_path", "still_thumbhash", ErrEpisodeNotFound, nil
 		}
 	default:
+		table = "media_items"
+		notFound = ErrItemNotFound
 		switch imageType {
 		case artworkImagePoster:
-			return artworkSlot{artworkCacheTargetItem, artworkItemsTable, artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, fieldPosterLocked, ErrItemNotFound}, nil
+			return table, artworkPosterPathColumn, artworkPosterSourceColumn, artworkPosterThumbColumn, notFound, nil
 		case artworkImageBackdrop:
-			return artworkSlot{artworkCacheTargetItem, artworkItemsTable, artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, fieldBackdropLocked, ErrItemNotFound}, nil
+			return table, artworkBackdropPathColumn, artworkBackdropSourceColumn, artworkBackdropThumbColumn, notFound, nil
 		case artworkImageLogo:
-			return artworkSlot{artworkCacheTargetItem, artworkItemsTable, artworkLogoPathColumn, artworkLogoSourceColumn, "", fieldLogoLocked, ErrItemNotFound}, nil
+			return table, artworkLogoPathColumn, artworkLogoSourceColumn, "", notFound, nil
 		}
 	}
-	return artworkSlot{}, fmt.Errorf("%w: %s does not accept %q images", ErrUnsupportedArtworkSelection, targetType, imageType)
+	return "", "", "", "", nil, fmt.Errorf("%w: %s does not accept %q images", ErrUnsupportedArtworkSelection, targetType, imageType)
 }

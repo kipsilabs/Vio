@@ -91,12 +91,10 @@ func loadPackages(root string, fset *token.FileSet) ([]*packages.Package, error)
 	// The router packages are loaded by name beside the module so the
 	// registration signatures (routerKind's method-set check) come from the
 	// packages themselves, whether or not anything in the module imports them.
-	// LoadAllSyntax includes NeedFiles, which populates IgnoredFiles: the files
-	// the build context left out, which ignoredSources refuses. It also reads
-	// dependencies from source. LoadSyntax would compile the whole module first
-	// to get their types, which takes far longer after a change.
+	// LoadSyntax includes NeedFiles, which populates IgnoredFiles: the files
+	// the build context left out, which ignoredSources refuses.
 	return packages.Load(&packages.Config{
-		Mode: packages.LoadAllSyntax | packages.NeedModule,
+		Mode: packages.LoadSyntax | packages.NeedModule,
 		Dir:  root,
 		Fset: fset,
 		Env:  productionEnv(),

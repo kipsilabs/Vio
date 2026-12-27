@@ -1,9 +1,12 @@
 package playback
 
-import (
-	"errors"
-	"fmt"
-)
+import "errors"
+
+// ErrSegmentIncomplete means a segment name exists with bytes but they are not
+// (yet) a whole segment: a writer is still filling it, or truncated it and has
+// not finished rewriting it. It is transient and retryable, and it must never
+// reach a client as a 200 body.
+var ErrSegmentIncomplete = errors.New("segment is not complete yet")
 
 // Sentinel errors for playback operations.
 var (
@@ -15,21 +18,16 @@ var (
 	// ErrPlaybackNotAllowed is the generic policy admission denial: a denial
 	// without a recognized concurrency-limit code (e.g. an admin custom
 	// override, or a failed policy evaluation) must not masquerade as one.
-	ErrPlaybackNotAllowed = errors.New("playback not allowed by policy")
-	ErrFileNotFound       = errors.New("media file not found")
-	ErrTranscodeFailed    = errors.New("transcode process failed")
-	ErrSegmentNotFound    = errors.New("segment not found")
-	ErrManifestNotReady   = errors.New("manifest not ready")
-	// ErrPastEndOfStream reports a video segment after the media's last one,
-	// which the session learns when an FFmpeg reads its input to the end. No
-	// generation writes it. It wraps ErrSegmentNotFound, so a caller that does
-	// not answer it (TranscodeSession.ServePastEndOfStream) still answers not
-	// found.
-	ErrPastEndOfStream = fmt.Errorf("past the end of the stream: %w", ErrSegmentNotFound)
+	ErrPlaybackNotAllowed        = errors.New("playback not allowed by policy")
+	ErrFileNotFound              = errors.New("media file not found")
+	ErrTranscodeFailed           = errors.New("transcode process failed")
+	ErrSegmentNotFound           = errors.New("segment not found")
+	ErrSubtitleRenditionNotFound = errors.New("subtitle rendition not found")
+	ErrSegmentStalled            = errors.New("segment production stalled")
+	ErrSubtitleWarmCanceled      = errors.New("subtitle warm canceled by playback")
+	ErrManifestNotReady          = errors.New("manifest not ready")
 	// ErrManifestQueryTooLong rejects a playlist request whose query is longer
-	// than maxManifestQueryBytes, or would make the playlist larger than
-	// maxManifestBytes. Retrying the request or moving the transcode cannot
-	// help: answer a 400.
+	// than maxManifestQueryBytes.
 	ErrManifestQueryTooLong = errors.New("playlist request query too long")
 	// ErrAdmissionDeciderTimeout reports that the optional policy hook exceeded its deadline.
 	ErrAdmissionDeciderTimeout = errors.New("admission decider timed out")
@@ -54,4 +52,34 @@ var (
 	// means limits could not be evaluated at all, so callers may choose to fail
 	// open rather than treat the session as over its (unknown) cap.
 	ErrLimitProviderUnavailable = errors.New("session limit provider unavailable")
+	// ErrVirtualSourceDemuxFailed reports that a transcode session's source
+	// produced repeated input demux I/O failures and the candidate was stamped
+	// known-bad. A restart must not rebuild the same bad transport; the caller
+	// rotates to another candidate on the next failure recovery.
+	ErrVirtualSourceDemuxFailed = errors.New("virtual source produced repeated demux failures")
+	// ErrSourceDecodeRejected reports that a transcode generation was revoked
+	// after its decoder rejected the source with no usable video produced.
+	// Segment and manifest waits return it instead of burning their full
+	// timeout, and restarts refuse with it: rebuilding the same undecodable
+	// bytes can never succeed, so the caller rotates to another candidate.
+	ErrSourceDecodeRejected = errors.New("transcode source rejected by video decoder")
+	// ErrTranscodeNoVideoFrames reports a video encode generation that muxed
+	// playable-looking segments without decoding a single frame. Segment
+	// existence alone cannot tell that apart from healthy output, so a start
+	// used to declare such a plan ready and leave the client waiting for a
+	// first frame that never came. The verdict is per generation: unlike
+	// ErrSourceDecodeRejected it does not indict the source bytes, only this
+	// execution path's decode, so the caller advances to another path.
+	ErrTranscodeNoVideoFrames = errors.New("transcode muxed segments with no video frames")
+	// ErrStaleSegmentGeneration reports a segment or range request carrying a
+	// generation token that names neither the live generation nor a retained
+	// one. The bytes the URL was minted against no longer exist, so serving the
+	// current generation's same-numbered bytes would silently mix generations;
+	// the caller rejects the read and the client reloads the manifest.
+	ErrStaleSegmentGeneration = errors.New("segment generation is stale")
+	// ErrSegmentRecoverySuperseded reports that a segment wait or restart was
+	// issued for a target a newer seek has replaced. The viewer moved on, so
+	// the old target must not restart FFmpeg; the request answers the
+	// stale-generation verdict and the client follows the newest playlist.
+	ErrSegmentRecoverySuperseded = errors.New("segment recovery request superseded")
 )

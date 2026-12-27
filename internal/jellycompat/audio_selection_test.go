@@ -8,15 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 	"github.com/Silo-Server/silo-server/internal/transcodenode"
@@ -24,6 +21,8 @@ import (
 
 type testCompatSessionManager struct {
 	sessions            map[string]*playback.Session
+	startErr            error
+	detached            []compatDetachedEnd
 	audioTrackCalls     []compatAudioTrackCall
 	progressCalls       int
 	progressUpdates     []compatProgressCall
@@ -31,24 +30,11 @@ type testCompatSessionManager struct {
 	startCalls          int
 	beginTransportCalls []string
 	endTransportCalls   []string
-	// detached records FinishDetached snapshots with their end reason.
-	detached []compatDetachedEnd
-	// startErr fails StartSession.
-	startErr error
-	// delivered records the segments TouchPlayback was told about.
-	deliveredMu sync.Mutex
-	delivered   []int
-	// positionReports records the reports TouchPosition was told about.
-	positionReports []playback.PositionReport
 }
 
 type compatDetachedEnd struct {
-	session playback.Session
-	reason  string
-}
-
-func (m *testCompatSessionManager) FinishDetached(ctx context.Context, s playback.Session) {
-	m.detached = append(m.detached, compatDetachedEnd{session: s, reason: playback.EndReasonFromContext(ctx)})
+	session *playback.Session
+	reason  playback.PlaybackEndReason
 }
 
 type compatAudioTrackCall struct {
@@ -98,6 +84,10 @@ func (m *testCompatSessionManager) StartSession(userID int, profileID string, fi
 	return session, nil
 }
 
+func (m *testCompatSessionManager) FinishDetached(ctx context.Context, session playback.Session) {
+	m.detached = append(m.detached, compatDetachedEnd{session: &session, reason: playback.EndReasonReplaced})
+}
+
 func (m *testCompatSessionManager) MarkStopReported(sessionID string) error {
 	if m.sessions != nil {
 		session, ok := m.sessions[sessionID]
@@ -126,16 +116,6 @@ func (m *testCompatSessionManager) UpdateProgress(sessionID string, position flo
 		session.StopReported = false
 	}
 	return nil
-}
-
-func (m *testCompatSessionManager) TouchPlayback(_ string, segment int) {
-	m.deliveredMu.Lock()
-	defer m.deliveredMu.Unlock()
-	m.delivered = append(m.delivered, segment)
-}
-
-func (m *testCompatSessionManager) TouchPosition(_ string, report playback.PositionReport) {
-	m.positionReports = append(m.positionReports, report)
 }
 
 func (m *testCompatSessionManager) BeginTransport(sessionID string) error {
@@ -212,11 +192,10 @@ func (m *testCompatSessionManager) SetTranscodeStreamDetails(sessionID, targetVi
 
 type testCompatFileResolver struct {
 	file *models.MediaFile
-	err  error
 }
 
 func (r testCompatFileResolver) GetByID(context.Context, int) (*models.MediaFile, error) {
-	return r.file, r.err
+	return r.file, nil
 }
 
 func writeCompatTestFFmpeg(t *testing.T) string {
@@ -225,7 +204,7 @@ func writeCompatTestFFmpeg(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "fake-ffmpeg.sh")
 	script := "#!/bin/sh\n" +
 		"case \"$2\" in\n" +
-		"  -bsfs|-filters) exit 0;;\n" +
+		"  -bsfs) exit 0;;\n" +
 		"  -encoders) printf ' A....D aac AAC\\n'; exit 0;;\n" +
 		"esac\n" +
 		"case \" $* \" in\n" +
@@ -268,33 +247,38 @@ func testCompatSource(codec *ResourceIDCodec, version catalog.FileVersion) Playb
 	}
 }
 
-func TestPlaybackInfoRequest_DecodesLenientStreamIndexes(t *testing.T) {
-	// Jellyfin reads an empty string as an unset nullable number, and Jellyfin
-	// Web sends "SubtitleStreamIndex":"" when Play starts from a series page.
-	describe := func(v compatIntValue) string {
-		if index, ok := v.get(); ok {
-			return strconv.Itoa(index)
-		}
-		return "unset"
+func TestBuildPlaybackSource_SeedsRequestedAudioStreamIndex(t *testing.T) {
+	handler := &PlaybackHandler{codec: NewResourceIDCodec()}
+	version := testCompatVersion()
+	requestedAudioStreamIndex := len(version.VideoTracks) + 1
+
+	source := handler.buildPlaybackSource(
+		"route-1",
+		"play-1",
+		version,
+		DeviceProfile{},
+		playbackInfoRequest{AudioStreamIndex: compatIntValuePtr(requestedAudioStreamIndex)},
+		true,
+	)
+
+	if source.SelectedAudioStreamIndex == nil {
+		t.Fatal("expected selected audio stream index")
 	}
-	for _, tc := range []struct {
-		body, audio, subtitle string
-	}{
-		{body: `{"AudioStreamIndex":"1"}`, audio: "1", subtitle: "unset"},
-		{body: `{"AudioStreamIndex":1,"SubtitleStreamIndex":"3"}`, audio: "1", subtitle: "3"},
-		{body: `{"AudioStreamIndex":0,"SubtitleStreamIndex":null}`, audio: "0", subtitle: "unset"},
-		{body: `{"AudioStreamIndex":" ","SubtitleStreamIndex":""}`, audio: "unset", subtitle: "unset"},
-	} {
-		var req playbackInfoRequest
-		if err := json.Unmarshal([]byte(tc.body), &req); err != nil {
-			t.Fatalf("%s: unmarshal playback request: %v", tc.body, err)
-		}
-		if got := describe(req.AudioStreamIndex); got != tc.audio {
-			t.Errorf("%s: AudioStreamIndex = %s, want %s", tc.body, got, tc.audio)
-		}
-		if got := describe(req.SubtitleStreamIndex); got != tc.subtitle {
-			t.Errorf("%s: SubtitleStreamIndex = %s, want %s", tc.body, got, tc.subtitle)
-		}
+	if got := *source.SelectedAudioStreamIndex; got != requestedAudioStreamIndex {
+		t.Fatalf("SelectedAudioStreamIndex = %d, want %d", got, requestedAudioStreamIndex)
+	}
+}
+
+func TestPlaybackInfoRequest_AcceptsStringAudioStreamIndex(t *testing.T) {
+	var req playbackInfoRequest
+	if err := json.Unmarshal([]byte(`{"AudioStreamIndex":"1"}`), &req); err != nil {
+		t.Fatalf("unmarshal playback request: %v", err)
+	}
+	if req.AudioStreamIndex == nil {
+		t.Fatal("expected audio stream index")
+	}
+	if got := req.AudioStreamIndex.value; got != 1 {
+		t.Fatalf("AudioStreamIndex = %d, want 1", got)
 	}
 }
 
@@ -326,7 +310,7 @@ func TestHandlePlaybackReport_UpdatesSelectedAudioStreamAndUpstreamTrack(t *test
 	handler := &PlaybackHandler{
 		playbackStore: playbackStore,
 		sessionMgr:    sessionMgr,
-		tm:            keyedTranscodeManager(),
+		tm:            playback.NewTranscodeManager(),
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Progress", strings.NewReader(`{"PlaySessionId":"play-1","MediaSourceId":"`+source.ID+`","AudioStreamIndex":2,"PositionTicks":30000000}`))
@@ -357,6 +341,174 @@ func TestHandlePlaybackReport_UpdatesSelectedAudioStreamAndUpstreamTrack(t *test
 	}
 	if got := sessionMgr.audioTrackCalls[0].method; got != playback.PlayRemux {
 		t.Fatalf("upstream play method = %q, want %q", got, playback.PlayRemux)
+	}
+}
+
+func TestHandlePlaybackReportRetriesRejectedLocalSurroundSelectionWithoutMutation(t *testing.T) {
+	version := testCompatVersion()
+	version.AudioTracks[0].Channels = 2
+	version.AudioTracks[1].Channels = 6
+	source := testCompatSource(NewResourceIDCodec(), version)
+	source.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks))
+	inputPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(inputPath, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode",
+		MediaSources: []PlaybackMediaSource{source},
+	})
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode, BasePlayMethod: playback.PlayTranscode},
+	}}
+	handler := &PlaybackHandler{
+		playbackStore: store,
+		sessionMgr:    manager,
+		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: inputPath}},
+		TranscodeDir:  t.TempDir(),
+		FFmpegPath:    writeCompatTestFFmpeg(t),
+		HWAccel:       playback.HWAccelNone,
+		tm:            playback.NewTranscodeManager(),
+	}
+	transcodeSession, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transcodeSession.Close() })
+	var probes int
+	handler.compatAudioRegistryProbe = func(context.Context, string, tonemap.Capabilities) (*playback.TransformationRegistryV3, error) {
+		probes++
+		return playback.NewTransformationRegistryV3(nil), context.DeadlineExceeded
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		req := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Progress", strings.NewReader(`{"PlaySessionId":"play-1","MediaSourceId":"`+source.ID+`","AudioStreamIndex":2}`))
+		req = req.WithContext(context.WithValue(req.Context(), compatSessionKey, &Session{Token: "token-1"}))
+		recorder := httptest.NewRecorder()
+		handler.HandleSessionPlayingProgress(recorder, req)
+		if recorder.Code != http.StatusNoContent {
+			t.Fatalf("attempt %d status = %d body %s", attempt, recorder.Code, recorder.Body.String())
+		}
+	}
+	if probes != 2 {
+		t.Fatalf("capability probes = %d, want identical report retried", probes)
+	}
+	persisted, _ := store.Get("play-1")
+	if got := *persisted.MediaSources[0].SelectedAudioStreamIndex; got != len(version.VideoTracks) {
+		t.Fatalf("persisted stream index = %d, want original stereo", got)
+	}
+	if len(manager.audioTrackCalls) != 0 || manager.sessions["upstream-1"].AudioTrackIndex != 0 {
+		t.Fatalf("upstream selection mutated: calls %#v session %#v", manager.audioTrackCalls, manager.sessions["upstream-1"])
+	}
+	if opts := transcodeSession.Opts(); opts.AudioTrackIndex != 0 || opts.SourceAudioChannels != 0 {
+		t.Fatalf("live opts = track %d channels %d, want original stereo", opts.AudioTrackIndex, opts.SourceAudioChannels)
+	}
+}
+
+func TestApplyCompatAudioSelectionRejectsUnsupportedLocalHLSRemuxAudioCopy(t *testing.T) {
+	version := testCompatVersion()
+	version.VideoTracks[0].Codec = "hevc"
+	version.VideoTracks[0].DVProfile = 8
+	version.AudioTracks[0].Codec = "eac3"
+	version.AudioTracks[1].Codec = "dts"
+	defaultStreamIndex := len(version.VideoTracks)
+	unsupportedStreamIndex := defaultStreamIndex + 1
+	source := testCompatSource(NewResourceIDCodec(), version)
+	source.HLSRemux = true
+	source.HLSRemuxAudioStreamIndexes = []int{defaultStreamIndex}
+	source.TranscodeAudio = false
+	source.SelectedAudioStreamIndex = intPtr(defaultStreamIndex)
+	inputPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(inputPath, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode",
+		MediaSources: []PlaybackMediaSource{source},
+	})
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode, BasePlayMethod: playback.PlayTranscode},
+	}}
+	handler := &PlaybackHandler{
+		playbackStore: store,
+		sessionMgr:    manager,
+		fileResolver: testCompatFileResolver{file: &models.MediaFile{
+			ID: version.FileID, FilePath: inputPath,
+			VideoTracks: []models.VideoTrack{{Codec: "hevc", DVProfile: 8}},
+		}},
+		TranscodeDir: t.TempDir(),
+		FFmpegPath:   writeCompatTestFFmpeg(t),
+		HWAccel:      playback.HWAccelNone,
+		tm:           playback.NewTranscodeManager(),
+	}
+	live, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = live.Close() })
+
+	playSession, _ := store.Get("play-1")
+	_, _, restarted, err := handler.applyCompatAudioSelection(t.Context(), playSession, source.ID, unsupportedStreamIndex, 12)
+	if !errors.Is(err, errCompatHLSRemuxAudioUnsupported) || restarted {
+		t.Fatalf("selection = restarted %t error %v, want unsupported remux audio", restarted, err)
+	}
+	persisted, _ := store.Get("play-1")
+	if got := *persisted.MediaSources[0].SelectedAudioStreamIndex; got != defaultStreamIndex {
+		t.Fatalf("persisted stream index = %d, want %d", got, defaultStreamIndex)
+	}
+	if opts := live.Opts(); opts.AudioTrackIndex != 0 || opts.TargetCodecVideo != compatCopyCodec ||
+		opts.TargetCodecAudio != compatCopyCodec || opts.VideoSampleEntry != playback.VideoSampleEntryDVH1 {
+		t.Fatalf("live recipe = track %d video %q audio %q sample entry %q, want original copy/copy/dvh1 recipe",
+			opts.AudioTrackIndex, opts.TargetCodecVideo, opts.TargetCodecAudio, opts.VideoSampleEntry)
+	}
+	if len(manager.audioTrackCalls) != 0 {
+		t.Fatalf("upstream selection calls = %#v, want none", manager.audioTrackCalls)
+	}
+}
+
+func TestApplyCompatAudioSelectionRejectsUnsupportedRemoteHLSRemuxAudioCopy(t *testing.T) {
+	version := testCompatVersion()
+	version.VideoTracks[0].Codec = "hevc"
+	version.AudioTracks[0].Codec = "eac3"
+	version.AudioTracks[1].Codec = "truehd"
+	defaultStreamIndex := len(version.VideoTracks)
+	unsupportedStreamIndex := defaultStreamIndex + 1
+	source := testCompatSource(NewResourceIDCodec(), version)
+	source.HLSRemux = true
+	source.HLSRemuxAudioStreamIndexes = []int{defaultStreamIndex}
+	source.TranscodeAudio = false
+	source.SelectedAudioStreamIndex = intPtr(defaultStreamIndex)
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode",
+		MediaSources: []PlaybackMediaSource{source},
+	})
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {
+			ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID,
+			PlayMethod: playback.PlayTranscode, BasePlayMethod: playback.PlayTranscode, TranscodeNodeURL: "http://remote-node.invalid",
+		},
+	}}
+	handler := &PlaybackHandler{
+		playbackStore: store,
+		sessionMgr:    manager,
+		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: "/media/movie.mkv"}},
+		tm:            playback.NewTranscodeManager(),
+	}
+
+	playSession, _ := store.Get("play-1")
+	_, _, restarted, err := handler.applyCompatAudioSelection(t.Context(), playSession, source.ID, unsupportedStreamIndex, 12)
+	if !errors.Is(err, errCompatHLSRemuxAudioUnsupported) || restarted {
+		t.Fatalf("selection = restarted %t error %v, want unsupported remux audio", restarted, err)
+	}
+	persisted, _ := store.Get("play-1")
+	if got := *persisted.MediaSources[0].SelectedAudioStreamIndex; got != defaultStreamIndex {
+		t.Fatalf("persisted stream index = %d, want %d", got, defaultStreamIndex)
+	}
+	if len(manager.audioTrackCalls) != 0 {
+		t.Fatalf("upstream selection calls = %#v, want none", manager.audioTrackCalls)
 	}
 }
 
@@ -397,11 +549,10 @@ func TestHandlePlaybackReportRollsBackRemoteAttestationFailureAndRetries(t *test
 	}}
 	handler := &PlaybackHandler{
 		JWTSecret:     "secret",
-		NodeKeys:      nodeauthtest.SameKey("secret"),
 		playbackStore: store,
 		sessionMgr:    manager,
 		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: "/media/movie.mkv"}},
-		tm:            keyedTranscodeManager(),
+		tm:            playback.NewTranscodeManager(),
 	}
 
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -425,6 +576,100 @@ func TestHandlePlaybackReportRollsBackRemoteAttestationFailureAndRetries(t *test
 	}
 	if len(manager.audioTrackCalls) != 4 {
 		t.Fatalf("upstream selection calls = %#v, want select+rollback twice", manager.audioTrackCalls)
+	}
+}
+
+func TestApplyCompatAudioSelectionRollsBackStoreMutationReportedAsFailure(t *testing.T) {
+	version := testCompatVersion()
+	source := testCompatSource(NewResourceIDCodec(), version)
+	source.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks))
+	base := NewPlaybackSessionStore(time.Hour, nil)
+	base.Put(PlaybackSession{
+		ID: "play-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "remux",
+		MediaSources: []PlaybackMediaSource{source},
+	})
+	store := &failAfterMutationPlaybackStore{CompatPlaybackStore: base, failNext: true}
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", PlayMethod: playback.PlayRemux, BasePlayMethod: playback.PlayRemux},
+	}}
+	handler := &PlaybackHandler{playbackStore: store, sessionMgr: manager, tm: playback.NewTranscodeManager()}
+	playSession, _ := store.Get("play-1")
+
+	restored, _, restarted, err := handler.applyCompatAudioSelection(t.Context(), playSession, source.ID, len(version.VideoTracks)+1, 0)
+	if err == nil || restarted {
+		t.Fatalf("selection result = restarted %t error %v, want durable failure", restarted, err)
+	}
+	if restored == nil || restored.MediaSources[0].SelectedAudioStreamIndex == nil ||
+		*restored.MediaSources[0].SelectedAudioStreamIndex != len(version.VideoTracks) {
+		t.Fatalf("restored session = %#v, want original stereo selection", restored)
+	}
+	persisted, _ := base.Get("play-1")
+	if got := *persisted.MediaSources[0].SelectedAudioStreamIndex; got != len(version.VideoTracks) {
+		t.Fatalf("cache selection = %d, want original after reported durable failure", got)
+	}
+	if got := manager.sessions["upstream-1"].AudioTrackIndex; got != 0 {
+		t.Fatalf("upstream track = %d, want original", got)
+	}
+}
+
+func TestRollbackCompatAudioSelectionDoesNotClobberNewerWinner(t *testing.T) {
+	version := testCompatVersion()
+	version.AudioTracks = append(version.AudioTracks, models.AudioTrack{Codec: "aac", Title: "New winner"})
+	source := testCompatSource(NewResourceIDCodec(), version)
+	original := source
+	original.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks))
+	attempted := source
+	attempted.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks) + 1)
+	newer := source
+	newer.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks) + 2)
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "remux",
+		MediaSources: []PlaybackMediaSource{newer},
+	})
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", AudioTrackIndex: 2, PlayMethod: playback.PlayRemux, BasePlayMethod: playback.PlayRemux},
+	}}
+	handler := &PlaybackHandler{playbackStore: store, sessionMgr: manager}
+
+	restored, err := handler.rollbackCompatAudioSelection("play-1", source.ID, original, attempted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *restored.MediaSources[0].SelectedAudioStreamIndex; got != len(version.VideoTracks)+2 {
+		t.Fatalf("selection = %d, want newer winner", got)
+	}
+	if len(manager.audioTrackCalls) != 0 || manager.sessions["upstream-1"].AudioTrackIndex != 2 {
+		t.Fatalf("rollback touched newer upstream winner: calls %#v session %#v", manager.audioTrackCalls, manager.sessions["upstream-1"])
+	}
+}
+
+func TestRestartCompatAudioSelectionTreatsPublishedRemoteAsSuccess(t *testing.T) {
+	version := testCompatVersion()
+	source := testCompatSource(NewResourceIDCodec(), version)
+	const nodeURL = "http://transcode-node"
+	recipe := playback.NewRecipeCard(7, "profile-1", version.FileID, nodeURL, playback.TranscodeOpts{
+		SessionID: "upstream-1", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+		AudioTrackIndex: 1, RequireAudioTrack: true, SegmentDuration: 2,
+	})
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{
+		ID: "play-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode", TranscodeStarted: true,
+		MediaSources: []PlaybackMediaSource{source}, Recipe: &recipe,
+	})
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode, TranscodeNodeURL: nodeURL},
+	}}
+	handler := &PlaybackHandler{
+		playbackStore: store,
+		sessionMgr:    manager,
+		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: "/media/movie.mkv"}},
+		tm:            playback.NewTranscodeManager(),
+	}
+	playSession, _ := store.Get("play-1")
+	restarted, err := handler.restartCompatTranscodeForAudioSelection(t.Context(), playSession, source, 0)
+	if err != nil || !restarted {
+		t.Fatalf("published remote adoption = restarted %t error %v, want success", restarted, err)
 	}
 }
 
@@ -452,7 +697,7 @@ func TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary(t *testin
 		TranscodeDir: t.TempDir(),
 		FFmpegPath:   writeCompatTestFFmpeg(t),
 		HWAccel:      playback.HWAccelNone,
-		tm:           keyedTranscodeManager(),
+		tm:           playback.NewTranscodeManager(),
 	}
 	transcodeSession, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", source)
 	if err != nil {
@@ -472,143 +717,187 @@ func TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary(t *testin
 	}
 }
 
-// An audio switch on a keyframe-planned copy session on a node must keep the
-// planned playlist the player holds (#4044). The node starts the replacement
-// in a new output directory and plans only a run from the beginning, so the
-// restart sends the recipe's from-start start, as RecipeOpts does locally: the
-// node plans the same segments, and the player's next segment request restarts
-// FFmpeg at the planned segment for its position. A session the node kept on
-// FFmpeg's playlist, though it asked for the keyframe playlist, or that
-// resumed mid-stream, still restarts at the position: a from-start restart
-// would hold the throttled run far behind the player. A planned session's
-// replacement that the node can't plan is stopped and the switch fails, since
-// its segments don't match the playlist the player holds.
-func TestRestartCompatAudioSelectionKeepsANodeSessionsKeyframePlan(t *testing.T) {
-	const position = 125.0
-	timeline := 0.083
-	for _, tc := range []struct {
-		name             string
-		planned          bool // the recipe's record of the running session
-		nodePlanned      bool // the replacement's
-		recipeSeek       float64
-		recipeSegment    int
-		wantSeek         float64
-		wantStartSegment int
-		wantPlanLost     bool
-	}{
-		{name: "planned from the start", planned: true, nodePlanned: true, wantSeek: 0, wantStartSegment: 0},
-		{name: "replacement lost the plan", planned: true, wantSeek: 0, wantStartSegment: 0, wantPlanLost: true},
-		{name: "kept FFmpeg's playlist", wantSeek: position, wantStartSegment: int(position) / compatSegmentDuration},
-		{name: "resumed mid-stream", recipeSeek: 90, recipeSegment: 90 / compatSegmentDuration,
-			wantSeek: position, wantStartSegment: int(position) / compatSegmentDuration},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			version := testCompatVersion()
-			source := testCompatSource(NewResourceIDCodec(), version)
-			source.HLSRemux, source.KeyframePlaylist = true, true
-			source.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks) + 1)
-
-			var started []transcodenode.TranscodeStartRequest
-			stopped := make(chan string, 1)
-			node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodDelete {
-					stopped <- r.URL.Path
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-				if r.Method != http.MethodPost || r.URL.Path != "/transcode/start" {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				var req transcodenode.TranscodeStartRequest
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-					t.Errorf("decode start request: %v", err)
-				}
-				started = append(started, req)
-				writeJSON(w, http.StatusAccepted, transcodenode.TranscodeStartResponse{
-					SessionID: req.SessionID, Status: "started",
-					RequireAudioTrack:     req.RequireAudioTrack,
-					CopyFMP4RecipeVersion: req.CopyFMP4RecipeVersion,
-					ThrottleSeconds:       req.ThrottleSeconds,
-					KeyframePlaylist:      req.KeyframePlaylist,
-					KeyframePlanned:       tc.nodePlanned,
-					KeyframePlanTimeline:  &timeline,
-					CopyAudioCodec:        req.CopyAudioCodec,
-				})
-			}))
-			defer node.Close()
-
-			recipe := playback.NewRecipeCard(7, "profile-1", version.FileID, node.URL, playback.TranscodeOpts{
-				SessionID: "upstream-1", InputPath: "/media/movie.mkv",
-				TargetCodecVideo: compatCopyCodec, TargetCodecAudio: compatCopyCodec, CopyAudioCodec: "ac3",
-				KeyframePlaylist: true, KeyframePlanned: tc.planned,
-				SeekSeconds: tc.recipeSeek, StartSegmentNumber: tc.recipeSegment,
-				SegmentDuration: compatSegmentDuration, AudioTrackIndex: 0, RequireAudioTrack: true,
-			})
-			store := NewPlaybackSessionStore(time.Hour, nil)
-			store.Put(PlaybackSession{
-				ID: "play-1", UpstreamSessionID: "upstream-1", UpstreamPlayMethod: "transcode", TranscodeStarted: true,
-				MediaSources: []PlaybackMediaSource{source}, Recipe: &recipe,
-			})
-			handler := &PlaybackHandler{
-				JWTSecret: "secret", NodeKeys: nodeauthtest.SameKey("secret"), playbackStore: store,
-				sessionMgr: &testCompatSessionManager{sessions: map[string]*playback.Session{
-					"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode, TranscodeNodeURL: node.URL},
-				}},
-				fileResolver: testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: "/media/movie.mkv"}},
-				tm:           keyedTranscodeManager(),
-			}
-			playSession, _ := store.Get("play-1")
-			restarted, err := handler.restartCompatTranscodeForAudioSelection(t.Context(), playSession, source, position)
-			if len(started) != 1 {
-				t.Fatalf("node received %d starts, want 1", len(started))
-			}
-			req := started[0]
-			if !req.KeyframePlaylist || req.AudioTrackIndex != 1 {
-				t.Fatalf("node start = keyframe playlist %t, audio track %d; want the keyframe playlist on track 1", req.KeyframePlaylist, req.AudioTrackIndex)
-			}
-			if req.SeekSeconds != tc.wantSeek || req.StartSegmentNumber != tc.wantStartSegment {
-				t.Fatalf("node start = seek %v, segment %d; want seek %v, segment %d",
-					req.SeekSeconds, req.StartSegmentNumber, tc.wantSeek, tc.wantStartSegment)
-			}
-			persisted, ok := store.Get("play-1")
-			if tc.wantPlanLost {
-				checkKeyframePlanLossRefused(t, restarted, err, stopped, persisted.Recipe)
-				return
-			}
-			if err != nil || !restarted {
-				t.Fatalf("audio restart = %t, %v; want restarted", restarted, err)
-			}
-			if !ok || persisted.Recipe == nil || persisted.Recipe.AudioTrackIndex != 1 ||
-				persisted.Recipe.SeekSeconds != tc.wantSeek || persisted.Recipe.StartSegmentNumber != tc.wantStartSegment ||
-				persisted.Recipe.KeyframePlanned != tc.nodePlanned ||
-				tc.nodePlanned && (persisted.Recipe.KeyframePlanTimeline == nil || *persisted.Recipe.KeyframePlanTimeline != timeline) ||
-				!tc.nodePlanned && persisted.Recipe.KeyframePlanTimeline != nil {
-				t.Fatalf("persisted recipe = %+v, want track 1 from seek %v, segment %d, planned %t",
-					persisted.Recipe, tc.wantSeek, tc.wantStartSegment, tc.nodePlanned)
-			}
-		})
+func TestPersistTranscodeRecipeCompensatesCacheMutationOnDurableFailure(t *testing.T) {
+	oldRecipe := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
+		SessionID: "upstream-1", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+		AudioTrackIndex: 0, SegmentDuration: 2,
+	})
+	base := NewPlaybackSessionStore(time.Hour, nil)
+	base.Put(PlaybackSession{ID: "play-1", UpstreamSessionID: "upstream-1", TranscodeStarted: false, Recipe: &oldRecipe})
+	store := &failAfterMutationPlaybackStore{CompatPlaybackStore: base, failNext: true}
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: 42, PlayMethod: playback.PlayTranscode},
+	}}
+	handler := &PlaybackHandler{playbackStore: store, sessionMgr: manager, tm: playback.NewTranscodeManager()}
+	err := handler.persistTranscodeRecipe(t.Context(), "play-1", "upstream-1", playback.TranscodeOpts{
+		SessionID: "upstream-1", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+		AudioTrackIndex: 1, SourceAudioChannels: 6, TargetAudioChannels: 2, SegmentDuration: 2,
+	})
+	if err == nil {
+		t.Fatal("persistTranscodeRecipe succeeded despite durable failure")
+	}
+	persisted, _ := base.Get("play-1")
+	if persisted.TranscodeStarted || persisted.Recipe == nil || persisted.Recipe.AudioTrackIndex != 0 || persisted.Recipe.SourceAudioChannels != 0 {
+		t.Fatalf("compat cache was not compensated: started %t recipe %#v", persisted.TranscodeStarted, persisted.Recipe)
 	}
 }
 
-// checkKeyframePlanLossRefused checks that an audio switch refused a node
-// replacement that lost the keyframe plan: the switch failed, the node's job
-// was stopped, and the recipe still records the planned session on track 0.
-func checkKeyframePlanLossRefused(t *testing.T, restarted bool, err error, stopped <-chan string, recipe *playback.RecipeCard) {
-	t.Helper()
-	if restarted || !errors.Is(err, errRemoteKeyframePlanLost) || !errors.Is(err, errRemoteTranscodeStartFailed) {
-		t.Fatalf("audio restart = %t, %v; want the lost plan refused", restarted, err)
+// TestEnsureTranscodeSession_UsesSelectedAudioTrack verifies compatibility playback keeps the requested audio stream.
+func TestEnsureTranscodeSession_UsesSelectedAudioTrack(t *testing.T) {
+	version := testCompatVersion()
+	version.AudioTracks[1].Channels = 6
+	codec := NewResourceIDCodec()
+	source := testCompatSource(codec, version)
+	filePath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(filePath, []byte("video"), 0o644); err != nil {
+		t.Fatalf("write media file: %v", err)
 	}
-	select {
-	case path := <-stopped:
-		if path != "/transcode/upstream-1" {
-			t.Fatalf("stopped %q, want /transcode/upstream-1", path)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the unplanned replacement was not stopped")
+
+	playbackStore := NewPlaybackSessionStore(time.Hour, nil)
+	playbackStore.Put(PlaybackSession{
+		ID:           "play-1",
+		MediaSources: []PlaybackMediaSource{source},
+	})
+	sessionMgr := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", PlayMethod: playback.PlayTranscode},
+	}}
+
+	handler := &PlaybackHandler{
+		playbackStore: playbackStore,
+		sessionMgr:    sessionMgr,
+		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: filePath}},
+		TranscodeDir:  t.TempDir(),
+		FFmpegPath:    writeCompatTestFFmpeg(t),
+		HWAccel:       playback.HWAccelNone,
+		tm:            playback.NewTranscodeManager(),
 	}
-	if recipe == nil || recipe.AudioTrackIndex != 0 || !recipe.KeyframePlanned {
-		t.Fatalf("persisted recipe = %+v, want the planned recipe on track 0 kept", recipe)
+
+	transcodeSession, err := handler.ensureTranscodeSession(context.Background(), "play-1", "upstream-1", source)
+	if err != nil {
+		t.Fatalf("ensureTranscodeSession: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = transcodeSession.Close()
+	})
+
+	if got := transcodeSession.Opts().AudioTrackIndex; got != 1 {
+		t.Fatalf("AudioTrackIndex = %d, want 1", got)
+	}
+	if got := transcodeSession.Opts().SourceAudioChannels; got != 6 {
+		t.Fatalf("SourceAudioChannels = %d, want 6", got)
+	}
+	upstream := sessionMgr.sessions["upstream-1"]
+	if upstream.TranscodeHWAccel != playback.HWAccelNone || upstream.ToneMapMode != "" {
+		t.Fatalf("reported execution facts = hw %q tone_map %q, want none and empty", upstream.TranscodeHWAccel, upstream.ToneMapMode)
+	}
+}
+
+func TestEnsureTranscodeSession_RejectsLocalSurroundDownmixWithoutAudioToAACV2(t *testing.T) {
+	version := testCompatVersion()
+	version.AudioTracks[1].Channels = 6
+	source := testCompatSource(NewResourceIDCodec(), version)
+	filePath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(filePath, []byte("video"), 0o644); err != nil {
+		t.Fatalf("write media file: %v", err)
+	}
+	ffmpegPath, probeMarker, executionMarker := writeCompatAudioRecipeFFmpeg(t, false, "")
+	playbackStore := NewPlaybackSessionStore(time.Hour, nil)
+	playbackStore.Put(PlaybackSession{ID: "play-1", MediaSources: []PlaybackMediaSource{source}})
+	handler := &PlaybackHandler{
+		playbackStore: playbackStore,
+		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: filePath}},
+		TranscodeDir:  t.TempDir(),
+		FFmpegPath:    ffmpegPath,
+		tm:            playback.NewTranscodeManager(),
+	}
+
+	transcodeSession, err := handler.ensureTranscodeSession(context.Background(), "play-1", "upstream-1", source)
+	if transcodeSession != nil || !errors.Is(err, errAudioDownmixCapabilityUnavailable) {
+		t.Fatalf("ensureTranscodeSession = (%v, %v), want nil capability unavailable", transcodeSession, err)
+	}
+	if _, err := os.Stat(probeMarker); err != nil {
+		t.Fatalf("exact v2 filter smoke test was not run: %v", err)
+	}
+	if _, err := os.Stat(executionMarker); !os.IsNotExist(err) {
+		t.Fatalf("incompatible FFmpeg execution marker error = %v, want not started", err)
+	}
+}
+
+func TestEnsureTranscodeSessionRejectsLiveRuntimeForDifferentAudioFacts(t *testing.T) {
+	version := testCompatVersion()
+	version.AudioTracks[0].Channels = 2
+	version.AudioTracks[1].Channels = 6
+	stereo := testCompatSource(NewResourceIDCodec(), version)
+	stereo.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks))
+	surround := stereo
+	surround.SelectedAudioStreamIndex = intPtr(len(version.VideoTracks) + 1)
+	inputPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(inputPath, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPlaybackSessionStore(time.Hour, nil)
+	store.Put(PlaybackSession{ID: "play-1", UpstreamSessionID: "upstream-1", MediaSources: []PlaybackMediaSource{stereo}})
+	manager := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode},
+	}}
+	handler := &PlaybackHandler{
+		playbackStore: store,
+		sessionMgr:    manager,
+		fileResolver:  testCompatFileResolver{file: &models.MediaFile{ID: version.FileID, FilePath: inputPath}},
+		TranscodeDir:  t.TempDir(),
+		FFmpegPath:    writeCompatTestFFmpeg(t),
+		HWAccel:       playback.HWAccelNone,
+		tm:            playback.NewTranscodeManager(),
+	}
+	live, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", stereo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = live.Close() })
+
+	got, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", surround)
+	if got != nil || !errors.Is(err, errCompatRecipeSourceMismatch) {
+		t.Fatalf("mismatched live runtime = (%v, %v), want fail-closed source mismatch", got, err)
+	}
+}
+
+// TestEnsureTranscodeSessionReportsReconstructedRecipeFacts verifies reconstructed sessions retain execution facts.
+func TestEnsureTranscodeSessionReportsReconstructedRecipeFacts(t *testing.T) {
+	inputPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(inputPath, []byte("video"), 0o644); err != nil {
+		t.Fatalf("write media file: %v", err)
+	}
+	card := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
+		SessionID:        "upstream-1",
+		InputPath:        inputPath,
+		TargetCodecVideo: "h264",
+		TargetCodecAudio: "aac",
+		AudioTrackIndex:  1,
+		SegmentDuration:  2,
+		HWAccel:          playback.HWAccelNone,
+	})
+	playbackStore := NewPlaybackSessionStore(time.Hour, nil)
+	playbackStore.Put(PlaybackSession{ID: "play-1", UpstreamSessionID: "upstream-1", Recipe: &card})
+	sessionMgr := &testCompatSessionManager{sessions: map[string]*playback.Session{
+		"upstream-1": {ID: "upstream-1", PlayMethod: playback.PlayTranscode},
+	}}
+	tm := playback.NewTranscodeManager()
+	transcodeDir := t.TempDir()
+	ffmpegPath := writeCompatTestFFmpeg(t)
+	tm.Config = func() playback.TranscodeRuntimeConfig {
+		return playback.TranscodeRuntimeConfig{TranscodeDir: transcodeDir, FFmpegPath: ffmpegPath, HWAccel: playback.HWAccelNone}
+	}
+	handler := &PlaybackHandler{playbackStore: playbackStore, sessionMgr: sessionMgr, tm: tm}
+
+	transcodeSession, err := handler.ensureTranscodeSession(context.Background(), "play-1", "upstream-1", testCompatSource(NewResourceIDCodec(), testCompatVersion()))
+	if err != nil {
+		t.Fatalf("ensureTranscodeSession: %v", err)
+	}
+	t.Cleanup(func() { _ = transcodeSession.Close() })
+
+	upstream := sessionMgr.sessions["upstream-1"]
+	if upstream.TargetVideoCodec != "h264" || upstream.TargetAudioCodec != "aac" || upstream.TranscodeHWAccel != playback.HWAccelNone || upstream.ToneMapMode != "" {
+		t.Fatalf("reconstructed execution facts not reported: %+v", upstream)
 	}
 }
 
@@ -663,5 +952,224 @@ func TestEnsureTranscodeSessionReplacesRecipeForDifferentSelectedSourceFacts(t *
 	persisted, ok := store.Get("play-1")
 	if !ok || !compatRecipeMatchesSource(persisted.Recipe, source) {
 		t.Fatalf("persisted recipe = %#v, want current selected source facts", persisted)
+	}
+}
+
+func TestStartRemoteTranscode_IncludesSelectedAudioTrack(t *testing.T) {
+	version := testCompatVersion()
+	version.AudioTracks[1].Channels = 6
+	codec := NewResourceIDCodec()
+	source := testCompatSource(codec, version)
+	filePath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(filePath, []byte("video"), 0o644); err != nil {
+		t.Fatalf("write media file: %v", err)
+	}
+
+	var remoteReq transcodenode.TranscodeStartRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(playback.HWAccelInfo{Transformations: []playback.TransformationV3{{
+				Name: playback.TransformationAudioToAACV3, Executor: playback.ExecutorServerV3, RecipeVersion: playback.TransformationAudioToAACRecipeVersionV3,
+			}}})
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&remoteReq); err != nil {
+			t.Fatalf("decode remote request: %v", err)
+		}
+		writeJSON(w, http.StatusAccepted, transcodenode.TranscodeStartResponse{AudioRecipeVersion: remoteReq.AudioRecipeVersion, RequireAudioTrack: remoteReq.RequireAudioTrack})
+	}))
+	defer server.Close()
+
+	playbackStore := NewPlaybackSessionStore(time.Hour, nil)
+	playbackStore.Put(PlaybackSession{ID: "play-1", UpstreamSessionID: "upstream-1"})
+	handler := &PlaybackHandler{
+		JWTSecret:     "secret",
+		playbackStore: playbackStore,
+		sessionMgr: &testCompatSessionManager{sessions: map[string]*playback.Session{
+			"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode},
+		}},
+		tm: playback.NewTranscodeManager(),
+	}
+	if err := handler.startRemoteTranscode(
+		context.Background(),
+		"play-1",
+		"upstream-1",
+		source,
+		&models.MediaFile{ID: version.FileID, FilePath: filePath},
+		12,
+		server.URL,
+	); err != nil {
+		t.Fatalf("startRemoteTranscode: %v", err)
+	}
+
+	if !remoteReq.RequireAudioTrack {
+		t.Fatal("remote request omitted negotiated audio requirement")
+	}
+	if got := remoteReq.AudioTrackIndex; got != 1 {
+		t.Fatalf("remote AudioTrackIndex = %d, want 1", got)
+	}
+	if got := remoteReq.SourceAudioChannels; got != 6 {
+		t.Fatalf("remote SourceAudioChannels = %d, want 6", got)
+	}
+	if got := remoteReq.TargetAudioChannels; got != 2 {
+		t.Fatalf("remote TargetAudioChannels = %d, want 2", got)
+	}
+	if !remoteReq.RequireReady {
+		t.Fatal("remote surround downmix did not require recipe readiness")
+	}
+	if got := remoteReq.AudioRecipeVersion; got != playback.TransformationAudioToAACRecipeVersionV3 {
+		t.Fatalf("remote AudioRecipeVersion = %q, want %q", got, playback.TransformationAudioToAACRecipeVersionV3)
+	}
+	persisted, ok := playbackStore.Get("play-1")
+	if !ok || persisted.Recipe == nil || persisted.Recipe.SourceAudioChannels != 6 || !persisted.Recipe.RequireAudioTrack {
+		t.Fatalf("persisted remote recipe = %#v, want six source channels", persisted)
+	}
+}
+
+func TestStartRemoteTranscodeRejectsOldNodeWithoutRecipeAttestation(t *testing.T) {
+	surround := testCompatVersion()
+	surround.AudioTracks[1].Channels = 6
+	tsCopy := testCompatSource(NewResourceIDCodec(), testCompatVersion())
+	tsCopy.HLSRemux, tsCopy.HLSRemuxMPEGTS = true, true
+	for _, tc := range []struct {
+		name    string
+		source  PlaybackMediaSource
+		respond func(transcodenode.TranscodeStartRequest) transcodenode.TranscodeStartResponse
+		want    error
+	}{{
+		// A pre-v2 replacement after a stale capability probe accepts the
+		// unknown request fields but cannot return the audio recipe receipt.
+		name:   "audio downmix",
+		source: testCompatSource(NewResourceIDCodec(), surround),
+		respond: func(transcodenode.TranscodeStartRequest) transcodenode.TranscodeStartResponse {
+			return transcodenode.TranscodeStartResponse{Status: "started", RequireAudioTrack: true}
+		},
+		want: transcodenode.ErrAudioRecipeAttestationMismatch,
+	}, {
+		// A node built before MPEG-TS copies attests everything else and
+		// packages the copy as fMP4.
+		name:   "mpeg-ts copy",
+		source: tsCopy,
+		respond: func(req transcodenode.TranscodeStartRequest) transcodenode.TranscodeStartResponse {
+			return transcodenode.TranscodeStartResponse{
+				SessionID: req.SessionID, Status: "started",
+				RequireAudioTrack:     req.RequireAudioTrack,
+				CopyFMP4RecipeVersion: req.CopyFMP4RecipeVersion,
+				ThrottleSeconds:       req.ThrottleSeconds,
+				KeyframePlaylist:      req.KeyframePlaylist,
+			}
+		},
+		want: transcodenode.ErrCopyVideoMPEGTSAttestationMismatch,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			deleted := make(chan string, 1)
+			node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/hw-capabilities":
+					writeJSON(w, http.StatusOK, playback.HWAccelInfo{Transformations: []playback.TransformationV3{{
+						Name: playback.TransformationAudioToAACV3, Executor: playback.ExecutorServerV3, RecipeVersion: playback.TransformationAudioToAACRecipeVersionV3,
+					}}})
+				case r.Method == http.MethodPost && r.URL.Path == "/transcode/start":
+					var req transcodenode.TranscodeStartRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					writeJSON(w, http.StatusAccepted, tc.respond(req))
+				case r.Method == http.MethodDelete:
+					deleted <- r.URL.Path
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer node.Close()
+
+			playbackStore := NewPlaybackSessionStore(time.Hour, nil)
+			playbackStore.Put(PlaybackSession{ID: "play-1", UpstreamSessionID: "upstream-1"})
+			handler := &PlaybackHandler{
+				JWTSecret: "secret", playbackStore: playbackStore,
+				sessionMgr: &testCompatSessionManager{sessions: map[string]*playback.Session{
+					"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: tc.source.FileID, PlayMethod: playback.PlayTranscode, TranscodeNodeURL: node.URL},
+				}},
+				tm: playback.NewTranscodeManager(),
+			}
+			err := handler.startRemoteTranscode(context.Background(), "play-1", "upstream-1", tc.source, &models.MediaFile{ID: tc.source.FileID, FilePath: "/media/movie.mkv"}, 0, node.URL)
+			if !errors.Is(err, tc.want) || !errors.Is(err, errRemoteTranscodeStartFailed) {
+				t.Fatalf("startRemoteTranscode error = %v, want retryable %v", err, tc.want)
+			}
+			select {
+			case path := <-deleted:
+				if path != "/transcode/upstream-1" {
+					t.Fatalf("cleanup path = %q, want /transcode/upstream-1", path)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("unattested remote job was not stopped")
+			}
+		})
+	}
+}
+
+func TestMonoAACStartupDoesNotRequireStereoBoost(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		name := "local"
+		if remote {
+			name = "remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			version := testCompatVersion()
+			version.AudioTracks[1].Channels = 6
+			source := testCompatSource(NewResourceIDCodec(), version)
+			source.TargetAudioChannels = 1
+			file := &models.MediaFile{ID: version.FileID, FilePath: filepath.Join(t.TempDir(), "movie.mkv")}
+			if err := os.WriteFile(file.FilePath, []byte("video"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			store := NewPlaybackSessionStore(time.Hour, nil)
+			store.Put(PlaybackSession{ID: "play-1", UpstreamSessionID: "upstream-1", MediaSources: []PlaybackMediaSource{source}})
+			ffmpeg, _, _ := writeCompatAudioRecipeFFmpeg(t, false, "")
+			handler := &PlaybackHandler{
+				JWTSecret: "secret", playbackStore: store,
+				sessionMgr: &testCompatSessionManager{sessions: map[string]*playback.Session{
+					"upstream-1": {ID: "upstream-1", UserID: 7, ProfileID: "profile-1", MediaFileID: version.FileID, PlayMethod: playback.PlayTranscode},
+				}},
+				fileResolver: testCompatFileResolver{file: file},
+				TranscodeDir: t.TempDir(), FFmpegPath: ffmpeg, tm: playback.NewTranscodeManager(),
+			}
+			if remote {
+				var request transcodenode.TranscodeStartRequest
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet {
+						// Mono AAC does not need the optional surround-to-stereo boost transformation.
+						writeJSON(w, http.StatusOK, playback.HWAccelInfo{})
+						return
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Errorf("decode start request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					writeJSON(w, http.StatusAccepted, transcodenode.TranscodeStartResponse{RequireAudioTrack: request.RequireAudioTrack})
+				}))
+				defer server.Close()
+				if err := handler.startRemoteTranscode(t.Context(), "play-1", "upstream-1", source, file, 0, server.URL); err != nil {
+					t.Fatal(err)
+				}
+				if request.SourceAudioChannels != 0 || request.TargetAudioChannels != 1 || request.AudioRecipeVersion != "" || request.RequireReady {
+					t.Fatalf("mono incorrectly requires stereo recipe: %+v", request)
+				}
+			} else {
+				live, err := handler.ensureTranscodeSession(t.Context(), "play-1", "upstream-1", source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = live.Close() })
+				opts := live.Opts()
+				if opts.SourceAudioChannels != 0 || opts.TargetAudioChannels != 1 {
+					t.Fatalf("mono startup channel recipe: source=%d target=%d", opts.SourceAudioChannels, opts.TargetAudioChannels)
+				}
+			}
+			persisted, ok := store.Get("play-1")
+			if !ok || persisted.Recipe == nil || persisted.Recipe.SourceAudioChannels != 0 || persisted.Recipe.TargetAudioChannels != 1 {
+				t.Fatalf("mono recipe not persisted: %+v", persisted.Recipe)
+			}
+		})
 	}
 }

@@ -4,11 +4,9 @@ import { videoContentRect } from "../utils/videoFit";
 import {
   chromaOrigin,
   DEFAULT_SOURCE_PEAK_NITS,
-  HDR_WHITE_NITS,
   LUMA_WEIGHTS,
   SDR_WHITE_NITS,
   TO_BT709,
-  TO_DISPLAY_P3,
   YUV_TO_RGB,
 } from "./colorMath";
 import { isSoftwareAdapter } from "./gpuAdapter";
@@ -37,22 +35,12 @@ export interface Viewport {
   devicePixels: { width: number; height: number } | null;
 }
 
-type DrawValidation = (error: string | null) => void;
-type DrawResult = boolean | "validating";
-
 export interface FrameRenderer {
   /**
    * Draws `picture` letterboxed for the viewport. Never takes ownership of it.
-   * Returns false while waiting for a replacement GPU. For a first picture
-   * WebGPU returns "validating" and reports the result to `onValidated` if
-   * the device is still current. Synchronous renderers finish on return.
+   * Throws when the picture cannot be presented.
    */
-  draw(
-    picture: EnginePicture,
-    size: PictureSize,
-    viewport: Viewport,
-    onValidated?: DrawValidation,
-  ): void | DrawResult;
+  draw(picture: EnginePicture, size: PictureSize, viewport: Viewport): void;
   /** The engine failed: keep the picture on screen, but start nothing new. */
   stop(): void;
   destroy(): void;
@@ -180,16 +168,11 @@ export function routePicture(picture: EnginePicture): PictureRoute {
   return "unsupported";
 }
 
-interface FramePipelines {
+interface PresenterPipelines {
   /** The render target format the pipelines draw into. */
   format: GPUTextureFormat;
   external: GPURenderPipeline;
   copied: GPURenderPipeline;
-}
-
-interface PresenterPipelines extends FramePipelines {
-  /** The import check always compares 8-bit render targets, even for HDR. */
-  check: FramePipelines;
   planes: GPURenderPipeline;
   params: GPUBindGroupLayout;
   externalPicture: GPUBindGroupLayout;
@@ -241,28 +224,20 @@ async function createPresenterPipelines(
   const planePictures = device.createBindGroupLayout({
     entries: [planeEntry(0), planeEntry(1), planeEntry(2)],
   });
-  const pipeline = (layout: GPUBindGroupLayout, entryPoint: string, target: GPUTextureFormat) =>
+  const pipeline = (layout: GPUBindGroupLayout, entryPoint: string) =>
     device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [params, layout] }),
       vertex: { module, entryPoint: "vertexMain" },
-      fragment: { module, entryPoint, targets: [{ format: target }] },
+      fragment: { module, entryPoint, targets: [{ format }] },
       primitive: { topology: "triangle-list" },
     });
-  const frames = async (target: GPUTextureFormat): Promise<FramePipelines> => {
-    const [external, copied] = await Promise.all([
-      pipeline(externalPicture, "fragmentExternal", target),
-      pipeline(copiedPicture, "fragmentCopied", target),
-    ]);
-    return { format: target, external, copied };
-  };
-  let pipelines: [FramePipelines, FramePipelines, GPURenderPipeline] | null = null;
+  let pipelines: [GPURenderPipeline, GPURenderPipeline, GPURenderPipeline] | null = null;
   let failure: unknown = null;
   try {
-    const main = frames(format);
     pipelines = await Promise.all([
-      main,
-      format === "rgba16float" ? frames("rgba8unorm") : main,
-      pipeline(planePictures, "fragmentPlanes", format),
+      pipeline(externalPicture, "fragmentExternal"),
+      pipeline(copiedPicture, "fragmentCopied"),
+      pipeline(planePictures, "fragmentPlanes"),
     ]);
   } catch (error) {
     failure = error;
@@ -272,8 +247,9 @@ async function createPresenterPipelines(
     // scope is clean. Its answer can take a second on some drivers; not waited for.
     void device.popErrorScope().catch(() => {});
     return {
-      ...pipelines[0],
-      check: pipelines[1],
+      format,
+      external: pipelines[0],
+      copied: pipelines[1],
       planes: pipelines[2],
       params,
       externalPicture,
@@ -307,46 +283,6 @@ function preferredCanvasFormat(): GPUTextureFormat {
   return (navigator as Navigator & { gpu: GPU }).gpu.getPreferredCanvasFormat();
 }
 
-type CanvasOutput = "sdr" | "display-p3" | "display-p3-linear";
-
-/** Verify what the browser accepted. Older implementations silently ignore toneMapping. */
-function configureCanvas(
-  context: GPUCanvasContext,
-  device: GPUDevice,
-  format: GPUTextureFormat,
-  readback = false,
-): CanvasOutput {
-  if (format !== "rgba16float") {
-    context.configure({ device, format, alphaMode: "opaque" });
-    return "sdr";
-  }
-  for (const colorSpace of ["display-p3-linear", "display-p3"] as const) {
-    try {
-      context.configure({
-        device,
-        format,
-        alphaMode: "opaque",
-        // Linear P3 is newer than the DOM's PredefinedColorSpace union.
-        colorSpace: colorSpace as PredefinedColorSpace,
-        toneMapping: { mode: "extended" },
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | (readback ? GPUTextureUsage.COPY_SRC : 0),
-      });
-    } catch (error) {
-      if (colorSpace === "display-p3-linear" && error instanceof TypeError) continue;
-      throw error;
-    }
-    const actual = context.getConfiguration?.();
-    if (
-      actual?.format === format &&
-      actual.toneMapping?.mode === "extended" &&
-      actual.colorSpace === colorSpace
-    ) {
-      return colorSpace;
-    }
-  }
-  throw new Error("The canvas does not support extended HDR presentation.");
-}
-
 /** The renderer drawing with a device, told when the device fails. */
 interface DeviceHolder {
   deviceLost(info: GPUDeviceLostInfo): void;
@@ -363,7 +299,6 @@ interface PresenterDevice {
   device: GPUDevice;
   pipelines: PresenterPipelines;
   format: GPUTextureFormat;
-  output: CanvasOutput;
   lost: GPUDeviceLostInfo | null;
   /** The first error it reported; such a device is not handed to another playback. */
   error: string | null;
@@ -379,14 +314,13 @@ function adopt(
     device,
     pipelines,
     format,
-    output: "sdr",
     lost: null,
     error: null,
     holder: null,
   };
   void device.lost.then((info: GPUDeviceLostInfo) => {
     entry.lost = info;
-    if (spares.get(format) === entry) spares.delete(format);
+    if (spare === entry) spare = null;
     entry.holder?.deviceLost(info);
   });
   device.addEventListener("uncapturederror", (event: GPUUncapturedErrorEvent) => {
@@ -398,12 +332,13 @@ function adopt(
 }
 
 /**
- * The page keeps one presenter device per output format. Compiling the
- * presenter can take seconds on Linux Vulkan drivers. The SDR probe offers
- * its device as soon as it compiles. HDR waits for verified readback.
- * Each playback hands its device on unless it was lost or reported an error.
+ * The page keeps one presenter device. Creating a device and compiling the
+ * presenter takes milliseconds on some systems and several seconds on others
+ * (Linux Vulkan drivers), so the capability probe offers its device as soon
+ * as the presenter compiles, and each playback hands it on when it ends,
+ * unless it was lost or reported an error.
  */
-const spares = new Map<GPUTextureFormat, PresenterDevice>();
+let spare: PresenterDevice | null = null;
 /** The probe while it builds its device; a playback starting meanwhile waits for that device. */
 let probing: { done: Promise<void>; deadline: number } | null = null;
 let spareWaiters: Array<() => void> = [];
@@ -423,10 +358,9 @@ function offer(entry: PresenterDevice): void {
     entry.device.destroy();
     return;
   }
-  const spare = spares.get(entry.format);
   if (spare && spare !== entry) spare.device.destroy();
-  spares.set(entry.format, entry);
-  if (entry.format !== "rgba16float") wakeSpareWaiters();
+  spare = entry;
+  wakeSpareWaiters();
 }
 
 /**
@@ -436,9 +370,8 @@ function offer(entry: PresenterDevice): void {
  * playback only once.
  */
 async function takeSpare(format: GPUTextureFormat): Promise<PresenterDevice | null> {
-  // Only a tone-mapping session can start before its probe has settled.
-  const pending = format === "rgba16float" ? null : probing;
-  if (!spares.has(format) && pending && performance.now() < pending.deadline) {
+  const pending = probing;
+  if (!spare && pending && performance.now() < pending.deadline) {
     let wake!: () => void;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -454,11 +387,11 @@ async function takeSpare(format: GPUTextureFormat): Promise<PresenterDevice | nu
     clearTimeout(timer);
     spareWaiters = spareWaiters.filter((waiter) => waiter !== wake);
   }
-  const entry = spares.get(format);
-  spares.delete(format);
+  const entry = spare;
+  spare = null;
   if (!entry) return null;
   // An error can be reported after its playback handed the device back.
-  if (entry.lost || entry.error !== null) {
+  if (entry.lost || entry.error !== null || entry.format !== format) {
     entry.device.destroy();
     return null;
   }
@@ -487,14 +420,13 @@ const FRAME_CHECK_TOLERANCE = 6;
  */
 const FRAME_CHECK_MIN_SPREAD = 32;
 /** Frames drawn, by copy, before a check that saw too little is tried again. */
-const FRAME_CHECK_RETRY_FRAMES = 30;
+export const FRAME_CHECK_RETRY_FRAMES = 30;
 
 /**
  * Draws pictures with a compiled presenter into any render target: the
  * canvas while playing, a small texture while probing.
  */
 class GPUPresenter {
-  private readonly outputMode: number;
   private readonly data = new ArrayBuffer(UNIFORM_FLOATS * 4);
   private readonly floats = new Float32Array(this.data);
   private readonly uints = new Uint32Array(this.data);
@@ -521,7 +453,6 @@ class GPUPresenter {
     private readonly pipelines: PresenterPipelines,
     transfer: "pq" | "hlg",
     private readonly color: PictureColor,
-    output: CanvasOutput = "sdr",
   ) {
     this.uniforms = device.createBuffer({
       size: this.data.byteLength,
@@ -537,11 +468,10 @@ class GPUPresenter {
     });
     // Everything about the source that does not change from picture to picture.
     this.uints[4] = transfer === "hlg" ? 2 : 1;
-    this.floats[8] = DEFAULT_SOURCE_PEAK_NITS;
-    this.outputMode = output === "sdr" ? 0 : output === "display-p3-linear" ? 2 : 1;
+    this.floats.set([DEFAULT_SOURCE_PEAK_NITS, SDR_WHITE_NITS, 0, 0], 8);
     this.floats.set(YUV_TO_RGB[color.matrix], 20);
     this.floats.set([...LUMA_WEIGHTS[color.primaries], 0], 24);
-    const gamut = (output === "sdr" ? TO_BT709 : TO_DISPLAY_P3)[color.primaries];
+    const gamut = TO_BT709[color.primaries];
     for (let row = 0; row < 3; row++) {
       this.floats.set([gamut[row * 3]!, gamut[row * 3 + 1]!, gamut[row * 3 + 2]!, 0], 28 + row * 4);
     }
@@ -576,11 +506,6 @@ class GPUPresenter {
     this.uints[5] = picture.kind === "planes" ? picture.planes.bitDepth : 0;
     this.uints[6] = size.rotation / 90;
     this.uints[7] = size.flip ? 1 : 0;
-    // A forced transfer draws one side of the import check in SDR.
-    const mode = transfer ? 0 : this.outputMode;
-    this.floats[9] = mode ? HDR_WHITE_NITS : SDR_WHITE_NITS;
-    this.floats[10] = mode;
-    this.floats[11] = picture.kind === "planes" && picture.planes.fullRange ? 1 : 0;
 
     let pictureBindGroup: GPUBindGroup;
     let pipeline: GPURenderPipeline;
@@ -596,7 +521,6 @@ class GPUPresenter {
       pictureBindGroup = this.uploadPlanes(planes);
       pipeline = this.pipelines.planes;
     } else {
-      const pipelines = transfer ? this.pipelines.check : this.pipelines;
       this.floats.set([0, 0, 0, 0, 0, 0, 1, 1], 12);
       const copied =
         (transfer ?? this.frameTransfer ?? "copy") === "copy"
@@ -604,7 +528,7 @@ class GPUPresenter {
           : null;
       if (copied) {
         pictureBindGroup = copied;
-        pipeline = pipelines.copied;
+        pipeline = this.pipelines.copied;
       } else {
         pictureBindGroup = this.device.createBindGroup({
           layout: this.pipelines.externalPicture,
@@ -612,7 +536,7 @@ class GPUPresenter {
             { binding: 0, resource: this.device.importExternalTexture({ source: picture.frame }) },
           ],
         });
-        pipeline = pipelines.external;
+        pipeline = this.pipelines.external;
       }
     }
     this.device.queue.writeBuffer(this.uniforms, 0, this.data);
@@ -750,7 +674,7 @@ class GPUPresenter {
     const target = () =>
       this.device.createTexture({
         size: [side, side],
-        format: this.pipelines.check.format,
+        format: this.pipelines.format,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       });
     const imported = target();
@@ -762,29 +686,21 @@ class GPUPresenter {
       this.draw(picture, size, "cover", imported.createView(), side, side, "import");
       const [a, b] = await Promise.all([this.readBack(imported), this.readBack(copied)]);
       let difference = 0;
-      let lit = 0;
-      // Measure detail within each channel. A saturated color bar pattern
-      // can have the same peak component in every pixel.
-      const low = [255, 255, 255];
-      const high = [0, 0, 0];
+      let low = 255;
+      let high = 0;
       for (let pixel = 0; pixel < side * side; pixel++) {
         const offset = Math.floor(pixel / side) * 256 + (pixel % side) * 4;
-        let peak = 0;
         for (let channel = 0; channel < 3; channel++) {
           const value = b[offset + channel]!;
           difference += Math.abs(a[offset + channel]! - value);
-          peak = Math.max(peak, value);
-          low[channel] = Math.min(low[channel]!, value);
-          high[channel] = Math.max(high[channel]!, value);
+          low = Math.min(low, value);
+          high = Math.max(high, value);
         }
-        if (peak >= FRAME_CHECK_MIN_SPREAD) lit++;
       }
       if (this.destroyed) return;
-      // An opening logo can be bright but tiny. Black pixels shared by
-      // both paths must not outvote a completely missing logo.
-      if (lit < side || high.every((value, i) => value - low[i]! < FRAME_CHECK_MIN_SPREAD)) {
+      if (high - low < FRAME_CHECK_MIN_SPREAD) {
         this.framesUntilCheck = FRAME_CHECK_RETRY_FRAMES;
-      } else if (difference / (lit * 3) > FRAME_CHECK_TOLERANCE) {
+      } else if (difference / (side * side * 3) > FRAME_CHECK_TOLERANCE) {
         this.frameTransfer = "copy";
       } else {
         this.useImport();
@@ -799,8 +715,8 @@ class GPUPresenter {
     }
   }
 
-  /** Raw bytes of a small render target, rows 256 bytes apart. */
-  async readBack(texture: GPUTexture): Promise<Uint8Array> {
+  /** The 8-bit pixels of a small render target, rows 256 bytes apart. */
+  private async readBack(texture: GPUTexture): Promise<Uint8Array> {
     const bytesPerRow = 256;
     const buffer = this.device.createBuffer({
       size: bytesPerRow * texture.height,
@@ -857,81 +773,6 @@ export function probePresenter(adapter: GPUAdapter): Promise<boolean | null> {
   return run;
 }
 
-// A neutral, limited-range PQ pair, repeated in the second row of a 2x2
-// picture. Code 573 is about 203 nits, code 723 about 1000.
-function probePlanes(): EnginePlaneFrame {
-  return {
-    timestamp: 0,
-    duration: 0,
-    bitDepth: 10,
-    width: 2,
-    height: 2,
-    chromaWidth: 1,
-    chromaHeight: 1,
-    buffer: new Uint16Array([573, 723, 573, 723, 512, 512]).buffer,
-    offsets: [0, 8, 10],
-    strides: [4, 2, 2],
-  };
-}
-
-/**
- * Exercise the actual extended canvas and shader. A successful readback
- * proves the rendering path retained headroom up to the compositor. The
- * caller checks whether the current display can show it.
- */
-export async function probeExtendedCanvas(adapter: GPUAdapter): Promise<boolean> {
-  if (isSoftwareAdapter(adapter)) return false;
-  let device: GPUDevice | undefined;
-  let context: GPUCanvasContext | null = null;
-  let presenter: GPUPresenter | undefined;
-  try {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 2;
-    context = canvas.getContext("webgpu");
-    if (!context?.getConfiguration) return false;
-    device = await adapter.requestDevice();
-    const format = "rgba16float";
-    const pipelines = await createPresenterPipelines(device, format);
-    const entry = adopt(device, pipelines, format);
-    device.pushErrorScope("validation");
-    try {
-      const output = configureCanvas(context, device, format, true);
-      presenter = new GPUPresenter(device, pipelines, "pq", DEFAULT_PICTURE_COLOR, output);
-      const target = context.getCurrentTexture();
-      presenter.draw(
-        { kind: "planes", planes: probePlanes(), timestamp: 0, duration: 0 },
-        { width: 2, height: 2, rotation: 0, flip: false },
-        "contain",
-        target.createView(),
-        2,
-        2,
-      );
-      const pixels = new Uint16Array((await presenter.readBack(target)).buffer);
-      // Positive binary16 values are ordered as unsigned integers. Allow
-      // 64 steps around 1.0 white and 5.0 linear (2.0 encoded) highlights.
-      const highlight = output === "display-p3-linear" ? 0x4500 : 0x4000;
-      for (let c = 0; c < 3; c++) {
-        if (!(Math.abs(pixels[c]! - 0x3c00) <= 64 && Math.abs(pixels[4 + c]! - highlight) <= 64)) {
-          return false;
-        }
-      }
-    } finally {
-      const error = await device.popErrorScope();
-      if (error) entry.error = error.message;
-    }
-    if (entry.lost || entry.error !== null) return false;
-    offer(entry);
-    device = undefined; // The next playback now owns it.
-    return true;
-  } catch {
-    return false;
-  } finally {
-    presenter?.destroy();
-    context?.unconfigure();
-    device?.destroy();
-  }
-}
-
 async function testPresenter(adapter: GPUAdapter): Promise<boolean | null> {
   const format = preferredCanvasFormat();
   let device: GPUDevice;
@@ -978,7 +819,18 @@ async function testPresenter(adapter: GPUAdapter): Promise<boolean | null> {
       timestamp: 0,
       colorSpace: { ...IMPORT_COLOR_TAG, matrix: "bt709", fullRange: false },
     });
-    const planes = probePlanes();
+    const planes: EnginePlaneFrame = {
+      timestamp: 0,
+      duration: 0,
+      bitDepth: 10,
+      width: 2,
+      height: 2,
+      chromaWidth: 1,
+      chromaHeight: 1,
+      buffer: new Uint16Array([64, 64, 64, 64, 512, 512]).buffer,
+      offsets: [0, 8, 10],
+      strides: [4, 2, 2],
+    };
     const view = target.createView();
     presenter.draw(
       { kind: "frame", frame, timestamp: 0, duration: 0 },
@@ -999,20 +851,17 @@ async function testPresenter(adapter: GPUAdapter): Promise<boolean | null> {
   } catch {
     threw = true;
   } finally {
-    error = await device.popErrorScope().catch(() => {
-      threw = true;
-      return null;
-    });
+    error = await device.popErrorScope().catch(() => null);
     frame?.close();
     presenter.destroy();
     target.destroy();
   }
   if (entry.lost) return null;
-  if (threw || error || entry.error !== null) {
+  if (threw || error) {
     entry.error ??= error?.message ?? "The presenter's test draw failed.";
     // Withdraw it, unless a playback has already taken it.
-    if (spares.get(format) === entry) {
-      spares.delete(format);
+    if (spare === entry) {
+      spare = null;
       device.destroy();
     }
     return false;
@@ -1021,7 +870,7 @@ async function testPresenter(adapter: GPUAdapter): Promise<boolean | null> {
 }
 
 /** How long a lost device may take to come back before playback fails over. */
-const DEVICE_RECOVERY_TIMEOUT_MS = 4_000;
+export const DEVICE_RECOVERY_TIMEOUT_MS = 4_000;
 /** Device losses one session recovers from before failing over. */
 export const MAX_DEVICE_RECOVERIES = 2;
 
@@ -1033,7 +882,7 @@ export interface PresenterEvents {
 }
 
 /**
- * Presents HDR pictures on an extended P3 canvas or tone-mapped to SDR.
+ * Presents HDR pictures tone-mapped to SDR with WebGPU on a canvas.
  *
  * Validation errors arrive asynchronously, so every draw runs in an error
  * scope whose result reports a failure once; uncaptured errors (allocation
@@ -1069,11 +918,10 @@ export class WebGPURenderer implements FrameRenderer, DeviceHolder {
     transfer: "pq" | "hlg",
     color: PictureColor,
     events: PresenterEvents,
-    output: "sdr" | "hdr" = "sdr",
   ): Promise<WebGPURenderer> {
     const context = canvas.getContext("webgpu");
     if (!context) throw new Error("WebGPU canvas context is unavailable");
-    const format = output === "hdr" ? "rgba16float" : preferredCanvasFormat();
+    const format = preferredCanvasFormat();
     const entry = await WebGPURenderer.connect(context, format, await takeSpare(format));
     return new WebGPURenderer(canvas, context, format, transfer, color, events, entry);
   }
@@ -1102,13 +950,7 @@ export class WebGPURenderer implements FrameRenderer, DeviceHolder {
       offer(entry);
       throw new Error("superseded");
     }
-    try {
-      entry.output = configureCanvas(context, entry.device, format);
-    } catch (error) {
-      entry.device.destroy();
-      context.unconfigure();
-      throw error;
-    }
+    context.configure({ device: entry.device, format, alphaMode: "opaque" });
     return entry;
   }
 
@@ -1148,13 +990,7 @@ export class WebGPURenderer implements FrameRenderer, DeviceHolder {
    */
   private hold(entry: PresenterDevice): void {
     this.entry = entry;
-    this.presenter = new GPUPresenter(
-      entry.device,
-      entry.pipelines,
-      this.transfer,
-      this.color,
-      entry.output,
-    );
+    this.presenter = new GPUPresenter(entry.device, entry.pipelines, this.transfer, this.color);
     entry.holder = this;
     if (entry.lost) this.deviceLost(entry.lost);
     else if (entry.error !== null) this.deviceError(entry.error);
@@ -1196,12 +1032,8 @@ export class WebGPURenderer implements FrameRenderer, DeviceHolder {
     }
   }
 
-  draw(
-    picture: EnginePicture,
-    size: PictureSize,
-    viewport: Viewport,
-    onValidated?: DrawValidation,
-  ): DrawResult {
+  /** Draws `picture`; false when there is nothing to draw with (a device being replaced). */
+  draw(picture: EnginePicture, size: PictureSize, viewport: Viewport): boolean {
     const entry = this.entry;
     const presenter = this.presenter;
     if (!entry || !presenter || this.failed || this.halted) return false;
@@ -1224,16 +1056,15 @@ export class WebGPURenderer implements FrameRenderer, DeviceHolder {
     } finally {
       void device.popErrorScope().then(
         (error) => {
-          if (error) entry.error ??= error.message;
-          if (entry !== this.entry || this.failed || this.halted) return;
-          if (onValidated) onValidated(error?.message ?? null);
-          else if (error) this.deviceError(error.message);
+          if (!error) return;
+          entry.error ??= error.message;
+          if (entry === this.entry) this.deviceError(error.message);
         },
         // A lost device rejects the pop; the loss itself is handled above.
         () => {},
       );
     }
-    return onValidated ? "validating" : true;
+    return true;
   }
 
   stop(): void {
@@ -1332,16 +1163,16 @@ function measureCanvasMapping(transfer: "pq" | "hlg"): boolean {
 export function resetPresenterStateForTests(): void {
   delete canvasMapping.pq;
   delete canvasMapping.hlg;
-  for (const spare of spares.values()) spare.device.destroy();
-  spares.clear();
+  spare?.device.destroy();
+  spare = null;
   probing = null;
   spareWaiters = [];
 }
 
 /**
  * Presents an HDR session. Each picture goes to the path its kind and color
- * tag call for (see `routePicture`): WebGPU or, for SDR output only, the
- * browser's 2D canvas for frames only the browser can map. The two draw on separate
+ * tag call for (see `routePicture`): the WebGPU tone map, or the browser's 2D
+ * canvas for frames only the browser can map. The two draw on separate
  * canvases because a canvas keeps the first context type it hands out; the
  * one that drew last is shown.
  */
@@ -1352,7 +1183,6 @@ export class HDRPresenter implements FrameRenderer {
     private readonly surface: HTMLElement,
     private readonly gpu: WebGPURenderer,
     private readonly transfer: "pq" | "hlg",
-    private readonly output: "sdr" | "hdr",
   ) {}
 
   static async create(
@@ -1360,47 +1190,25 @@ export class HDRPresenter implements FrameRenderer {
     transfer: "pq" | "hlg",
     color: PictureColor,
     events: PresenterEvents,
-    output: "sdr" | "hdr" = "sdr",
   ): Promise<HDRPresenter> {
     const canvas = addLayer(surface);
     try {
-      const gpu = await WebGPURenderer.create(canvas, transfer, color, events, output);
-      return new HDRPresenter(surface, gpu, transfer, output);
+      const gpu = await WebGPURenderer.create(canvas, transfer, color, events);
+      return new HDRPresenter(surface, gpu, transfer);
     } catch (error) {
       canvas.remove();
       throw error;
     }
   }
 
-  draw(
-    picture: EnginePicture,
-    size: PictureSize,
-    viewport: Viewport,
-    onValidated?: DrawValidation,
-  ): DrawResult {
-    // A decoder can report the requested sRGB tag even after converting
-    // the source to 8-bit RGB. Neither copying nor importing can recover
-    // the original HDR codes from such an image.
-    if (this.output === "hdr" && picture.kind === "frame") {
-      const format = picture.frame.format;
-      if (format === "BGRX" || format === "BGRA" || format === "RGBX" || format === "RGBA") {
-        throw new Error("The decoder returned a packed RGB frame without verifiable HDR codes.");
-      }
-    }
+  draw(picture: EnginePicture, size: PictureSize, viewport: Viewport): void {
     switch (routePicture(picture)) {
       case "planes":
-      case "frame": {
+      case "frame":
         // While a lost device is being replaced, the last picture stays up.
-        const result = this.gpu.draw(picture, size, viewport, onValidated);
-        if (result) this.show(this.gpu.element);
-        return result;
-      }
+        if (this.gpu.draw(picture, size, viewport)) this.show(this.gpu.element);
+        return;
       case "browser": {
-        if (this.output === "hdr") {
-          throw new Error(
-            "The decoder kept its HDR color tag. Extended presentation needs the original signal.",
-          );
-        }
         if (!canvasMapsHDR(this.transfer)) {
           throw new Error(
             "This browser cannot map a hardware-decoded HDR frame for an SDR screen.",
@@ -1409,7 +1217,7 @@ export class HDRPresenter implements FrameRenderer {
         this.canvasLayer ??= Canvas2DRenderer.in(this.surface);
         this.canvasLayer.draw(picture, size, viewport);
         this.show(this.canvasLayer.element);
-        return true;
+        return;
       }
       case "unsupported": {
         const colorSpace = (picture as { frame: VideoFrame }).frame.colorSpace;

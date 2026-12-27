@@ -21,35 +21,38 @@ import {
   type InputAudioTrack,
   type InputVideoTrack,
 } from "mediabunny";
+import wasmUrl from "./wasm/silo-audio-decoders.wasm?url";
 import {
-  createAudioDecoder,
-  createAudioMixer,
-  readAudioFacts,
-  matchVideoTrack,
-  serverVideoCodec,
-  toBytes,
-  type AudioDecoderAdapter,
-  type AudioFacts,
-  type DecodedAudio,
-} from "./decoderAdapters";
-import { isFFmpegAudioCodec } from "./codecs";
-import { avcLengthSize } from "./h264";
-import { type HevcPreparation, prepareHevcAccessUnit, prepareHevcTrack } from "./hevc";
-import { createMeteredFetch, createStockFetch } from "./mediaFetch";
+  continuousAudioStart,
+  defaultSpeakers,
+  LinearResampler,
+  mixMatrix,
+  mixToInterleaved,
+  SERVER_PCM_FORMATS,
+  speakersFromMask,
+  unpackPCM,
+  type PCMFormat,
+  type PreviousAudioFrame,
+} from "./audioMix";
+import { isFFmpegAudioCodec, type FFmpegAudioCodec } from "./codecs";
+import {
+  FFmpegAudioDecoder,
+  loadFFmpegAudioDecoders,
+  type DecodedAudioFrame,
+} from "./ffmpegAudioDecoder";
+import { hevcLengthSize, stripDolbyVisionNalUnits } from "./hevc";
 import { IMPORT_COLOR_TAG, pictureColorOf } from "./pictureColor";
 import {
   ENGINE_READ_FAILED,
   ENGINE_VIDEO_DECODE_FAILED,
+  type EnginePlaneFrame,
   type PageToWorkerMessage,
   type WorkerToPageMessage,
   type WorkerToWorkletMessage,
   type WorkletToWorkerMessage,
 } from "./protocol";
-import { RangeReader } from "./rangeReader";
-import { openReaderSource } from "./readerSource";
+import { createMeteredFetch } from "./mediaFetch";
 import { redactStreamUrls, type EngineSourceSpec } from "./source";
-import { copyPlanes, planePool, RAW_PLANE_FORMATS } from "./planeCopy";
-import { videoStarts, type VideoStart } from "./videoStart";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -66,7 +69,7 @@ const AUDIO_AHEAD_SECONDS = 1.5;
 const FFMPEG_PREROLL_SECONDS = 0.5;
 const URL_CACHE_BYTES = 96 * 1024 * 1024;
 /** Audio sent to the worklet before the page may report the position playable. */
-const AUDIO_BUFFERED_SECONDS = 0.08;
+const AUDIO_BUFFERED_SECONDS = 0.25;
 
 export const ENGINE_FAILURES = {
   open: "browser_engine_open_failed",
@@ -99,18 +102,26 @@ class Waker {
   }
 }
 
+interface DecodedAudio {
+  planes: Float32Array[];
+  sampleRate: number;
+  speakers: number[];
+  timestamp: number;
+}
+
+interface AudioDecoderAdapter {
+  decode(packet: EncodedPacket): Promise<DecodedAudio[]>;
+  flush(): Promise<DecodedAudio[]>;
+  close(): void;
+}
+
 let source: EngineSourceSpec | null = null;
-/** The range reader, when the page named a stripe URL and the server serves ranges; else null. */
-let reader: RangeReader | null = null;
-/** The `start` messages seen; the first is the initial one, a later one a seek. */
-let startsSeen = 0;
 let input: Input | null = null;
 let videoTrack: InputVideoTrack | null = null;
 let audioTrack: InputAudioTrack | null = null;
 /** Audio track facts, read once with Mediabunny's async getters. */
-let audioFacts: AudioFacts | null = null;
+let audioFacts: { sampleRate: number; channels: number } | null = null;
 let videoConfig: VideoDecoderConfig | null = null;
-let verifyVideoCrop = false;
 /**
  * Container time at player position 0. The server counts positions from the
  * start of the file, as ffmpeg's seeks do, so a file whose packets begin at
@@ -118,10 +129,7 @@ let verifyVideoCrop = false;
  * before 0 (such as audio priming) as not for presentation.
  */
 let timelineOrigin = 0;
-/** How each HEVC access unit is prepared before decode, or null when it is passed as is. */
-let hevcPreparation: HevcPreparation | null = null;
-/** NAL length-field size of an H.264 track, or null for any other video. */
-let h264LengthSize: number | null = null;
+let nalLengthSize: number | null = null;
 let audioOutput: { port: MessagePort; channels: number; sampleRate: number } | null = null;
 
 let generation = -1;
@@ -129,7 +137,8 @@ let framesInFlight = 0;
 let audioPostedSeconds = 0;
 let audioConsumedSeconds = 0;
 const waker = new Waker();
-let closeWebCodecsVideo: (() => void) | null = null;
+const planePool: ArrayBuffer[] = [];
+let activeVideoDecoder: VideoDecoder | null = null;
 let activeAudioDecoder: AudioDecoderAdapter | null = null;
 
 function post(message: WorkerToPageMessage, transfer: Transferable[] = []): void {
@@ -148,78 +157,60 @@ function fail(run: number | null, error: unknown, fallback: string): void {
   post({ type: "error", generation: run, classification, message });
 }
 
-function wrongVideoTrack(): EngineFailure {
-  return new EngineFailure(
-    ENGINE_FAILURES.videoUnsupported,
-    "The first video track does not match the planned stream.",
-  );
+/** Server codec name for an audio track, from Mediabunny's codec or the raw Matroska ID. */
+async function serverAudioCodec(track: InputAudioTrack): Promise<string> {
+  const codec = await track.getCodec();
+  if (codec) {
+    if (codec.startsWith("pcm-")) {
+      const entry = Object.entries(SERVER_PCM_FORMATS).find(([, format]) => format === codec);
+      return entry ? entry[0] : codec;
+    }
+    return codec;
+  }
+  const id = String((await track.getInternalCodecId()) ?? "").toUpperCase();
+  if (id.startsWith("A_TRUEHD")) return "truehd";
+  if (id.startsWith("A_MLP")) return "mlp";
+  if (id.startsWith("A_DTS")) return "dts";
+  return id.toLowerCase();
 }
 
 async function open(spec: EngineSourceSpec): Promise<void> {
   source = spec;
-  const options = {
-    // Mediabunny's cache or the range reader's store keeps what was read, and
-    // each play gets a new stream URL, so the HTTP cache cannot serve a later play.
-    requestInit: { headers: spec.headers, cache: "no-store" as const },
-    maxCacheSize: URL_CACHE_BYTES,
-    getRetryDelay: (attempts: number, _error?: unknown, _url?: unknown, quiet?: boolean) => {
-      // A failed read is the transport failing; the page treats it as an outage rather than a
-      // slow link, unless the range no longer serves the current position (only the reader says).
-      if (!quiet) post({ type: "read-failed" });
-      return attempts < 4 ? Math.min(4, 0.5 * 2 ** attempts) : null;
-    },
-  };
-  reader = spec.parallelRangeUrl
-    ? new RangeReader({
-        url: spec.url,
-        stripeUrl: spec.parallelRangeUrl,
-        requestInit: options.requestInit,
-        storeBytes: URL_CACHE_BYTES,
-        getRetryDelay: options.getRetryDelay,
-        metered,
-      })
-    : null;
-  let videoTracks: InputVideoTrack[];
+  input = new Input({
+    formats: ALL_FORMATS,
+    source: new UrlSource(spec.url, {
+      requestInit: { headers: spec.headers },
+      maxCacheSize: URL_CACHE_BYTES,
+      fetchFn: metered.fetch,
+      getRetryDelay: (attempts: number) => {
+        // A failed read is the transport failing; the page treats it as an
+        // outage rather than a slow link.
+        post({ type: "read-failed" });
+        return attempts < 4 ? Math.min(4, 0.5 * 2 ** attempts) : null;
+      },
+    }),
+  });
   try {
-    const ranged = reader && (await openReaderSource(reader));
-    // No stripe URL, or the reader disposed itself: the server ignores Range.
-    if (!ranged) reader = null;
-    input = new Input({
-      formats: ALL_FORMATS,
-      source: ranged ?? new UrlSource(spec.url, { ...options, fetchFn: createStockFetch(metered) }),
-    });
-    // The server plans from the first video stream in file order. The
-    // demuxer's preferred stream can be a different angle or Dolby Vision layer.
-    videoTracks = await input.getVideoTracks();
+    videoTrack = await input.getPrimaryVideoTrack();
   } catch (error) {
     throw new EngineFailure(ENGINE_FAILURES.open, `Could not read the file: ${String(error)}`);
   }
-  videoTrack = videoTracks[0] ?? null;
   if (!videoTrack) throw new EngineFailure(ENGINE_FAILURES.open, "The file has no video track.");
-  const videoCodec = await serverVideoCodec(videoTrack, spec.video.stripDolbyVision);
-  const codedWidth = await videoTrack.getCodedWidth();
-  const codedHeight = await videoTrack.getCodedHeight();
-  const match = matchVideoTrack(
-    spec.video,
-    videoCodec,
-    codedWidth,
-    codedHeight,
-    videoTracks.length,
-  );
-  if (!match) throw wrongVideoTrack();
-  verifyVideoCrop = match === "check-crop";
 
   if (spec.audio) {
     const tracks = await input.getAudioTracks();
     const track = tracks[spec.audio.ordinal] ?? null;
-    audioFacts = track ? await readAudioFacts(track, spec.audio.codec, spec.container) : null;
-    if (!audioFacts) {
+    if (!track || (await serverAudioCodec(track)) !== spec.audio.codec) {
       throw new EngineFailure(
         ENGINE_FAILURES.audioTrack,
         `Audio track ${spec.audio.ordinal} is not the ${spec.audio.codec} track the plan selected.`,
       );
     }
     audioTrack = track;
+    audioFacts = {
+      sampleRate: await track.getSampleRate(),
+      channels: await track.getNumberOfChannels(),
+    };
   }
 
   timelineOrigin = Math.max(0, await input.getFirstTimestamp());
@@ -233,17 +224,7 @@ async function open(spec: EngineSourceSpec): Promise<void> {
   }
   // Read before the re-tag below replaces what the stream says.
   const color = pictureColorOf(config);
-  let transfer = spec.video.transfer;
-  if (spec.video.transferUnknown) {
-    // Legacy HDR rows assume PQ. Use the stream when possible, and never
-    // drive an extended-range output from that assumption alone.
-    const tagged = config.colorSpace?.transfer as string | null | undefined;
-    if (tagged === "pq" || tagged === "hlg") transfer = tagged;
-    else if (spec.video.output === "hdr") {
-      throw new EngineFailure(ENGINE_FAILURES.videoUnsupported, "The HDR transfer is unknown.");
-    }
-  }
-  if (transfer !== "sdr") {
+  if (spec.video.transfer !== "sdr") {
     // Tag HDR frames as BT.709/sRGB so that a GPU-backed frame imported as an
     // external texture keeps its PQ/HLG-encoded R'G'B' values: the browser
     // then applies only the YUV matrix, and the engine's shader decodes the
@@ -256,23 +237,6 @@ async function open(spec: EngineSourceSpec): Promise<void> {
       fullRange: config.colorSpace?.fullRange ?? false,
     };
   }
-  let description = config.description ? toBytes(config.description) : null;
-  hevcPreparation = null;
-  if (videoCodec === "hevc" && description) {
-    // HDR: Chromium tags HEVC frames with the SPS's colour description, not the config's.
-    const track = prepareHevcTrack(description, {
-      stripDolbyVision: spec.video.stripDolbyVision,
-      retagColor: transfer !== "sdr",
-    });
-    config.description = description = track.description;
-    hevcPreparation = track.units;
-  }
-  if (spec.video.stripDolbyVision && !hevcPreparation) {
-    throw new EngineFailure(
-      ENGINE_FAILURES.videoUnsupported,
-      "The Dolby Vision base layer cannot be isolated.",
-    );
-  }
   const support = await VideoDecoder.isConfigSupported(config);
   if (!support.supported) {
     throw new EngineFailure(
@@ -281,7 +245,10 @@ async function open(spec: EngineSourceSpec): Promise<void> {
     );
   }
   videoConfig = config;
-  h264LengthSize = videoCodec === "h264" ? avcLengthSize(description) : null;
+  nalLengthSize =
+    spec.video.stripDolbyVision && (await videoTrack.getCodec()) === "hevc"
+      ? hevcLengthSize(config.description ? toBytes(config.description) : null)
+      : null;
 
   let duration = spec.durationSeconds ?? 0;
   if (!(duration > 0)) duration = (await input.computeDuration()) - timelineOrigin;
@@ -291,15 +258,14 @@ async function open(spec: EngineSourceSpec): Promise<void> {
     info: {
       durationSeconds: duration,
       video: {
-        codedWidth,
-        codedHeight,
+        codedWidth: await videoTrack.getCodedWidth(),
+        codedHeight: await videoTrack.getCodedHeight(),
         // Already turned by the rotation; the presenter turns the pictures to match.
         displayWidth: await videoTrack.getDisplayWidth(),
         displayHeight: await videoTrack.getDisplayHeight(),
         rotation: await videoTrack.getRotation(),
         flip: await videoTrack.getFlip(),
         color,
-        transfer,
       },
       audio: audioFacts,
     },
@@ -311,36 +277,30 @@ function playerTime(packet: EncodedPacket): number {
   return packet.timestamp - timelineOrigin;
 }
 
+function toBytes(source: AllowSharedBufferSource): Uint8Array {
+  // SharedArrayBuffer is not even defined without cross-origin isolation, so
+  // only views and plain buffers are told apart.
+  return ArrayBuffer.isView(source)
+    ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    : new Uint8Array(source);
+}
+
 function stopRun(): void {
-  closeWebCodecsVideo?.();
-  closeWebCodecsVideo = null;
+  const video = activeVideoDecoder;
+  activeVideoDecoder = null;
+  if (video && video.state !== "closed") video.close();
   const audio = activeAudioDecoder;
   activeAudioDecoder = null;
   audio?.close();
 }
 
-/**
- * Starts run `run` at `position`, in the message handler, so a throw reaches the page as a worker
- * error. A seek on the range reader publishes the run first, so the old run's reads, which
- * `reader.seek()` makes fail, are dropped as stale; the pumps start once the reads Mediabunny
- * restarts from its queue have failed too, unless a newer run or `close` came.
- */
-function start(run: number, position: number, seek: boolean): void {
+function start(run: number, position: number): void {
   stopRun();
   generation = run;
   framesInFlight = 0;
   audioPostedSeconds = 0;
   audioConsumedSeconds = 0;
   waker.wake();
-  if (seek && reader) {
-    void reader.seek().then(() => run === generation && startPumps(run, position));
-    return;
-  }
-  startPumps(run, position);
-}
-
-/** Starts the decode pumps; each reports its own failure. */
-function startPumps(run: number, position: number): void {
   void runVideo(run, position).catch((error: unknown) =>
     fail(run, error, ENGINE_FAILURES.videoDecode),
   );
@@ -351,6 +311,57 @@ function startPumps(run: number, position: number): void {
   }
 }
 
+const RAW_PLANE_FORMATS = /^I4(20|22|44)P1[02]$/;
+
+function planeBuffer(size: number): ArrayBuffer {
+  const index = planePool.findIndex((buffer) => buffer.byteLength >= size);
+  if (index >= 0) return planePool.splice(index, 1)[0]!;
+  return new ArrayBuffer(size);
+}
+
+/**
+ * Copies a high-bit-depth software frame out as planes. GPU paths quantize an
+ * imported frame to 8 bits; HDR needs the 10-bit codes for clean gradients.
+ */
+async function copyPlanes(frame: VideoFrame): Promise<EnginePlaneFrame> {
+  const format = frame.format!;
+  const rect = frame.visibleRect!;
+  const bitDepth = format.endsWith("P12") ? 12 : 10;
+  const chromaWidth = format.startsWith("I444") ? rect.width : Math.ceil(rect.width / 2);
+  const chromaHeight = format.startsWith("I420") ? Math.ceil(rect.height / 2) : rect.height;
+  const lumaBytes = rect.width * rect.height * 2;
+  const chromaBytes = chromaWidth * chromaHeight * 2;
+  const buffer = planeBuffer(lumaBytes + chromaBytes * 2);
+  const offsets: [number, number, number] = [0, lumaBytes, lumaBytes + chromaBytes];
+  const strides: [number, number, number] = [rect.width * 2, chromaWidth * 2, chromaWidth * 2];
+  try {
+    await frame.copyTo(buffer, {
+      rect,
+      layout: [
+        { offset: offsets[0], stride: strides[0] },
+        { offset: offsets[1], stride: strides[1] },
+        { offset: offsets[2], stride: strides[2] },
+      ],
+    });
+  } catch (error) {
+    // The caller falls back to handing the frame over; keep the buffer for the next copy.
+    planePool.push(buffer);
+    throw error;
+  }
+  return {
+    timestamp: frame.timestamp / 1e6,
+    duration: (frame.duration ?? 0) / 1e6,
+    bitDepth,
+    width: rect.width,
+    height: rect.height,
+    chromaWidth,
+    chromaHeight,
+    buffer,
+    offsets,
+    strides,
+  };
+}
+
 function readFailure(kind: "video" | "audio", error: unknown): EngineFailure {
   return new EngineFailure(ENGINE_FAILURES.read, `Reading ${kind} failed: ${String(error)}`);
 }
@@ -359,10 +370,10 @@ function readFailure(kind: "video" | "audio", error: unknown): EngineFailure {
  * Finds where a run starts. The lookup reads the file, so its failure is a
  * read failure like any other, not a decoder one.
  */
-async function findStartPacket<T>(
+async function findStartPacket(
   kind: "video" | "audio",
-  lookup: () => Promise<T | null>,
-): Promise<T | null> {
+  lookup: () => Promise<EncodedPacket | null>,
+): Promise<EncodedPacket | null> {
   try {
     return await lookup();
   } catch (error) {
@@ -399,171 +410,219 @@ async function* readPackets(
 }
 
 async function runVideo(run: number, position: number): Promise<void> {
-  const sink = new EncodedPacketSink(videoTrack!);
-  const starts = videoStarts(
-    sink,
-    position + timelineOrigin,
-    h264LengthSize,
-    () => run !== generation,
-  );
-  for (;;) {
-    const next = (await findStartPacket("video", () => starts.next()))!;
-    if (run !== generation) return;
-    if (next.done) {
-      if (next.value === "no-keys") post({ type: "video-ended", generation: run });
-      else {
-        const message = "The browser cannot start decoding this video near the position.";
-        fail(run, new EngineFailure(ENGINE_FAILURES.videoUnsupported, message), "");
-      }
-      return;
-    }
-    if ((await decodeVideo(run, position, sink, next.value)) === "done") return;
-  }
-}
-
-/**
- * Decodes video from `start` until the end of the run. Resolves "rejected"
- * when the decoder failed on the stream from a recovery point before it
- * decoded any picture, so the caller can start earlier instead of failing.
- */
-async function decodeVideo(
-  run: number,
-  position: number,
-  sink: EncodedPacketSink,
-  start: VideoStart,
-): Promise<"done" | "rejected"> {
+  const track = videoTrack!;
   const config = videoConfig!;
-  const startPacket = start.packet;
-  // Leading pictures follow a recovery point in decode order and show before
-  // it. They reference the GOP before, which was not decoded, and show
-  // before the position, so none is decoded.
-  const skipBefore = start.recoveryPoint ? startPacket.timestamp : -Infinity;
-  let decodedPicture = false;
-  let rejected = false;
-  let cropMismatch = false;
+  const sink = new EncodedPacketSink(track);
+  const startPacket = await findStartPacket(
+    "video",
+    async () =>
+      (await sink.getKeyPacket(position + timelineOrigin, { verifyKeyPackets: true })) ??
+      (await sink.getFirstKeyPacket({ verifyKeyPackets: true })),
+  );
+  if (run !== generation) return;
+  if (!startPacket) {
+    post({ type: "video-ended", generation: run });
+    return;
+  }
 
   // Frames are handed over strictly in output order; copying planes is async.
   let delivery = Promise.resolve();
   const usePlanes = source!.video.transfer !== "sdr";
-  let preroll: VideoFrame | null = null;
-  let sentPicture = false;
-  const deliver = (frame: VideoFrame) => {
-    sentPicture = true;
-    preroll = null;
-    framesInFlight += 1;
-    delivery = delivery.then(async () => {
-      if (run !== generation) {
-        frame.close();
-        return;
-      }
-      if (usePlanes && frame.format && RAW_PLANE_FORMATS.test(frame.format)) {
-        try {
-          const planes = await copyPlanes(frame);
-          frame.close();
-          if (run !== generation) {
-            planePool.push(planes.buffer);
-            return;
-          }
-          post({ type: "planes", generation: run, planes }, [planes.buffer]);
-          return;
-        } catch {
-          // Some GPU-backed frames report a format they cannot copy; fall
-          // through and hand the frame over for import instead.
-        }
-      }
-      post({ type: "frame", generation: run, frame }, [frame]);
-    });
-  };
   const decoder = new VideoDecoder({
     output: (frame) => {
       if (run !== generation) {
         frame.close();
         return;
       }
-      // visibleRect is in source pixels, before rotation or pixel aspect ratio.
-      if (
-        !decodedPicture &&
-        verifyVideoCrop &&
-        (frame.visibleRect?.width !== source!.video.width ||
-          frame.visibleRect.height !== source!.video.height)
-      ) {
-        cropMismatch = true;
+      const end = (frame.timestamp + (frame.duration ?? 0)) / 1e6;
+      if (end <= position - 0.001) {
+        // Decoded only as a reference for the frames after the seek target.
         frame.close();
-        decoder.close();
-        waker.wake();
-        fail(run, wrongVideoTrack(), "");
         return;
       }
-      decodedPicture = true;
-      preroll?.close();
-      if ((frame.timestamp + (frame.duration ?? 0)) / 1e6 <= position - 0.001) {
-        // Keep a picture if the resume position falls in an audio-only tail.
-        if (sentPicture) frame.close();
-        else preroll = frame;
-        return;
-      }
-      deliver(frame);
+      framesInFlight += 1;
+      delivery = delivery.then(async () => {
+        if (run !== generation) {
+          frame.close();
+          return;
+        }
+        // The plane shader assumes limited range; a full-range frame goes to
+        // frame import instead, which converts with the frame's own range.
+        if (
+          usePlanes &&
+          frame.format &&
+          RAW_PLANE_FORMATS.test(frame.format) &&
+          frame.colorSpace?.fullRange !== true
+        ) {
+          try {
+            const planes = await copyPlanes(frame);
+            frame.close();
+            if (run !== generation) {
+              planePool.push(planes.buffer);
+              return;
+            }
+            post({ type: "planes", generation: run, planes }, [planes.buffer]);
+            return;
+          } catch {
+            // Some GPU-backed frames report a format they cannot copy; fall
+            // through and hand the frame over for import instead.
+          }
+        }
+        post({ type: "frame", generation: run, frame }, [frame]);
+      });
     },
-    error: (error) => {
-      if (start.recoveryPoint && !decodedPicture && run === generation) {
-        rejected = true;
-        waker.wake();
-        return;
-      }
-      fail(run, error, ENGINE_FAILURES.videoDecode);
-    },
+    error: (error) => fail(run, error, ENGINE_FAILURES.videoDecode),
   });
-  closeWebCodecsVideo = () => {
-    preroll?.close();
-    if (decoder.state !== "closed") decoder.close();
-  };
+  activeVideoDecoder = decoder;
   decoder.addEventListener("dequeue", () => waker.wake());
   decoder.configure(config);
 
   for await (const packet of readPackets("video", sink, startPacket)) {
     while (
       run === generation &&
-      decoder.state !== "closed" &&
       (framesInFlight >= MAX_FRAMES_IN_FLIGHT || decoder.decodeQueueSize >= MAX_VIDEO_DECODE_QUEUE)
     ) {
       await waker.wait();
     }
-    if (run !== generation) return "done";
-    if (decoder.state === "closed") return rejected ? "rejected" : "done";
-    if (packet.timestamp < skipBefore) continue;
-    const data = hevcPreparation
-      ? prepareHevcAccessUnit(packet.data, hevcPreparation.lengthSize, hevcPreparation.options)
-      : packet.data;
-    const chunk = new EncodedVideoChunk({
-      type: packet.type,
-      timestamp: Math.round(playerTime(packet) * 1e6),
-      duration: Math.round(packet.duration * 1e6),
-      data,
-    });
-    try {
-      decoder.decode(chunk);
-    } catch (error) {
-      // A browser that does not take a recovery point as a key rejects the
-      // first chunk here, with a DataError, instead of through `error`.
-      const dataError = error instanceof Error && error.name === "DataError";
-      if (!start.recoveryPoint || decodedPicture || !dataError) throw error;
-      decoder.close();
-      return "rejected";
-    }
+    if (run !== generation || decoder.state === "closed") return;
+    const data = nalLengthSize ? stripDolbyVisionNalUnits(packet.data, nalLengthSize) : packet.data;
+    decoder.decode(
+      new EncodedVideoChunk({
+        type: packet.type,
+        timestamp: Math.round(playerTime(packet) * 1e6),
+        duration: Math.round(packet.duration * 1e6),
+        data,
+      }),
+    );
   }
-  if (run !== generation) return "done";
-  if (decoder.state === "closed") return rejected ? "rejected" : "done";
-  try {
-    await decoder.flush();
-  } catch (error) {
-    if (cropMismatch) return "done"; // Closing on the first output aborts an in-flight flush.
-    if (rejected) return "rejected";
-    throw error;
-  }
-  if (run === generation && preroll) deliver(preroll);
+  if (run !== generation || decoder.state === "closed") return;
+  await decoder.flush();
   await delivery;
   if (run === generation) post({ type: "video-ended", generation: run });
-  return "done";
+}
+
+function webCodecsAudioDecoder(config: AudioDecoderConfig, run: number): AudioDecoderAdapter {
+  let ready: DecodedAudio[] = [];
+  const decoder = new AudioDecoder({
+    output: (data) => {
+      const planes: Float32Array[] = [];
+      for (let channel = 0; channel < data.numberOfChannels; channel++) {
+        const plane = new Float32Array(data.numberOfFrames);
+        data.copyTo(plane, { planeIndex: channel, format: "f32-planar" });
+        planes.push(plane);
+      }
+      ready.push({
+        planes,
+        sampleRate: data.sampleRate,
+        speakers: defaultSpeakers(data.numberOfChannels),
+        timestamp: data.timestamp / 1e6,
+      });
+      data.close();
+    },
+    error: (error) => fail(run, error, ENGINE_FAILURES.audioDecode),
+  });
+  decoder.configure(config);
+  const take = () => {
+    const out = ready;
+    ready = [];
+    return out;
+  };
+  return {
+    async decode(packet) {
+      decoder.decode(
+        new EncodedAudioChunk({
+          type: "key",
+          timestamp: Math.round(playerTime(packet) * 1e6),
+          duration: Math.round(packet.duration * 1e6),
+          data: packet.data,
+        }),
+      );
+      // Let the decoder run ahead a few packets rather than flushing each one.
+      while (decoder.decodeQueueSize > 8) {
+        await new Promise((resolve) =>
+          decoder.addEventListener("dequeue", resolve, { once: true }),
+        );
+      }
+      return take();
+    },
+    async flush() {
+      if (decoder.state === "configured") await decoder.flush();
+      return take();
+    },
+    close() {
+      if (decoder.state !== "closed") decoder.close();
+    },
+  };
+}
+
+async function ffmpegAudioDecoder(
+  codec: FFmpegAudioCodec,
+  track: InputAudioTrack,
+): Promise<AudioDecoderAdapter> {
+  const module = await loadFFmpegAudioDecoders({ locateFile: () => wasmUrl });
+  const config = await track.getDecoderConfig().catch(() => null);
+  const extradata = config?.description ? toBytes(config.description) : null;
+  const decoder = new FFmpegAudioDecoder(
+    module,
+    codec,
+    audioFacts!.sampleRate,
+    audioFacts!.channels,
+    extradata,
+  );
+  const convert =
+    (packetTimestamp: number) =>
+    (frame: DecodedAudioFrame): DecodedAudio => ({
+      planes: frame.channels,
+      sampleRate: frame.sampleRate,
+      speakers: speakersFromMask(frame.channelMask, frame.channels.length),
+      timestamp: frame.timestampUs === null ? packetTimestamp : frame.timestampUs / 1e6,
+    });
+  return {
+    async decode(packet) {
+      const timestamp = playerTime(packet);
+      return decoder.decode(packet.data, timestamp * 1e6).map(convert(timestamp));
+    },
+    async flush() {
+      return decoder.drain().map(convert(0));
+    },
+    close() {
+      decoder.close();
+    },
+  };
+}
+
+function pcmAudioDecoder(format: PCMFormat): AudioDecoderAdapter {
+  const { channels, sampleRate } = audioFacts!;
+  return {
+    async decode(packet) {
+      return [
+        {
+          planes: unpackPCM(packet.data, format, channels),
+          sampleRate,
+          speakers: defaultSpeakers(channels),
+          timestamp: playerTime(packet),
+        },
+      ];
+    },
+    async flush() {
+      return [];
+    },
+    close() {},
+  };
+}
+
+async function createAudioDecoder(
+  run: number,
+  codec: string,
+  track: InputAudioTrack,
+): Promise<AudioDecoderAdapter> {
+  if (isFFmpegAudioCodec(codec)) return ffmpegAudioDecoder(codec, track);
+  const pcm = SERVER_PCM_FORMATS[codec];
+  if (pcm) return pcmAudioDecoder(pcm);
+  const config = await track.getDecoderConfig();
+  if (!config)
+    throw new EngineFailure(ENGINE_FAILURES.audioDecode, `No decoder configuration for ${codec}.`);
+  return webCodecsAudioDecoder(config, run);
 }
 
 async function runAudio(run: number, position: number): Promise<void> {
@@ -582,23 +641,43 @@ async function runAudio(run: number, position: number): Promise<void> {
   const send = (message: WorkerToWorkletMessage, transfer: Transferable[] = []) =>
     output.port.postMessage(message, transfer);
   if (!startPacket) {
-    throw new EngineFailure(ENGINE_FAILURES.audioDecode, "The selected audio track is empty.");
+    send({ type: "end", generation: run });
+    post({ type: "audio-ended", generation: run });
+    return;
   }
 
-  const decoder = await createAudioDecoder(codec, track, audioFacts!, (error) =>
-    fail(run, error, ENGINE_FAILURES.audioDecode),
-  );
+  const decoder = await createAudioDecoder(run, codec, track);
   if (run !== generation) {
     decoder.close();
     return;
   }
   activeAudioDecoder = decoder;
-  const mix = createAudioMixer(position, output);
+  let mix: { key: string; matrix: Float32Array } | null = null;
+  let resampler: LinearResampler | null = null;
+  let previous: PreviousAudioFrame | null = null;
+
   const emit = (decoded: DecodedAudio) => {
     if (run !== generation) return;
-    const chunk = mix(decoded);
-    if (!chunk) return;
-    const { timestamp, samples } = chunk;
+    let planes = decoded.planes;
+    const frames = planes[0]?.length ?? 0;
+    if (frames === 0) return;
+    let timestamp = continuousAudioStart(decoded.timestamp, previous);
+    const end = timestamp + frames / decoded.sampleRate;
+    previous = { stamped: decoded.timestamp, end };
+    if (end <= position) return;
+    if (timestamp < position) {
+      const skip = Math.min(frames, Math.round((position - timestamp) * decoded.sampleRate));
+      planes = planes.map((plane) => plane.subarray(skip));
+      timestamp = position;
+    }
+    if (decoded.sampleRate !== output.sampleRate) {
+      resampler ??= new LinearResampler(decoded.sampleRate, output.sampleRate, planes.length);
+      planes = resampler.process(planes);
+    }
+    const key = `${decoded.speakers.join(",")}>${output.channels}`;
+    if (mix?.key !== key) mix = { key, matrix: mixMatrix(decoded.speakers, output.channels) };
+    const samples = mixToInterleaved(planes, mix.matrix, output.channels);
+    if (samples.length === 0) return;
     const wasBuffered = audioPostedSeconds >= AUDIO_BUFFERED_SECONDS;
     audioPostedSeconds += samples.length / output.channels / output.sampleRate;
     send({ type: "pcm", generation: run, timestamp, samples }, [samples.buffer]);
@@ -607,23 +686,16 @@ async function runAudio(run: number, position: number): Promise<void> {
     }
   };
 
-  let hasAudioAtPosition = false;
   for await (const packet of readPackets("audio", sink, startPacket)) {
     while (run === generation && audioPostedSeconds - audioConsumedSeconds > AUDIO_AHEAD_SECONDS) {
       await waker.wait();
     }
     if (run !== generation) return;
-    const timestamp = playerTime(packet);
-    if (timestamp >= position) hasAudioAtPosition = true;
-    for (const decoded of await decoder.decode(packet, timestamp)) emit(decoded);
+    for (const decoded of await decoder.decode(packet)) emit(decoded);
   }
   if (run !== generation) return;
   for (const decoded of await decoder.flush()) emit(decoded);
   if (run !== generation) return;
-  // A seek past the last audio packet can legitimately end with only video.
-  if (hasAudioAtPosition && audioPostedSeconds === 0) {
-    throw new EngineFailure(ENGINE_FAILURES.audioDecode, "The selected audio produced no samples.");
-  }
   send({ type: "end", generation: run });
   post({ type: "audio-ended", generation: run });
 }
@@ -649,8 +721,7 @@ scope.onmessage = (event: MessageEvent<PageToWorkerMessage>) => {
       };
       return;
     case "start":
-      // The first start follows the open; a later one is a seek.
-      start(message.generation, message.position, startsSeen++ > 0);
+      start(message.generation, message.position);
       return;
     case "frame-released":
       if (message.generation === generation && framesInFlight > 0) {
@@ -665,10 +736,8 @@ scope.onmessage = (event: MessageEvent<PageToWorkerMessage>) => {
       generation += 1;
       stopRun();
       waker.wake();
-      // Disposing the Input disposes the reader it reads; this covers a reader no Input owns yet.
       input?.dispose();
       input = null;
-      reader?.dispose();
       scope.close();
       return;
   }

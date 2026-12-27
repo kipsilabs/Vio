@@ -32,9 +32,8 @@ describe("PlayerMenuSurface", () => {
         Item
       </PlayerMenuSurface>,
     );
-    expect(screen.getByRole("menu")).toHaveClass("hud-panel-scroll");
-    expect(screen.getByRole("menu").closest(".hud-sheet")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("menu")).toHaveClass("fixed", "bottom-0", "rounded-t-2xl");
+    fireEvent.click(screen.getByRole("button", { name: "Close menu" }));
     expect(onClose).toHaveBeenCalledOnce();
   });
 

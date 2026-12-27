@@ -21,20 +21,15 @@ import {
  * keyed by its content id). Only the player menus call these, so restores,
  * reconnects, and server replans never save a choice. Indexes belong to the
  * file playing, so each pick is described by that file's tracks.
- *
- * With `enabled` false nothing is saved: a pick made while a TV channel plays
- * is for that play only, and the library title keeps what it remembered.
  */
 export function useTrackChoicePersistence({
   seriesId,
   audioTracks,
   subtitleTracks,
-  enabled = true,
 }: {
   seriesId: string;
   audioTracks: readonly PlayerAudioTrack[];
   subtitleTracks: readonly PlayerSubtitleInfo[];
-  enabled?: boolean;
 }) {
   const config = usePlayerConfig();
   const queryClient = useQueryClient();
@@ -42,7 +37,6 @@ export function useTrackChoicePersistence({
 
   const saveAudioChoice = useCallback(
     (index: number) => {
-      if (!enabled) return;
       const track = audioTracks[index];
       if (!track) return;
       sendAudioChoiceRequest(config, seriesId, buildAudioPreferenceBody(index, track)).then(
@@ -54,7 +48,7 @@ export function useTrackChoicePersistence({
         },
       );
     },
-    [audioTracks, config, enabled, queryClient, seriesId, t],
+    [audioTracks, config, queryClient, seriesId, t],
   );
 
   /**
@@ -66,7 +60,6 @@ export function useTrackChoicePersistence({
    */
   const saveSubtitleChoice = useCallback(
     (index: number | null, inventoryTrack?: SubtitleInventoryItemV3) => {
-      if (!enabled) return;
       const requests = buildSubtitleChoiceRequests({
         seriesId,
         index,
@@ -83,7 +76,7 @@ export function useTrackChoicePersistence({
         // Best effort; a write for a profile no longer active is dropped.
       });
     },
-    [config, enabled, seriesId, subtitleTracks],
+    [config, seriesId, subtitleTracks],
   );
 
   return { saveAudioChoice, saveSubtitleChoice };

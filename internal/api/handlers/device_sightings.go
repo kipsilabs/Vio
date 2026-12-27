@@ -3,12 +3,10 @@ package handlers
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"strings"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/cache"
-	"github.com/Silo-Server/silo-server/internal/clientmetadata"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -29,36 +27,12 @@ import (
 // records nothing: the device belongs to the administrator viewing as the
 // account, not to the account's profile.
 type DeviceSightings struct {
-	// seen holds the app each device was last registered with, so a device is
-	// registered again as soon as its app changes.
-	seen *cache.TTLCache[deviceApp]
+	seen *cache.TTLCache[struct{}]
 }
 
 // NewDeviceSightings returns an empty sightings recorder.
 func NewDeviceSightings() *DeviceSightings {
-	return &DeviceSightings{seen: cache.NewTTLCache[deviceApp]()}
-}
-
-type clientHeadersContextKey struct{}
-
-// WithClientHeaders attaches the request's headers, from which a sighting reads
-// the app version and build. The map is read when a sighting is recorded, after
-// the origin gate has edited what the client declared.
-func WithClientHeaders(ctx context.Context, h http.Header) context.Context {
-	return context.WithValue(ctx, clientHeadersContextKey{}, h)
-}
-
-// deviceApp is the app version and build a client reported. A build means
-// nothing without its version, so it is empty when that is.
-type deviceApp struct{ version, build string }
-
-func reportedApp(ctx context.Context) deviceApp {
-	h, _ := ctx.Value(clientHeadersContextKey{}).(http.Header)
-	version := clientmetadata.Normalize(headerText(h.Get("X-Silo-Client-Version")), clientmetadata.Version)
-	if version == "" {
-		return deviceApp{}
-	}
-	return deviceApp{version, clientmetadata.Normalize(headerText(h.Get("X-Silo-Client-Build")), clientmetadata.Build)}
+	return &DeviceSightings{seen: cache.NewTTLCache[struct{}]()}
 }
 
 func sightingKey(profileID, deviceID string) string {
@@ -68,16 +42,15 @@ func sightingKey(profileID, deviceID string) string {
 // due reports whether the device should be registered now. It marks the device
 // seen before returning true. The check and mark are not atomic, so every
 // concurrent request that observes a miss may perform an idempotent upsert.
-func (s *DeviceSightings) due(profileID, deviceID string, app deviceApp) bool {
+func (s *DeviceSightings) due(profileID, deviceID string) bool {
 	if s.seen == nil {
 		return true
 	}
 	key := sightingKey(profileID, deviceID)
-	// A request that names no app says nothing new about a device just seen.
-	if last, seen := s.seen.Get(key); seen && (last == app || app == deviceApp{}) {
+	if _, seen := s.seen.Get(key); seen {
 		return false
 	}
-	s.seen.Set(key, app, deviceSeenThrottle)
+	s.seen.Set(key, struct{}{}, deviceSeenThrottle)
 	return true
 }
 
@@ -123,8 +96,7 @@ func (s *DeviceSightings) record(
 	if claims := apimw.GetClaims(ctx); claims != nil && claims.ImpersonatorUserID != nil {
 		return
 	}
-	app := reportedApp(ctx)
-	if !s.due(profileID, device.DeviceID, app) {
+	if !s.due(profileID, device.DeviceID) {
 		return
 	}
 	store, err := storeOf()
@@ -143,8 +115,6 @@ func (s *DeviceSightings) record(
 		DeviceID:       device.DeviceID,
 		DeviceName:     device.DeviceName,
 		DevicePlatform: device.DevicePlatform,
-		ClientVersion:  app.version,
-		ClientBuild:    app.build,
 	}); err != nil {
 		s.forget(profileID, device.DeviceID)
 		slog.WarnContext(ctx, "failed to register request device", "component", "api",

@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -24,6 +25,38 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/processmetrics"
 )
+
+const (
+	ffprobePrintFormatFlag  = "-print_format"
+	ffprobeJSONFormat       = "json"
+	ffprobeShowFormatFlag   = "-show_format"
+	ffprobeShowStreamsFlag  = "-show_streams"
+	ffprobeShowChaptersFlag = "-show_chapters"
+)
+
+const (
+	maxFFprobeStreams  = 256
+	maxFFprobeChapters = 10000
+
+	// ffprobe's default analysis window (5 s / 5 MB) can finish against a
+	// relayed provider stream before any audio or video stream is visible:
+	// ffprobe exits 0 with an empty stream table, which callers then persist as
+	// a successful probe. These limits exceed the playback pipelines' caps
+	// (3 s / 5 MB — see playback/transcode.go and playback/remux.go) so the
+	// metadata probe sees the same stream table playback does.
+	probeAnalyzeDuration = "10M" // 10 s (10,000,000 us)
+	probeSizeLimit       = "32M" // 32 MiB
+
+	// ffprobe option names and the error log level, repeated by the probe
+	// builders and the bounded runner.
+	ffprobeErrorLevel        = "error"
+	probeSizeFlag            = "-probesize"
+	probeAnalyzeDurationFlag = "-analyzeduration"
+)
+
+// ErrPrimaryVideoNotFound reports that FFprobe completed successfully but did
+// not describe a playable primary video stream.
+var ErrPrimaryVideoNotFound = mediaprobe.ErrPrimaryVideoNotFound
 
 // ffprobeOutput represents the top-level JSON output from ffprobe.
 type ffprobeOutput struct {
@@ -62,6 +95,7 @@ type ffprobeChapter struct {
 }
 
 type ffprobeSideData = mediaprobe.SideData
+type ffprobeDisp = mediaprobe.Disposition
 
 // probeLimits bounds ProbeFile's ffprobe runs. Reading a file's format,
 // streams, and chapters touches its header and index, which takes seconds
@@ -81,19 +115,8 @@ type probeLimits struct {
 	// longer analysis window (see deepProbeLimits).
 	inputOptions []string
 	// unsettledTailFails fails the probe when the read of the file's end
-	// settles nothing, instead of treating the file as whole
-	// (checkMediaReachesEnd). Probes of a file already marked damaged set it
-	// (markedProbeLimits).
+	// settles nothing, instead of treating the file as whole.
 	unsettledTailFails bool
-}
-
-// markedProbeLimits are limits for a probe of a file already marked damaged:
-// a read of its end that settles nothing fails the probe, so the probe cannot
-// clear the mark of a file cut short without checking it. The probe is
-// retried later.
-func markedProbeLimits(limits probeLimits) probeLimits {
-	limits.unsettledTailFails = true
-	return limits
 }
 
 var defaultProbeLimits = probeLimits{
@@ -115,10 +138,6 @@ func (l probeLimits) packetScan(size int64) time.Duration {
 // IsProbeRejection must not take the kill for ffprobe refusing the file,
 // and scan loops take a context error for the end of the whole scan.
 var errProbeTimeout = errors.New("ffprobe timed out")
-
-// errUnsupportedFormat reports an ffprobe run that returned a format_name
-// outside the containers Silo catalogs (mediacontainer.AdmitsFormat).
-var errUnsupportedFormat = errors.New("ffprobe reported an unadmitted container format")
 
 // probeTimedOut reports whether runCtx, made from ctx with an ffprobe run's
 // deadline, expired while ctx was still live: the run was killed at its own
@@ -148,23 +167,23 @@ func ProbeAudioFile(ctx context.Context, ffprobePath string, filePath string) (*
 // probeFileStreamsOnly is ProbeFile without the first-frame read. Playback's
 // probe repair runs under a short budget and does not need HDR10+ status (an
 // unchecked HDR10+ file plays as HDR10), so it leaves the track unchecked for
-// the next library scan. It still checks that the file's data reaches its
-// end: a repair probe that skipped it would clear the damaged mark of a file
-// cut short.
+// the next library scan.
 func probeFileStreamsOnly(ctx context.Context, ffprobePath string, filePath string) (*ProbeData, error) {
 	return probeMediaFile(ctx, ffprobePath, filePath, defaultProbeLimits, false, false)
+}
+
+// markedProbeLimits are limits for a probe of a file already marked damaged:
+// a read of its end that settles nothing fails the probe, so the probe cannot
+// clear the mark of a file cut short without checking it.
+func markedProbeLimits(limits probeLimits) probeLimits {
+	limits.unsettledTailFails = true
+	return limits
 }
 
 // probeMarkedFileStreamsOnly is probeFileStreamsOnly for a file already
 // marked damaged (markedProbeLimits).
 func probeMarkedFileStreamsOnly(ctx context.Context, ffprobePath string, filePath string) (*ProbeData, error) {
 	return probeMediaFile(ctx, ffprobePath, filePath, markedProbeLimits(defaultProbeLimits), false, false)
-}
-
-// probeMarkedAudioFile is ProbeAudioFile for a file already marked damaged
-// (markedProbeLimits).
-func probeMarkedAudioFile(ctx context.Context, ffprobePath string, filePath string) (*ProbeData, error) {
-	return probeMediaFile(ctx, ffprobePath, filePath, markedProbeLimits(defaultProbeLimits), false, true)
 }
 
 func probeFileWithin(ctx context.Context, ffprobePath string, filePath string, limits probeLimits) (*ProbeData, error) {
@@ -190,7 +209,7 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 		preverified.format = mediaprobe.MP4Format
 	}
 	if !limits.unsettledTailFails && preverified.info != nil && !preverified.sameFile(ctx, filePath) {
-		if preverified.format == mediaprobe.MP4Format && preverified.changed(ctx, filePath) {
+		if preverified.format == mediaprobe.MP4Format {
 			return nil, errMP4Changed
 		}
 		preverified = preverifiedTail{}
@@ -204,9 +223,6 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 	}
 	if len(raw.Chapters) > maxFFprobeChapters {
 		return nil, fmt.Errorf("ffprobe returned %d chapters (maximum %d)", len(raw.Chapters), maxFFprobeChapters)
-	}
-	if !mediacontainer.AdmitsFormat(raw.Format.FormatName) {
-		return nil, fmt.Errorf("%w: %s (%q)", errUnsupportedFormat, filePath, raw.Format.FormatName)
 	}
 	if demuxer := guessedContainerDemuxer(raw.Format, filePath); demuxer != "" {
 		if err := confirmContainer(ctx, ffprobePath, filePath, demuxer, raw.Format, limits); err != nil {
@@ -235,7 +251,7 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 		return nil, err
 	}
 
-	if indexedMP4 && preverified.changed(ctx, filePath) {
+	if indexedMP4 && !preverified.sameFile(ctx, filePath) {
 		return nil, errMP4Changed
 	}
 	probe := convertProbeDataForKind(raw, forceAudioDetails)
@@ -268,11 +284,10 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	// Errors go to stderr (kept on the *exec.ExitError) so IsProbeRejection
 	// can tell an unreadable source from damaged content; stdout stays JSON.
 	args := []string{
-		"-v", ffprobeErrorLevel,
+		"-v", "error",
 		ffprobePrintFormatFlag, ffprobeJSONFormat,
 		ffprobeShowFormatFlag,
 		ffprobeShowStreamsFlag,
-		"-show_data_hash", "sha256",
 		ffprobeShowChaptersFlag,
 	}
 	// Virtual and relayed sources need a deeper analysis window; local files
@@ -353,12 +368,10 @@ func guessedContainerDemuxer(format ffprobeFormat, filePath string) string {
 // too, and FFmpeg detects the same format again when the file is played.
 //
 // A file that does not read may still be healthy under the wrong extension:
-// an admitted bare stream (such as m4v or mpegvideo) at a high bitrate scores
-// low because FFmpeg's default look-ahead holds only a few of its frames. So
-// ffprobe detects the format once more over probeWideFormatBytes, and a
-// confident reading of the same format there keeps the guess as well. Non-container
-// bare streams outside mediacontainer.Demuxers are refused up front by
-// -format_whitelist, matching relayed transcode nodes. A confident reading of another
+// a bare stream at a high bitrate scores low because FFmpeg's default
+// look-ahead holds only a few of its frames. So ffprobe detects the format
+// once more over probeWideFormatBytes, and a confident reading of the same
+// format there keeps the guess as well. A confident reading of another
 // format settles nothing: the guess is not stored, and the file is not
 // called damaged either, so the failure is one IsProbeRejection lets pass. Otherwise the file fails with the exit error of the
 // demuxer read, which IsProbeRejection classifies like any other refusal.
@@ -401,19 +414,69 @@ func confirmContainer(ctx context.Context, ffprobePath, filePath, demuxer string
 // of 1 MiB.
 const probeWideFormatBytes = "5242880"
 
+// buildProbeArgs returns the bounded metadata-probe argv for ffprobe. It is
+// split out so tests can assert the remote-stream analysis limits without
+// executing a process. inputOptions come after the defaults so a caller's
+// deeper window wins, as ffprobe keeps the last value of a repeated option.
+func buildProbeArgs(filePath string, inputOptions ...string) []string {
+	args := []string{
+		"-v", ffprobeErrorLevel,
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
+		ffprobeShowFormatFlag,
+		ffprobeShowStreamsFlag,
+		ffprobeShowChaptersFlag,
+		probeSizeFlag, probeSizeLimit,
+		probeAnalyzeDurationFlag, probeAnalyzeDuration,
+	}
+	args = append(args, inputOptions...)
+	return append(args, filePath)
+}
+
+// runFFprobeBounded runs one ffprobe argv and returns its stdout. Output is
+// capped at maxFFprobeOutputBytes: a provider-controlled source must not be
+// able to grow this process's memory with a stream table nobody will publish.
+// Errors go to stderr, kept on the *exec.ExitError, so IsProbeRejection can
+// tell an unreadable source from damaged content.
+func runFFprobeBounded(ctx context.Context, parent context.Context, ffprobePath, filePath string, args []string, limits probeLimits) ([]byte, error) {
+	cmd := toolCommandContext(ctx, ffprobePath, args...)
+	cmd.WaitDelay = limits.waitDelay
+
+	output := &boundedProbeBuffer{limit: maxFFprobeOutputBytes}
+	cmd.Stdout = output
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		processmetrics.Record(processmetrics.Probe, cmd.ProcessState, err, ctx.Err())
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(exitErr.Stderr) == 0 {
+			exitErr.Stderr = stderr.Bytes()
+		}
+		// A producer may receive SIGPIPE after the bounded writer rejects its
+		// output, so the process error can mask the writer's sentinel.
+		if output.overflow || errors.Is(err, errFFprobeOutputTooLarge) {
+			return nil, errFFprobeOutputTooLarge
+		}
+		if probeTimedOut(parent, ctx) {
+			return nil, fmt.Errorf("%w: no result for %s within %s", errProbeTimeout, filePath, limits.probe)
+		}
+		return nil, fmt.Errorf("ffprobe failed for %s: %w", filePath, err)
+	}
+	// os/exec may report a successful process exit after its stdout copy
+	// goroutine consumed the Writer error. Keep an explicit overflow bit so a
+	// provider-controlled response can never fall through to JSON parsing.
+	if output.overflow {
+		return nil, errFFprobeOutputTooLarge
+	}
+	processmetrics.Record(processmetrics.Probe, cmd.ProcessState, nil, ctx.Err())
+	return output.Bytes(), nil
+}
+
 // runFormatProbe runs ffprobe on filePath with inputOptions and returns its
 // JSON output, which holds the format without the streams.
 func runFormatProbe(ctx context.Context, ffprobePath, filePath string, limits probeLimits, inputOptions ...string) ([]byte, error) {
 	runCtx, cancel := context.WithTimeout(ctx, limits.probe)
 	defer cancel()
-	args := append(slices.Clone(inputOptions), "-v", ffprobeErrorLevel, ffprobePrintFormatFlag, ffprobeJSONFormat, "-show_entries", "format=format_name,probe_score")
-	if !fspath.IsRelayed(filePath) {
-		args = append(args, "-protocol_whitelist", "file")
-		if !slices.Contains(inputOptions, "-f") {
-			args = append(args, "-format_whitelist", mediacontainer.FormatWhitelist())
-		}
-	}
-	args = append(args, filePath)
+	args := append(slices.Clone(inputOptions), "-v", ffprobeErrorLevel, ffprobePrintFormatFlag, ffprobeJSONFormat, "-show_entries", "format=format_name,probe_score", filePath)
 	return runFFprobeBounded(runCtx, ctx, ffprobePath, filePath, args, limits)
 }
 
@@ -423,8 +486,7 @@ func runFormatProbe(ctx context.Context, ffprobePath, filePath string, limits pr
 // this process can read, with no sign that ffprobe itself hit a read failure.
 // Zero-byte, corrupt, and truncated media end this way, and so does a file
 // whose format ffprobe only guessed and whose own container demuxer then
-// refused it (confirmContainer). A file cut short behind an intact header,
-// which ffprobe reads without an error, counts too (errTruncatedMedia).
+// refused it (confirmContainer).
 //
 // ffprobe exits the same way when it cannot read the file (permission denied,
 // an I/O error or timeout on a network mount, a stale handle, a file that
@@ -447,8 +509,6 @@ func IsProbeRejection(ctx context.Context, filePath string, err error) bool {
 	switch {
 	case errors.Is(err, errTruncatedMedia):
 		// checkMediaReachesEnd already ruled out a read error ffprobe reported.
-	case errors.Is(err, errUnsupportedFormat):
-		// ffprobe read the file and reported a container Silo does not catalog.
 	case !errors.As(err, &exitErr):
 		return false
 	default:
@@ -601,6 +661,13 @@ func probeInputReadable(filePath string) error {
 	return nil
 }
 
+// ProbePrimaryVideoTrack runs a bounded metadata-only FFprobe and returns the
+// first playable video stream using the scanner's authoritative normalization.
+// It does not scan packets or persist any result.
+func ProbePrimaryVideoTrack(ctx context.Context, ffprobePath, filePath string) (models.VideoTrack, error) {
+	return mediaprobe.ProbePrimaryVideoTrack(ctx, ffprobePath, filePath)
+}
+
 // FFprobePathFromFFmpeg derives the sibling ffprobe binary path from a configured ffmpeg path.
 func FFprobePathFromFFmpeg(ffmpegPath string) string {
 	return mediaprobe.FFprobePathFromFFmpeg(ffmpegPath)
@@ -611,6 +678,9 @@ func convertProbeData(raw *ffprobeOutput) *ProbeData {
 	return convertProbeDataForKind(raw, false)
 }
 
+// convertProbeDataForKind is convertProbeData for a file whose kind is known
+// up front. audioMedia marks an audiobook or podcast part, which records its
+// audio details even when the container carries a video stream.
 func convertProbeDataForKind(raw *ffprobeOutput, audioMedia bool) *ProbeData {
 	pd := &ProbeData{
 		Container: containerForFile(raw.Format.FormatName, raw.Format.Filename),
@@ -651,12 +721,11 @@ func convertProbeDataForKind(raw *ffprobeOutput, audioMedia bool) *ProbeData {
 			pd.VideoTracks = append(pd.VideoTracks, track)
 			if pd.CodecVideo == "" {
 				pd.CodecVideo = s.CodecName
-				pd.Resolution = ResolutionLabel(s.Width, s.Height)
+				pd.Resolution = mapResolution(s.Width, s.Height)
 				pd.HDR = isHDR(s.ColorTransfer) || track.DVProfile > 0 || track.HDR10Plus
 			}
 		case "audio":
 			track := AudioTrackInfo{
-				Index:         s.Index,
 				Title:         firstNonEmpty(s.Tags["title"], s.CodecLongName, strings.ToUpper(s.CodecName)),
 				EmbeddedTitle: s.Tags["title"],
 				// Preserve BCP 47 region and script subtags (for example pt-BR
@@ -922,10 +991,7 @@ const (
 	trackSpanToleranceSeconds  = 5
 	trackSpanRelativeTolerance = 0.01
 	// trackSpanShortfallSeconds is how far video and audio may fall short of
-	// the container before their span replaces it. It is far below the
-	// tolerance: a transcode's playlist lists two-second segments to the
-	// stored duration, and every one past the streams' end is a segment
-	// FFmpeg never writes.
+	// the container before their span replaces it.
 	trackSpanShortfallSeconds = 1
 )
 
@@ -965,10 +1031,7 @@ func durationFromProbeMetadata(raw *ffprobeOutput) (int, bool) {
 	}
 	if durationIsReasonable(formatDuration) && !durationLooksImplausible(raw, formatDuration) {
 		if span, ok := audioVideoSpan(raw, formatDuration); ok && !durationLooksImplausible(raw, span) {
-			// Rounded up: the container's length no longer covers a partial
-			// last second, and truncating it would drop that segment from a
-			// transcode's playlist.
-			return int(math.Ceil(span)), true
+			return truncatedDuration(span), true
 		}
 		return truncatedDuration(formatDuration), true
 	}
@@ -1005,8 +1068,8 @@ func durationFromProbeMetadata(raw *ffprobeOutput) (int, bool) {
 // previews, runtime, progress) then reaches past the end of the video.
 //
 // It answers only when every primary video and audio track reports a
-// length, the longest falls short of formatDuration by more than a second,
-// and another track that ends after them accounts for formatDuration. A
+// length, the longest falls short of formatDuration by more than the
+// tolerance, and another track's own length accounts for formatDuration. A
 // missing or unparseable length is unknown, not short, and the last
 // condition keeps track lengths that understate the media (stale Matroska
 // statistics tags) from shortening a file on their own: with nothing else
@@ -1020,11 +1083,8 @@ func durationFromProbeMetadata(raw *ffprobeOutput) (int, bool) {
 func audioVideoSpan(raw *ffprobeOutput, formatDuration float64) (float64, bool) {
 	tolerance := max(trackSpanToleranceSeconds, formatDuration*trackSpanRelativeTolerance)
 	formatStart := parseFloat(raw.Format.StartTime)
-	// accountedEnd is the latest end among the tracks that account for the
-	// container duration, and nearEnd the latest among those that end within
-	// trackSpanToleranceSeconds of it.
-	var audioVideo, accountedEnd, nearEnd float64
-	hasVideo := false
+	var audioVideo float64
+	hasVideo, accounted := false, false
 	for _, stream := range raw.Streams {
 		length, known := trackLength(stream)
 		end := max(0, parseFloat(stream.StartTime)-formatStart) + length
@@ -1037,23 +1097,12 @@ func audioVideoSpan(raw *ffprobeOutput, formatDuration float64) (float64, bool) 
 			audioVideo = max(audioVideo, end)
 		case stream.CodecType == "video":
 			// Attached pictures carry no timeline.
-		case known && (math.Abs(formatDuration-length) <= tolerance || math.Abs(formatDuration-end) <= tolerance):
-			accountedEnd = max(accountedEnd, end)
-			if math.Abs(formatDuration-end) <= trackSpanToleranceSeconds {
-				nearEnd = max(nearEnd, end)
-			}
+		case known:
+			accounted = accounted || math.Abs(formatDuration-length) <= tolerance ||
+				math.Abs(formatDuration-end) <= tolerance
 		}
 	}
-	shortfall := formatDuration - audioVideo
-	if !hasVideo || accountedEnd <= audioVideo || !durationIsPositiveFinite(audioVideo) || shortfall <= trackSpanShortfallSeconds {
-		return 0, false
-	}
-	// A shortfall inside the tolerance needs a track that ends with the
-	// container, within 5 s before or after it, not just within the relative
-	// tolerance (72 s on a two-hour file): otherwise video and audio tags
-	// that understate a long file by seconds would shorten it whenever a
-	// subtitle ends a little after them.
-	if shortfall <= tolerance && nearEnd <= audioVideo {
+	if !hasVideo || !accounted || !durationIsPositiveFinite(audioVideo) || formatDuration-audioVideo <= tolerance {
 		return 0, false
 	}
 	return audioVideo, true
@@ -1354,12 +1403,12 @@ func probeFirstVideoFramePackets(ctx context.Context, ffprobePath, filePath, str
 	probeCtx, cancel := context.WithTimeout(ctx, frameSideDataProbeTimeout)
 	defer cancel()
 	cmd := fspath.CommandContext(probeCtx, ffprobePath,
-		"-v", "error",
+		"-v", ffprobeErrorLevel,
 		"-read_intervals", "%+#"+strconv.Itoa(packets),
 		"-select_streams", streamSpecifier,
 		"-show_frames",
 		"-show_entries", "frame=media_type,color_range:frame_side_data=side_data_type",
-		"-print_format", "json",
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
 		filePath,
 	)
 	// As for the other ffprobe runs: a wrapper's child dies with it, and a
@@ -1485,7 +1534,7 @@ func probeVideoPacketDuration(
 	packetCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := fspath.CommandContext(packetCtx, ffprobePath,
-		"-v", "error",
+		"-v", ffprobeErrorLevel,
 		"-select_streams", "v:0",
 		"-show_entries", "packet=pts_time",
 		"-of", "csv=p=0",
@@ -1725,12 +1774,10 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// ResolutionLabel converts video dimensions to the standard resolution label
-// stored on media_files.resolution. Uses upper-bound bucketing (similar to
-// Jellyfin) checking both width and height, which correctly handles
-// ultra-wide and non-standard aspect ratios. Admin Insights classifies
-// delivered frames with it so source and output share one scale.
-func ResolutionLabel(width, height int) string {
+// mapResolution converts video dimensions to a standard resolution string.
+// Uses upper-bound bucketing (similar to Jellyfin) checking both width and
+// height, which correctly handles ultra-wide and non-standard aspect ratios.
+func mapResolution(width, height int) string {
 	switch {
 	case width <= 0 && height <= 0:
 		return ""

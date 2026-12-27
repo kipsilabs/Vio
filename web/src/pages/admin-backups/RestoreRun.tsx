@@ -27,7 +27,6 @@ import { FieldGroup } from "@/pages/admin-settings/FieldGroup";
 import { SettingFieldStatus } from "@/pages/admin-settings/SettingField";
 
 import { backupDateTime } from "./backupPresentation";
-import { reportExplanation } from "./restoreExplanation";
 import {
   REASON_SENTENCES,
   REPORT_ERROR_SENTENCES,
@@ -74,8 +73,10 @@ function ReportRow({ item }: { item: RestoreReportItem }) {
   const t = useT();
   const outcome = OUTCOME[item.outcome];
   const details = [
+    item.outcome === "left_out" && item.reason ? t(REASON_SENTENCES[item.reason]) : null,
     item.error ?? null,
-    ...reportExplanation(item),
+    item.message ?? null,
+    ...item.notes,
     item.missing_blobs.length > 0
       ? t("web.admin.backups.restore.run.filesMissing", {
           count: item.missing_blobs.length,

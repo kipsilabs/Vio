@@ -227,7 +227,7 @@ export function createFencedFragmentLoader(
           response: LoaderResponse,
           stats: LoaderStats,
           loadedContext: LoaderContext,
-          networkDetails,
+          networkDetails: unknown,
         ) => {
           this.release(active);
           this.currentContext = null;
@@ -241,7 +241,7 @@ export function createFencedFragmentLoader(
         onError: (
           error: { code: number; text: string },
           errorContext: LoaderContext,
-          networkDetails,
+          networkDetails: unknown,
           stats: LoaderStats,
         ) => {
           // Release this load before refusing the URL: the fence aborts every
@@ -251,14 +251,18 @@ export function createFencedFragmentLoader(
           this.currentContext = null;
           callbacks.onError(error, errorContext as FragmentLoaderContext, networkDetails, stats);
         },
-        onTimeout: (stats: LoaderStats, timeoutContext: LoaderContext, networkDetails) => {
+        onTimeout: (stats: LoaderStats, timeoutContext: LoaderContext, networkDetails: unknown) => {
           this.release(active);
           this.currentContext = null;
           callbacks.onTimeout(stats, timeoutContext as FragmentLoaderContext, networkDetails);
         },
         ...(callbacks.onAbort
           ? {
-              onAbort: (stats: LoaderStats, abortContext: LoaderContext, networkDetails) => {
+              onAbort: (
+                stats: LoaderStats,
+                abortContext: LoaderContext,
+                networkDetails: unknown,
+              ) => {
                 this.release(active);
                 this.currentContext = null;
                 callbacks.onAbort?.(stats, abortContext as FragmentLoaderContext, networkDetails);
@@ -271,7 +275,7 @@ export function createFencedFragmentLoader(
                 stats: LoaderStats,
                 progressContext: LoaderContext,
                 data: string | ArrayBuffer,
-                networkDetails,
+                networkDetails: unknown,
               ) => {
                 callbacks.onProgress?.(
                   stats,

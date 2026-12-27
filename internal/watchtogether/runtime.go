@@ -16,17 +16,15 @@ import (
 )
 
 const (
-	connectionLease                   = 45 * time.Second
-	leaseRefreshInterval              = 15 * time.Second
-	roomReconcileInterval             = 2 * time.Second
-	selectRoomWithRuntimeForUpdateSQL = `SELECT ` + roomColumns + `, runtime FROM watch_together_rooms WHERE id=$1 FOR UPDATE`
+	connectionLease       = 45 * time.Second
+	leaseRefreshInterval  = 15 * time.Second
+	roomReconcileInterval = 2 * time.Second
 )
 
 // Room mutations and their membership/readiness changes commit together under
 // the room row lock. PubSub only wakes readers; correctness does not depend on
 // a message arriving or on a particular API server surviving.
 type roomRuntime struct {
-	partyRuntime
 	SelectionRevision int64                    `json:"selection_revision"`
 	Command           *TransportCommand        `json:"command,omitempty"`
 	Members           map[string]runtimeMember `json:"members"`
@@ -37,9 +35,6 @@ type roomRuntime struct {
 }
 
 type runtimeMember struct {
-	PartyFeatures     bool              `json:"party_features,omitempty"`
-	PlayedInRoom      bool              `json:"played_in_room,omitempty"`
-	Preparation       bool              `json:"preparation,omitempty"`
 	UserID            int               `json:"user_id"`
 	ProfileID         string            `json:"profile_id"`
 	DisplayName       string            `json:"display_name"`
@@ -61,10 +56,9 @@ type runtimeMember struct {
 
 type roomOperationKey struct{}
 type roomOperation struct {
-	itemFinished bool
-	tx           pgx.Tx
-	afterCommit  []func()
-	publish      *Room
+	tx          pgx.Tx
+	afterCommit []func()
+	publish     *Room
 }
 
 func operationFrom(ctx context.Context) *roomOperation {
@@ -141,8 +135,12 @@ func withRoomOperation[T any](ctx context.Context, s *Service, roomID string, fn
 		defer rollbackCancel()
 		_ = tx.Rollback(rollbackCtx)
 	}()
-	room, raw, err := scanRoomWithRuntime(tx.QueryRow(ctx, selectRoomWithRuntimeForUpdateSQL, roomID))
+	room, err := scanRoom(tx.QueryRow(ctx, `SELECT `+roomColumns+` FROM watch_together_rooms WHERE id=$1 FOR UPDATE`, roomID))
 	if err != nil {
+		return result, err
+	}
+	var raw []byte
+	if err = tx.QueryRow(ctx, `SELECT runtime FROM watch_together_rooms WHERE id=$1`, roomID).Scan(&raw); err != nil {
 		return result, err
 	}
 	var state roomRuntime
@@ -157,7 +155,6 @@ func withRoomOperation[T any](ctx context.Context, s *Service, roomID string, fn
 		live = &liveRoom{members: make(map[string]*memberState)}
 		s.rooms[roomID] = live
 	}
-	previousParty := live.partyRuntime
 	previousRoom, previousCommand, previousBufferingWaitAt := live.room, live.command, live.bufferingWaitAt
 	previousMembers := make(map[string]*memberState, len(live.members))
 	for key, member := range live.members {
@@ -170,17 +167,11 @@ func withRoomOperation[T any](ctx context.Context, s *Service, roomID string, fn
 	result, err = fn(ctx)
 	if err == nil {
 		s.mu.Lock()
-		if live.room.Phase != RoomPhasePlaying || live.room.SelectionRevision != room.SelectionRevision && state.UpNext != nil {
-			live.clearAdvance()
-		}
 		updated := s.runtimeLocked(live)
 		updatedRoom := live.room
 		s.mu.Unlock()
-		err = s.checkpointHistory(ctx, *room, state, updatedRoom, updated)
 		var encoded []byte
-		if err == nil {
-			encoded, err = json.Marshal(updated)
-		}
+		encoded, err = json.Marshal(updated)
 		if err == nil {
 			// jsonb normalizes whitespace; compare decoded values to avoid
 			// turning every reconciliation read into a database write.
@@ -202,24 +193,10 @@ func withRoomOperation[T any](ctx context.Context, s *Service, roomID string, fn
 			s.rooms[roomID] = live
 			live.room, live.command, live.members = previousRoom, previousCommand, previousMembers
 			live.bufferingWaitAt = previousBufferingWaitAt
-			live.partyRuntime = previousParty
 			live.broadcastState = ""
 		}
 		s.mu.Unlock()
 		return result, err
-	}
-	s.mu.Lock()
-	s.scheduleAdvanceLocked(live)
-	var canceled string
-	if live.room.Phase != RoomPhasePlaying || live.room.SelectionRevision != room.SelectionRevision {
-		canceled = state.ReleasedTransition
-		if state.UpNext != nil {
-			canceled = state.UpNext.TransitionID
-		}
-	}
-	s.mu.Unlock()
-	if canceled != "" {
-		s.cleanupPreparation(roomID, canceled)
 	}
 	for _, dispatch := range op.afterCommit {
 		dispatch()
@@ -232,14 +209,12 @@ func withRoomOperation[T any](ctx context.Context, s *Service, roomID string, fn
 
 func (s *Service) runtimeLocked(live *liveRoom) roomRuntime {
 	runtime := roomRuntime{
-		partyRuntime:      live.partyRuntime,
 		SelectionRevision: live.room.SelectionRevision, Command: live.command, BufferingWaitAt: live.bufferingWaitAt,
 		PausedBeforePending: live.pausedBeforePending, Members: make(map[string]runtimeMember, len(live.members)),
 	}
 	for key, m := range live.members {
 		runtime.Members[key] = runtimeMember{
-			PlayedInRoom:  m.playedInRoom,
-			PartyFeatures: m.partyFeatures, Preparation: m.preparation, UserID: m.userID, ProfileID: m.profileID, DisplayName: m.displayName, ConnectionID: m.connectionID,
+			UserID: m.userID, ProfileID: m.profileID, DisplayName: m.displayName, ConnectionID: m.connectionID,
 			Connected: memberConnected(m), LeaseUntil: m.leaseUntil, DisconnectedAt: m.disconnectedAt,
 			SessionID: m.sessionID, IsReady: m.isReady, IsBuffering: m.isBuffering, IgnoreWait: m.ignoreWait,
 			LastPingMS: m.lastPingMS, CorrectionCommand: m.correctionCommand, WaitingCommand: m.waitingCommand,
@@ -257,12 +232,10 @@ func (s *Service) adoptRuntimeLocked(ctx context.Context, live *liveRoom, room R
 		s.disarmWaitingDeadlineLocked(live)
 	}
 	live.room = room
-	live.partyRuntime = state.partyRuntime
 	live.command = state.Command
 	live.bufferingWaitAt = state.BufferingWaitAt
 	live.pausedBeforePending = state.PausedBeforePending
 	if selectionChanged {
-		live.clearAdvance()
 		live.command = nil
 		live.bufferingWaitAt = time.Time{}
 		s.disarmWaitingDeadlineLocked(live)
@@ -270,8 +243,7 @@ func (s *Service) adoptRuntimeLocked(ctx context.Context, live *liveRoom, room R
 	members := make(map[string]*memberState, len(state.Members))
 	for key, stored := range state.Members {
 		m := &memberState{
-			playedInRoom:  stored.PlayedInRoom,
-			partyFeatures: stored.PartyFeatures, preparation: stored.Preparation, userID: stored.UserID, profileID: stored.ProfileID, displayName: stored.DisplayName,
+			userID: stored.UserID, profileID: stored.ProfileID, displayName: stored.DisplayName,
 			connectionID: stored.ConnectionID, leaseUntil: stored.LeaseUntil, disconnectedAt: stored.DisconnectedAt,
 			sessionID: stored.SessionID, isReady: stored.IsReady, isBuffering: stored.IsBuffering,
 			ignoreWait: stored.IgnoreWait, lastPingMS: stored.LastPingMS, waitingCommand: stored.WaitingCommand,
@@ -280,7 +252,7 @@ func (s *Service) adoptRuntimeLocked(ctx context.Context, live *liveRoom, room R
 			lastStallAt: stored.LastStallAt,
 		}
 		if old := live.members[key]; old != nil && old.connectionID == stored.ConnectionID && stored.Connected {
-			m.connection, m.lastCommandID, m.otherApp = old.connection, old.lastCommandID, old.otherApp
+			m.connection, m.lastCommandID = old.connection, old.lastCommandID
 			if m.connection != nil {
 				m.remoteConnected = false
 				m.lastPingMS = old.lastPingMS
@@ -341,7 +313,6 @@ func (s *Service) publishRoomStateAfterCommit(ctx context.Context, room Room) {
 // process still owns. The same row lock protects expiration and readiness.
 func (s *Service) reconcileRoom(ctx context.Context, roomID string) error {
 	s.refreshItemEnd(ctx, roomID)
-	candidate := s.findSuccessor(ctx, roomID)
 	_, err := withRoomOperation(ctx, s, roomID, func(ctx context.Context) (struct{}, error) {
 		s.mu.Lock()
 		pending := make([]pendingDisconnect, 0)
@@ -384,14 +355,13 @@ func (s *Service) reconcileRoom(ctx context.Context, roomID string) error {
 			s.mu.Unlock()
 			return struct{}{}, s.closeRoom(ctx, roomID, user, profile)
 		}
-		if live.UpNext != nil && s.shouldCancelAdvanceLocked(live) {
+		// The item has finished: everyone goes back to the lobby with it
+		// staged, as if the host had stopped playback, to pick what's next.
+		if s.itemFinishedLocked(live) {
 			user, profile := live.room.HostUserID, live.room.HostProfileID
 			s.mu.Unlock()
 			_, err := s.stopPlaybackOnce(ctx, roomID, user, profile)
 			return struct{}{}, err
-		}
-		if live.UpNext == nil && s.itemFinishedLocked(live) {
-			return struct{}{}, s.finishEpisodeLocked(ctx, live, candidate)
 		}
 		force := s.skipUnreadyMembersLocked(live, s.now())
 		snapshots, commands := s.maybeResumeFromWaitingLocked(ctx, live, force)
@@ -478,21 +448,6 @@ func (s *Service) reconcileRooms(ctx context.Context, rooms []string) {
 }
 
 func (s *Service) Connect(ctx context.Context, roomID string, user int, profile string, conn RoomConnection) (*Registration, Snapshot, error) {
-	return s.connectAs(ctx, roomID, user, profile, conn, false)
-}
-
-// ConnectOtherApp is Connect for a session another app the person allowed
-// opened. A member is its account and profile, so connecting replaces the
-// connection of a member already connected; this one refuses with
-// ErrMemberAlreadyConnected instead of taking the person's own device's seat,
-// whether that device is connected to this server or to another one (the
-// room's stored runtime, read under its row lock, says so). The person's
-// device connecting later still replaces the app's connection.
-func (s *Service) ConnectOtherApp(ctx context.Context, roomID string, user int, profile string, conn RoomConnection) (*Registration, Snapshot, error) {
-	return s.connectAs(ctx, roomID, user, profile, conn, true)
-}
-
-func (s *Service) connectAs(ctx context.Context, roomID string, user int, profile string, conn RoomConnection, otherApp bool) (*Registration, Snapshot, error) {
 	type connected struct {
 		reg      *Registration
 		snapshot Snapshot
@@ -502,7 +457,7 @@ func (s *Service) connectAs(ctx context.Context, roomID string, user int, profil
 		displayName = s.profileNames.ProfileDisplayName(ctx, user, profile)
 	}
 	result, err := withRoomOperation(ctx, s, roomID, func(ctx context.Context) (connected, error) {
-		reg, snapshot, err := s.connect(ctx, roomID, user, profile, conn, displayName, otherApp)
+		reg, snapshot, err := s.connect(ctx, roomID, user, profile, conn, displayName)
 		return connected{reg, snapshot}, err
 	})
 	return result.reg, result.snapshot, err
@@ -529,7 +484,6 @@ func (s *Service) Disconnect(reg *Registration, explicit bool) {
 		return
 	}
 	member.connection = nil
-	member.otherApp = false
 	member.remoteConnected = false
 	if live.pendingDisconnects == nil {
 		live.pendingDisconnects = make(map[string]pendingDisconnect)
@@ -621,9 +575,12 @@ func (s *Service) closeIfHostStillDisconnected(roomID string, user int, profile 
 }
 
 func (s *Service) UpdatePolicy(ctx context.Context, roomID string, user int, profile string, policy GuestControlPolicy) (Snapshot, error) {
-	return withRoomOperation(ctx, s, roomID, func(ctx context.Context) (Snapshot, error) {
-		return s.updatePolicy(ctx, roomID, user, profile, policy, false)
-	})
+	return withRoomOperation(ctx, s, roomID, func(ctx context.Context) (Snapshot, error) { return s.updatePolicy(ctx, roomID, user, profile, policy) })
+}
+
+// StageItem puts content on a host-pick lobby without starting it.
+func (s *Service) StageItem(ctx context.Context, roomID string, user int, profile string, input SelectItemInput) (Snapshot, error) {
+	return withRoomOperation(ctx, s, roomID, func(ctx context.Context) (Snapshot, error) { return s.stageItem(ctx, roomID, user, profile, input) })
 }
 
 // UpdateSelectionMode switches a lobby between host picks and voting.
@@ -660,11 +617,6 @@ func (s *Service) selectItemOnce(ctx context.Context, roomID string, user int, p
 	return withRoomOperation(ctx, s, roomID, func(ctx context.Context) (Snapshot, error) {
 		return s.selectItemOnceInRoom(ctx, roomID, user, profile, resolved, viaVote, promotion)
 	})
-}
-
-// SelectItem sets what the room plays at the host's direct request.
-func (s *Service) SelectItem(ctx context.Context, roomID string, userID int, profileID string, input SelectItemInput) (Snapshot, error) {
-	return s.selectItem(ctx, roomID, userID, profileID, input, false)
 }
 
 func (s *Service) selectItem(ctx context.Context, roomID string, user int, profile string, input SelectItemInput, viaVote bool) (Snapshot, error) {

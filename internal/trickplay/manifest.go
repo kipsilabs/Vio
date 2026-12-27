@@ -2,6 +2,7 @@ package trickplay
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
 )
@@ -47,4 +48,9 @@ func SheetKey(fileID int, revision int64, index int) string {
 // SheetKey is the storage key of the manifest's sheet index.
 func (m Manifest) SheetKey(index int) string {
 	return SheetKey(m.FileID, m.Revision, index)
+}
+
+// IsKey reports whether key is a trickplay sheet key.
+func IsKey(key string) bool {
+	return strings.HasPrefix(key, keyRoot)
 }

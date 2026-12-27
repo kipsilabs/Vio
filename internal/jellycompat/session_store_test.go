@@ -2,6 +2,7 @@ package jellycompat
 
 import (
 	"context"
+	"testing"
 	"time"
 )
 
@@ -56,4 +57,27 @@ func (r *rowSessionRepo) DeleteByToken(_ context.Context, token string) error {
 	}
 	delete(r.rows, token)
 	return nil
+}
+
+func TestGetSlidingWindow_NoExtensionAboveHalfTTL(t *testing.T) {
+	ttl := 30 * 24 * time.Hour
+	now := fixedNow()
+	clock := func() time.Time { return now }
+	store := NewSessionStore(ttl, clock)
+
+	_ = store.Put(Session{Token: "tok2", StreamAppUserID: 1})
+	originalExpiry := now.Add(ttl)
+
+	// Advance time to 10 days (before the halfway point of 15 days).
+	now = now.Add(10 * 24 * time.Hour)
+
+	session, ok := store.Get("tok2")
+	if !ok {
+		t.Fatal("expected session to exist")
+	}
+
+	// ExpiresAt should NOT have changed.
+	if !session.ExpiresAt.Equal(originalExpiry) {
+		t.Errorf("expected ExpiresAt = %v, got %v", originalExpiry, session.ExpiresAt)
+	}
 }

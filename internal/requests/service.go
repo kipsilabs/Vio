@@ -47,12 +47,6 @@ type TMDBCertificationClient interface {
 	GetCertification(ctx context.Context, mediaType string, id int) (string, error)
 }
 
-// TMDBSeriesCastClient returns a series' cast across its whole run. Detected
-// by type assertion on the service's TMDBClient, like TMDBExternalIDClient.
-type TMDBSeriesCastClient interface {
-	GetSeriesCast(ctx context.Context, id int) ([]tmdb.MediaCastMember, error)
-}
-
 const externalIDHydrationConcurrency = 4
 
 const certificationHydrationConcurrency = 8
@@ -860,26 +854,9 @@ func (s *Service) getDetail(ctx context.Context, viewer Viewer, mediaType MediaT
 		tvdb := raw.TVDBID
 		detail.TVDBID = &tvdb
 	}
-	if len(raw.Recommendations) > 0 {
-		recPage := &tmdb.MediaPage{Results: raw.Recommendations}
-		enriched, err := s.enrichPageWithCeiling(ctx, viewer, recPage, ceiling)
-		if err != nil {
-			return nil, err
-		}
-		detail.Recommendations = enriched.Results
-	}
-
-	cast := raw.Cast
-	if mediaType == MediaTypeSeries {
-		// TMDB's plain credits list only a series' latest season, which
-		// leaves a long-running series with no cast.
-		if wholeRun := s.seriesCast(ctx, raw.ID); len(wholeRun) > 0 {
-			cast = wholeRun
-		}
-	}
-	if len(cast) > 0 {
-		detail.Cast = make([]MediaCastMember, 0, len(cast))
-		for _, member := range cast {
+	if len(raw.Cast) > 0 {
+		detail.Cast = make([]MediaCastMember, 0, len(raw.Cast))
+		for _, member := range raw.Cast {
 			detail.Cast = append(detail.Cast, MediaCastMember{
 				Name:        member.Name,
 				Character:   member.Character,
@@ -887,6 +864,15 @@ func (s *Service) getDetail(ctx context.Context, viewer Viewer, mediaType MediaT
 				Order:       member.Order,
 			})
 		}
+	}
+
+	if len(raw.Recommendations) > 0 {
+		recPage := &tmdb.MediaPage{Results: raw.Recommendations}
+		enriched, err := s.enrichPageWithCeiling(ctx, viewer, recPage, ceiling)
+		if err != nil {
+			return nil, err
+		}
+		detail.Recommendations = enriched.Results
 	}
 
 	return detail, nil
@@ -919,10 +905,6 @@ func (s *Service) CreateRequest(ctx context.Context, viewer Viewer, input Create
 		tvdbLookupFailed = s.enrichExternalIDs(ctx, &normalized)
 	}
 
-	// A stale card must not restore a provider ID that an administrator removed.
-	if normalized.CatalogSeason != nil {
-		ctx = withoutPresenceBackfill(ctx)
-	}
 	matches, err := s.lookupPresence(ctx, normalized.MediaType, []PresenceCandidate{createPresenceCandidate(normalized)})
 	if err != nil {
 		return nil, err
@@ -1359,12 +1341,6 @@ func (s *Service) ownedRequest(ctx context.Context, viewer Viewer, id string) (*
 	if err := s.ensureViewerMayManage(ctx, viewer, req); err != nil {
 		return nil, err
 	}
-	// The account may manage its household's requests. A connected app
-	// may withdraw only a request this installation made as this profile.
-	if viewer.GrantedAppKeyID != "" && (req.GrantedAppKeyID != viewer.GrantedAppKeyID ||
-		req.RequestedByProfileID != viewer.ProfileID || req.RequestedByUserID != viewer.UserID) {
-		return nil, ErrForbidden
-	}
 	return req, nil
 }
 
@@ -1550,23 +1526,6 @@ func (s *Service) ensureViewerRequestsAllowed(ctx context.Context, viewer Viewer
 		return ErrForbidden
 	}
 	return s.ensureProfileRequestsAllowed(ctx, viewer)
-}
-
-// seriesCast returns a series' whole-run cast, or nil when the TMDB client
-// cannot supply it. The caller then keeps the cast it already has.
-func (s *Service) seriesCast(ctx context.Context, tmdbID int) []tmdb.MediaCastMember {
-	client, ok := s.tmdb.(TMDBSeriesCastClient)
-	if !ok {
-		return nil
-	}
-	cast, err := client.GetSeriesCast(ctx, tmdbID)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "requests: series cast read failed; showing the latest season's cast", "component", "requests", "tmdb_id", tmdbID, "err", err)
-		}
-		return nil
-	}
-	return cast
 }
 
 // ensureDiscoveryAllowed gates request discovery, which browses TMDB rather
@@ -1949,7 +1908,7 @@ func withPolicyCache(ctx context.Context) context.Context {
 // the server's settings, then its access group's limits, then its own, a
 // layer set to inherit deferring to the next; allowed is the account's
 // requests switch. Every reader of an account's request authority uses it.
-func LayeredPolicy(settings Settings, allowed bool, group *GroupLimit, limit *UserLimit, admin bool) EffectivePolicy {
+func LayeredPolicy(settings Settings, allowed bool, group *GroupLimit, limit *UserLimit) EffectivePolicy {
 	policy := EffectivePolicy{
 		RequestsEnabled: settings.RequestsEnabled,
 		MaxRequests:     settings.GlobalMaxRequests,
@@ -2001,10 +1960,6 @@ func LayeredPolicy(settings Settings, allowed bool, group *GroupLimit, limit *Us
 		policy.AutoApprove = true
 	}
 
-	if admin {
-		policy.Unlimited = true
-	}
-
 	return policy
 }
 
@@ -2026,7 +1981,7 @@ func (s *Service) resolvePolicy(ctx context.Context, userID int) (EffectivePolic
 	if viewerAccess.group != nil {
 		group = viewerAccess.group
 	}
-	policy := LayeredPolicy(settings, viewerAccess.allowed, group, limit, viewerAccess.admin)
+	policy := LayeredPolicy(settings, viewerAccess.allowed, group, limit)
 	policy.WindowStart = s.now().AddDate(0, 0, -policy.WindowDays)
 	if !policy.Unlimited {
 		used, err := s.store.CountUserRequestsSince(ctx, userID, policy.WindowStart)
@@ -2349,7 +2304,7 @@ func (s *Service) enrichRequest(ctx context.Context, id string) {
 			slog.WarnContext(ctx, "requests: deferred enrichment could not fill the request display fields", "component", "requests", "request_id", id, "err", err)
 		}
 	}
-	if _, err := s.store.SetRoutingFacts(ctx, id, s.routingFacts(ctx, detail), seasonDetails(detail, req.Seasons)); err != nil {
+	if _, err := s.store.SetRoutingFacts(ctx, id, s.routingFacts(ctx, detail)); err != nil {
 		slog.WarnContext(ctx, "requests: deferred enrichment could not store routing facts", "component", "requests", "request_id", id, "err", err)
 	}
 }
@@ -2810,11 +2765,11 @@ func (s *Service) ensureRoutingFacts(ctx context.Context, req *Request, routes [
 		}
 		return errors.New("could not read the title's details from TMDB to route it")
 	}
-	updated, err := s.store.SetRoutingFacts(ctx, req.ID, s.routingFacts(ctx, detail), seasonDetails(detail, req.Seasons))
+	updated, err := s.store.SetRoutingFacts(ctx, req.ID, s.routingFacts(ctx, detail))
 	if err != nil {
 		return err
 	}
-	req.RoutingFacts, req.IsAnime, req.SeasonDetails = updated.RoutingFacts, updated.IsAnime, updated.SeasonDetails
+	req.RoutingFacts, req.IsAnime = updated.RoutingFacts, updated.IsAnime
 	// Another API server may have stored its capture first, without what
 	// this one reads (a server not yet upgraded has no series status).
 	return s.recheckCapturedFacts(ctx, req, routes)
@@ -3245,38 +3200,36 @@ func (s *Service) reconcileRequest(ctx context.Context, req Request, fc *fulfill
 		// no live target (pending, failed, waiting for the library without a
 		// router, or legacy); otherwise let per-target reconcile + aggregate drive
 		// completion.
-		if !slices.ContainsFunc(targets, isLiveTarget) {
+		live := make([]Target, 0, len(targets))
+		for _, t := range targets {
+			if isLiveTarget(t) {
+				live = append(live, t)
+			}
+		}
+		if len(live) == 0 {
 			if req.Status == StatusCompleted {
 				return reconcileUnchanged, nil
 			}
-			_, err := s.store.MarkAvailable(ctx, req.ID, Viewer{})
-			switch {
-			case err == nil:
-				return reconcileCompleted, nil
-			case !errors.Is(err, ErrInvalidState):
-				return reconcileUnchanged, err
-			case req.Status != StatusApproved:
-				// Another actor moved it first; a later pass completes it.
-				return reconcileUnchanged, nil
-			}
-			// A retry resending a quality the library can't vouch for is
-			// settled by the submission below. Anything else was refused for
-			// a submission holding the claim; a later pass completes it.
-			if !slices.ContainsFunc(targets, isDeliveredTarget) {
-				return reconcileUnchanged, nil
-			}
-		} else {
-			updated, retired, err := s.retireStalledTargets(ctx, req, targets)
-			if err != nil {
-				return reconcileUnchanged, err
-			}
-			if retired && updated != nil && updated.Status == StatusCompleted {
-				return reconcileCompleted, nil
-			}
-			if retired {
-				if targets, err = s.store.ListTargets(ctx, req.ID); err != nil {
-					return reconcileUnchanged, err
+			if _, err := s.store.MarkAvailable(ctx, req.ID, Viewer{}); err != nil {
+				if errors.Is(err, ErrInvalidState) {
+					// Another actor moved it first, or a submission holds the
+					// claim; a later pass completes it.
+					return reconcileUnchanged, nil
 				}
+				return reconcileUnchanged, err
+			}
+			return reconcileCompleted, nil
+		}
+		updated, retired, err := s.retireStalledTargets(ctx, req, live)
+		if err != nil {
+			return reconcileUnchanged, err
+		}
+		if retired && updated != nil && updated.Status == StatusCompleted {
+			return reconcileCompleted, nil
+		}
+		if retired {
+			if targets, err = s.store.ListTargets(ctx, req.ID); err != nil {
+				return reconcileUnchanged, err
 			}
 		}
 	}
@@ -3311,6 +3264,15 @@ func (s *Service) reconcileRequest(ctx context.Context, req Request, fc *fulfill
 	return change, checkErr
 }
 
+// dropUnwantedTargets deletes the failed targets of an active queued or
+// downloading request for qualities it no longer wants, as a submission does
+// (see planSubmission), so they do not fail it once its other targets finish.
+// The failed targets stay when the wanted qualities cannot be worked out for
+// certain; a later pass tries again.
+//
+// fc is as old as the pass, so before anything is deleted the settings, servers
+// and routes are read again: an admin may have turned 4K back on since. Only
+// the targets read here are deleted, never one a Retry recorded meanwhile.
 func (s *Service) dropUnwantedTargets(ctx context.Context, req Request, targets []Target, fc *fulfillContext) error {
 	unwanted := s.unwantedTargets(ctx, req, targets, fc)
 	if len(unwanted) == 0 {
@@ -3859,66 +3821,4 @@ func availabilityValue(available bool) Availability {
 		return AvailabilityAvailable
 	}
 	return AvailabilityMissing
-}
-
-// deliveredSome reports whether any of the request's targets completed. An
-// approved request that delivered a quality is a retry resending the rest.
-func (s *Service) deliveredSome(ctx context.Context, requestID string) (bool, error) {
-	targets, err := s.store.ListTargets(ctx, requestID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(targets, isDeliveredTarget), nil
-}
-
-// downloadRetirable reports whether presence may close out a downloading
-// target t of req, whose targets are all, once it has gone without a status
-// change since cutoff; see retireStalledTargets.
-func downloadRetirable(req Request, t Target, all []Target, cutoff time.Time) bool {
-	if t.UpdatedAt.After(cutoff) || t.Download != nil {
-		return false
-	}
-	if req.MediaType != MediaTypeMovie && !isSeasonRequest(req) {
-		return false
-	}
-	for _, other := range all {
-		// A failed target fetched nothing, so the file is not its own. A
-		// quality no server could take is recorded as one (recordTargets).
-		// A target this backstop completed proved no file of its own either:
-		// presence closed it out on the title alone.
-		if other.Quality == t.Quality || other.Status == StatusFailed || other.ExternalStatus == ExternalStatusPresenceConfirmed {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-// isDeliveredTarget reports whether a fulfillment target completed.
-func isDeliveredTarget(t Target) bool {
-	return t.Status == StatusCompleted
-}
-
-// settleUnsendableRetry settles a claimed retry that no router can send when
-// every quality it still wants has arrived, as a submission with nothing left
-// to send does: failed tiers it no longer wants are dropped and its targets
-// decide its status. It returns nil while a wanted tier is missing or the
-// wanted qualities are unknown, and then keeps the failed targets, since
-// nothing is sent in their place.
-func (s *Service) settleUnsendableRetry(ctx context.Context, claimed Request, actor Viewer, fc *fulfillContext) (*Request, error) {
-	allowed, resolved := s.allowedQualities(ctx, claimed, fc.settings)
-	if !resolved {
-		return nil, nil
-	}
-	targets, err := s.store.ListTargets(ctx, claimed.ID)
-	if err != nil {
-		return nil, err
-	}
-	for _, q := range allowed {
-		if !slices.ContainsFunc(targets, func(t Target) bool { return t.Quality == q && t.Status != StatusFailed }) {
-			return nil, nil
-		}
-	}
-	_, done, err := s.planSubmission(ctx, claimed, actor, allowed, true)
-	return done, err
 }

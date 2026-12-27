@@ -1,5 +1,5 @@
 {
-  "revision": "457c09040b731acaf93aad08ecc138c0bc3209d88790ee66fdcb2350ae3c814f",
+  "revision": "1966162d2977d6d9b3adbd4bf5e7af19e29a0e73c17f58f9d4cf71d7f9d62c56",
   "state": "available",
   "allowed": true,
   "available": true,
@@ -8,7 +8,6 @@
   "client_ip": true,
   "device_identity": true,
   "client_identity": true,
-  "client_build": true,
   "stream_decisions": true,
   "end_reason": true,
   "end_reason_values": [
@@ -18,10 +17,5 @@
     "aborted",
     "replaced"
   ],
-  "lifecycle_seq": true,
-  "route_facts": true,
-  "rich_filters": true,
-  "session_detail": true,
-  "series_filter": true,
-  "media_transport": true
+  "lifecycle_seq": true
 }
