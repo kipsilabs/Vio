@@ -465,6 +465,36 @@ describe("QualityMenu version sort preference", () => {
 
     expect(versionRowOrder()).toEqual(["HEVC", "H264"]);
   });
+
+  it("keeps the incoming order under the default server criteria", () => {
+    // The payload criteria describe the server's own ranking; applying them
+    // again client-side would drop the confirmed/language tiers and float
+    // the higher-scored row to the top of the menu.
+    renderVersionMenu({
+      versions: [
+        makeVersionInfo({
+          fileId: 1,
+          label: "2160p HEVC",
+          sortable: { fileSize: 100, formatScore: 550 },
+          virtualRanking: {
+            source: "default",
+            criteria: [
+              { attribute: "confirmed", direction: "asc" },
+              { attribute: "score", direction: "desc" },
+              { attribute: "language", direction: "asc" },
+            ],
+          },
+        }),
+        makeVersionInfo({
+          fileId: 2,
+          label: "1080p H264",
+          sortable: { fileSize: 300, formatScore: 980 },
+        }),
+      ],
+    });
+
+    expect(versionRowOrder()).toEqual(["HEVC", "H264"]);
+  });
 });
 
 describe("QualityMenu version list refresh", () => {

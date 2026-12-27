@@ -175,16 +175,20 @@ function VersionDropdown({
   );
   const effectiveCriteria = userCriteria.length > 0 ? userCriteria : serverRanking.criteria;
   const orderedVersions = useMemo(() => {
-    // An explicit empty ranking means the server already supplied the order.
-    // Restore it from watch detail after the catalog/edition fallback sorting.
-    if (effectiveCriteria.length === 0 && serverRanking.fromPayload && watch?.versions) {
+    // With no viewer override, the server's watch order is the ranking. The
+    // criteria payload only describes that order: re-sorting the catalog
+    // rows client-side would drop the confirmed/language/source tiers
+    // (internal signals the payload never carries) and the format score
+    // (merged in only below), leaving resolution/size to decide instead.
+    // Restore the watch order whenever the viewer has not chosen their own.
+    if (userCriteria.length === 0 && serverRanking.fromPayload && watch?.versions) {
       const positions = new Map(watch.versions.map((version, index) => [version.file_id, index]));
       return [...activeVersions].sort(
         (a, b) => (positions.get(a.file_id) ?? Infinity) - (positions.get(b.file_id) ?? Infinity),
       );
     }
     return sortVersionsByCriteria(activeVersions, effectiveCriteria, versionSortableFromFile);
-  }, [activeVersions, effectiveCriteria, serverRanking.fromPayload, watch]);
+  }, [activeVersions, effectiveCriteria, userCriteria, serverRanking.fromPayload, watch]);
   const watchVersionByFileId = useMemo(() => {
     const versions = new Map<number, FileVersion>();
     for (const version of watch?.versions ?? []) {
