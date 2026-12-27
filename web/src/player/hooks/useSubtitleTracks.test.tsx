@@ -158,7 +158,10 @@ describe("useSubtitleTracks", () => {
     const props = { origin: 0, durationRef: { current: 7200 }, streamGeneration: 0 };
     const { result, rerender } = renderTracks(props);
     const showFirstCue = (track: FakeTextTrack) => {
-      track.activeCues = [track.cues[0]!];
+      Object.defineProperty(track, "activeCues", {
+        configurable: true,
+        value: [track.cues[0]!],
+      });
       act(() => track.addEventListener.mock.calls.find(([type]) => type === "cuechange")![1]());
     };
 
