@@ -310,11 +310,7 @@ export function createFencedPlaylistLoader(
         },
         ...(callbacks.onAbort
           ? {
-              onAbort: (
-                stats: LoaderStats,
-                abortContext: LoaderContext,
-                networkDetails,
-              ) => {
+              onAbort: (stats: LoaderStats, abortContext: LoaderContext, networkDetails) => {
                 this.currentContext = null;
                 callbacks.onAbort?.(stats, abortContext as PlaylistLoaderContext, networkDetails);
               },

@@ -917,7 +917,7 @@ func copyZipFile(w io.Writer, file *zip.File) error {
 	if err != nil {
 		return fmt.Errorf("open plugin archive entry %q: %w", file.Name, err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	if _, err := io.Copy(w, reader); err != nil { //nolint:gosec // G110: the reader stops at the entry's declared size, and only an administrator installs plugins
 		return fmt.Errorf("read plugin archive entry %q: %w", file.Name, err)
 	}

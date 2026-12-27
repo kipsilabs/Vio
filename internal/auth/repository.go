@@ -16,7 +16,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
 // Sentinel errors for repository operations.
@@ -61,7 +60,7 @@ func NewUserRepository(pool *pgxpool.Pool) *UserRepository {
 // Kept in one place so scanUser stays in sync.
 const allColumns = `id, email, username, password_hash, local_password_login_enabled, password_change_required, role, permissions, enabled,
 	library_ids, max_playback_quality, access_policy_revision,
-	max_streams, reserved_live_streams, conditional_live_streams, live_stream_priority, max_transcodes, max_remote_stream_bitrate_kbps, max_local_stream_bitrate_kbps, transcode_allowed, audio_transcode_allowed, max_profiles, download_allowed,
+	max_streams, max_transcodes, max_remote_stream_bitrate_kbps, max_local_stream_bitrate_kbps, transcode_allowed, audio_transcode_allowed, max_profiles, download_allowed,
 	download_transcode_allowed, requests_allowed, access_group_id, is_owner, break_glass, created_at, updated_at`
 
 // userLogin receives users.email, users.username, and users.password_hash,
@@ -109,9 +108,6 @@ func scanUser(row pgx.Row) (*models.User, error) {
 		&u.MaxPlaybackQuality,
 		&u.AccessPolicyRevision,
 		&u.MaxStreams,
-		&u.ReservedLiveStreams,
-		&u.ConditionalLiveStreams,
-		&u.LiveStreamPriority,
 		&u.MaxTranscodes,
 		&u.MaxRemoteStreamBitrateKbps,
 		&u.MaxLocalStreamBitrateKbps,
@@ -157,9 +153,6 @@ func scanUsers(rows pgx.Rows) ([]*models.User, error) {
 			&u.MaxPlaybackQuality,
 			&u.AccessPolicyRevision,
 			&u.MaxStreams,
-			&u.ReservedLiveStreams,
-			&u.ConditionalLiveStreams,
-			&u.LiveStreamPriority,
 			&u.MaxTranscodes,
 			&u.MaxRemoteStreamBitrateKbps,
 			&u.MaxLocalStreamBitrateKbps,
@@ -208,9 +201,15 @@ func NewUserPermissions(input models.CreateUserInput) ([]string, error) {
 func createUser(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, input models.CreateUserInput) (*models.User, error) {
-	hash, localPasswordLoginEnabled, err := newUserPassword(ctx, input)
+	hash, err := passwordhash.Generate(ctx, []byte(input.Password), passwordHashCost)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("hashing password: %w", err)
+	}
+
+	// Base columns that are always included.
+	localPasswordLoginEnabled := true
+	if input.LocalPasswordLoginEnabled != nil {
+		localPasswordLoginEnabled = *input.LocalPasswordLoginEnabled
 	}
 
 	permissions, err := NewUserPermissions(input)
@@ -222,16 +221,14 @@ func createUser(ctx context.Context, db interface {
 	// means "inherit from the access group" (the columns carry no defaults).
 	cols := []string{
 		"email", "username", "password_hash", "local_password_login_enabled", "password_change_required", "role", "permissions",
-		"library_ids", "max_playback_quality", "max_streams", "conditional_live_streams", "max_transcodes", "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps",
+		"library_ids", "max_playback_quality", "max_streams", "max_transcodes", "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps",
 		"transcode_allowed", "audio_transcode_allowed", "max_profiles", "download_allowed", "download_transcode_allowed",
 		"requests_allowed",
 	}
 	args := []any{
-		// A blank email or username is NULL: two accounts without one must
-		// not collide on the empty sign-in identifier.
-		nullIfBlank(NormalizeEmail(input.Email)),
-		nullIfBlank(NormalizeUsername(input.Username)),
-		hash,
+		NormalizeEmail(input.Email),
+		NormalizeUsername(input.Username),
+		string(hash),
 		localPasswordLoginEnabled,
 		input.PasswordChangeRequired,
 		input.Role,
@@ -239,7 +236,6 @@ func createUser(ctx context.Context, db interface {
 		input.LibraryIDs,
 		normalizeQualityOverride(input.MaxPlaybackQuality),
 		input.MaxStreams,
-		input.ConditionalLiveStreams,
 		input.MaxTranscodes,
 		input.MaxRemoteStreamBitrateKbps,
 		input.MaxLocalStreamBitrateKbps,
@@ -258,18 +254,6 @@ func createUser(ctx context.Context, db interface {
 	if accessGroupID != nil {
 		cols = append(cols, "access_group_id")
 		args = append(args, *accessGroupID)
-	}
-	if input.ReservedLiveStreams != nil {
-		cols = append(cols, "reserved_live_streams")
-		args = append(args, *input.ReservedLiveStreams)
-	}
-	if input.LiveStreamPriority != nil {
-		cols = append(cols, "live_stream_priority")
-		args = append(args, *input.LiveStreamPriority)
-	}
-	if input.Enabled != nil {
-		cols = append(cols, "enabled")
-		args = append(args, *input.Enabled)
 	}
 
 	// Build placeholders: $1, $2, ..., $N
@@ -433,12 +417,6 @@ func (r *UserRepository) Update(ctx context.Context, id int, input models.Update
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// A username change locks the account's profiles before its row, as MutateAdminAccount does.
-	if input.Username != nil {
-		if err := pgstore.LockAccountForImport(ctx, tx, id); err != nil {
-			return err
-		}
-	}
 	if err := updateUser(ctx, tx, id, input, passwordHash); err != nil {
 		return err
 	}
@@ -486,9 +464,6 @@ func updateUser(ctx context.Context, db interface {
 	if err != nil {
 		return err
 	}
-	if err := endSignInLinksForUpdateTx(ctx, db, id, input, email); err != nil {
-		return err
-	}
 	var permissions []string
 	if input.Permissions != nil {
 		normalized, err := NormalizePermissions(*input.Permissions)
@@ -518,9 +493,6 @@ func updateUser(ctx context.Context, db interface {
 			bumpsAccessPolicy: true,
 		},
 		{column: "max_streams", set: input.MaxStreams.Set, value: input.MaxStreams.Value},
-		{column: "reserved_live_streams", set: input.ReservedLiveStreams != nil, value: input.ReservedLiveStreams},
-		{column: "conditional_live_streams", set: input.ConditionalLiveStreams.Set, value: input.ConditionalLiveStreams.Value},
-		{column: "live_stream_priority", set: input.LiveStreamPriority != nil, value: input.LiveStreamPriority},
 		{column: "max_transcodes", set: input.MaxTranscodes.Set, value: input.MaxTranscodes.Value},
 		{column: "max_remote_stream_bitrate_kbps", set: input.MaxRemoteStreamBitrateKbps.Set, value: input.MaxRemoteStreamBitrateKbps.Value},
 		{column: "max_local_stream_bitrate_kbps", set: input.MaxLocalStreamBitrateKbps.Set, value: input.MaxLocalStreamBitrateKbps.Value},
@@ -608,18 +580,13 @@ func updateUser(ctx context.Context, db interface {
 			return err
 		}
 	}
-	// The promoted account's keys go before any session is touched: key rows
-	// are locked before sessions on every path. A promotion's callers sign
-	// the account out everywhere, so the ended sessions aren't reported.
-	if promoting {
-		if _, err := revokeCredentialsIssuedToNonAdmin(ctx, db, id); err != nil {
-			return err
-		}
-	}
 	if roleChanging {
 		if err := endImpersonationsInvolving(ctx, db, id); err != nil {
 			return err
 		}
+	}
+	if promoting {
+		return revokeCredentialsIssuedToNonAdmin(ctx, db, id)
 	}
 	return nil
 }
@@ -666,15 +633,27 @@ func updateCurrentRole(ctx context.Context, db interface {
 func endImpersonationsInvolving(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, id int) error {
-	if err := lockSessionsInOrder(ctx, db, `(s.impersonator_user_id = $1 OR (s.user_id = $1 AND s.impersonator_user_id IS NOT NULL))
-		AND s.revoked_at IS NULL`, id); err != nil {
-		return err
-	}
 	if _, err := db.Exec(ctx, `
 		UPDATE auth_sessions SET revoked_at = NOW()
 		WHERE (impersonator_user_id = $1 OR (user_id = $1 AND impersonator_user_id IS NOT NULL))
 		  AND revoked_at IS NULL`, id); err != nil {
 		return fmt.Errorf("ending impersonation sessions after a role change: %w", err)
+	}
+	return nil
+}
+
+// revokeCredentialsIssuedToNonAdmin deletes the API keys and reset links of
+// an account being made an admin or the Owner. Other admins may have minted
+// them and kept them; afterwards they would carry authority that only the
+// Owner grants.
+func revokeCredentialsIssuedToNonAdmin(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, id int) error {
+	if _, err := db.Exec(ctx, `DELETE FROM api_keys WHERE user_id = $1`, id); err != nil {
+		return fmt.Errorf("revoking the promoted account's API keys: %w", err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE user_id = $1`, id); err != nil {
+		return fmt.Errorf("deleting the promoted account's reset links: %w", err)
 	}
 	return nil
 }
@@ -695,9 +674,6 @@ func (r *UserRepository) CompareAndSwapPassword(ctx context.Context, id int, exp
 func (r *UserRepository) ReplaceTemporaryPassword(ctx context.Context, id int, expectedHash, newPassword, keepSessionID string) error {
 	return r.compareAndSwapPassword(ctx, id, expectedHash, newPassword, func(tx pgx.Tx) error {
 		if err := lockIdentitiesBeforeSessions(ctx, tx, id, false); err != nil {
-			return err
-		}
-		if err := lockSessionsInOrder(ctx, tx, `s.user_id = $1 AND s.id <> $2 AND s.revoked_at IS NULL`, id, keepSessionID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -745,9 +721,6 @@ func (r *UserRepository) compareAndSwapPassword(ctx context.Context, id int, exp
 		return fmt.Errorf("updating password: %w", err)
 	}
 	if tag.RowsAffected() == 1 {
-		if err := EndSignInLinksTx(ctx, tx, id); err != nil {
-			return err
-		}
 		if alsoInTx != nil {
 			if err := alsoInTx(tx); err != nil {
 				return err
@@ -769,6 +742,20 @@ func (r *UserRepository) compareAndSwapPassword(ctx context.Context, id int, exp
 		return err
 	}
 	return ErrCurrentPasswordInvalid
+}
+
+// Delete removes a user by their ID.
+func (r *UserRepository) Delete(ctx context.Context, id int) error {
+	tag, err := r.pool.Exec(ctx, "DELETE FROM users WHERE id = $1", id)
+	if err != nil {
+		return fmt.Errorf("deleting user: %w", err)
+	}
+
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 // List returns all users ordered by ID ascending.
@@ -941,6 +928,71 @@ func (r *UserRepository) CreateInvited(ctx context.Context, input models.CreateU
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("committing invited account: %w", err)
+	}
+	return user, nil
+}
+
+// RestoredAccount is an account a backup restore creates: its fields as the
+// backup holds them, with library ids already mapped to this server's.
+type RestoredAccount struct {
+	Email, Username           string
+	PasswordHash              string
+	LocalPasswordLoginEnabled bool
+	PasswordChangeRequired    bool
+	Enabled                   bool
+	Role                      string
+	Permissions               []string
+	// LibraryIDs keeps nil (inherit) distinct from empty (no library).
+	LibraryIDs                 []int
+	MaxPlaybackQuality         *string
+	MaxStreams                 *int
+	MaxTranscodes              *int
+	MaxRemoteStreamBitrateKbps *int
+	MaxLocalStreamBitrateKbps  *int
+	TranscodeAllowed           *bool
+	AudioTranscodeAllowed      *bool
+	MaxProfiles                *int
+	DownloadAllowed            *bool
+	DownloadTranscodeAllowed   *bool
+	RequestsAllowed            *bool
+	// AccessGroupID is the group joined; nil leaves the account ungrouped,
+	// with no default group assigned. An admin is always ungrouped.
+	AccessGroupID *int64
+}
+
+// CreateRestoredAccountInTx inserts an account a restore brings back, in the
+// caller's transaction. It keeps the backup's password hash (so the account
+// signs in with its old password) and never sets the owner or break-glass
+// flags. Unlike Create it assigns no default group: the restore decides the
+// group, after checking it grants nothing the backup's policy did not.
+func CreateRestoredAccountInTx(ctx context.Context, tx pgx.Tx, in RestoredAccount) (*models.User, error) {
+	permissions, err := NormalizePermissions(in.Permissions)
+	if err != nil {
+		return nil, err
+	}
+	if in.Role != models.RoleAdmin && in.Role != models.RoleUser {
+		return nil, fmt.Errorf("role %q is not valid", in.Role)
+	}
+	group := in.AccessGroupID
+	if in.Role == models.RoleAdmin {
+		group = nil
+	}
+	row := tx.QueryRow(ctx, `
+		INSERT INTO users (email, username, password_hash, local_password_login_enabled, password_change_required, enabled, role, permissions,
+			library_ids, max_playback_quality, max_streams, max_transcodes, max_remote_stream_bitrate_kbps, max_local_stream_bitrate_kbps,
+			transcode_allowed, audio_transcode_allowed, max_profiles, download_allowed, download_transcode_allowed, requests_allowed, access_group_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		RETURNING `+allColumns,
+		nullIfBlank(NormalizeEmail(in.Email)), nullIfBlank(NormalizeUsername(in.Username)), in.PasswordHash, in.LocalPasswordLoginEnabled, in.PasswordChangeRequired,
+		in.Enabled, in.Role, permissions, in.LibraryIDs, normalizeQualityOverride(in.MaxPlaybackQuality), in.MaxStreams, in.MaxTranscodes,
+		in.MaxRemoteStreamBitrateKbps, in.MaxLocalStreamBitrateKbps, in.TranscodeAllowed, in.AudioTranscodeAllowed, in.MaxProfiles,
+		in.DownloadAllowed, in.DownloadTranscodeAllowed, in.RequestsAllowed, group)
+	user, err := scanUser(row)
+	if err != nil {
+		if isDuplicateKeyError(err) {
+			return nil, fmt.Errorf("%w: %s", ErrDuplicate, extractConstraint(err))
+		}
+		return nil, fmt.Errorf("creating restored account: %w", err)
 	}
 	return user, nil
 }

@@ -18,8 +18,8 @@ import (
 type compatEpisodeTarget struct {
 	Item         upstreamListItem
 	SeriesImages seriesImageSet
-	// SeasonImages carries only the season poster (ContentID, PosterURL,
-	// PosterPath); it is empty when the loader has no season row.
+	// SeasonImages carries only the season poster (ContentID, Poster*,
+	// UpdatedAt); it is empty when the loader has no season row.
 	SeasonImages seriesImageSet
 	SeasonID     string
 	SeasonName   string
@@ -32,17 +32,17 @@ type libraryMembershipChecker interface {
 // itemRepoForBatchLoader is the subset of *catalog.ItemRepository used by
 // ItemsHandler. Defined as an interface so tests can substitute a counting
 // fake without standing up a Postgres pool. The compatPool() == nil fallback
-// uses GetListedByIDsWithAccess to push library/rating gating into a single SQL
+// uses GetByIDsWithAccess to push library/rating gating into a single SQL
 // statement instead of a per-item EnsureAccessible loop (audit 2026-05-01 §3.3).
 type itemRepoForBatchLoader interface {
 	GetByIDs(ctx context.Context, contentIDs []string) ([]*models.MediaItem, error)
-	GetListedByIDsWithAccess(ctx context.Context, contentIDs []string, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	GetByIDsWithAccess(ctx context.Context, contentIDs []string, access catalog.AccessFilter) ([]*models.MediaItem, error)
 	GetItemsInLibrary(ctx context.Context, contentIDs []string, libraryID int) (map[string]bool, error)
 }
 
 // episodeRepoForBatchLoader is the subset of *catalog.EpisodeRepository used
 // by ItemsHandler. Episode access in the compatPool() == nil fallback is
-// gated through the parent series item via GetListedByIDsWithAccess on media_items.
+// gated through the parent series item via GetByIDsWithAccess on media_items.
 type episodeRepoForBatchLoader interface {
 	GetByIDs(ctx context.Context, contentIDs []string) ([]*models.Episode, error)
 	HasFilesByIDs(ctx context.Context, contentIDs []string) (map[string]bool, error)
@@ -51,7 +51,7 @@ type episodeRepoForBatchLoader interface {
 	ListBySeriesIDs(ctx context.Context, seriesIDs []string) (map[string][]*models.Episode, error)
 	ListIDsBySeriesIDs(ctx context.Context, seriesIDs []string) (map[string][]string, error)
 	ListIDsBySeasonIDs(ctx context.Context, seasonIDs []string) (map[string][]string, error)
-	ListAdjacentInSeriesFor(ctx context.Context, seriesID string, seasonNumber, episodeNumber int, access catalog.AccessFilter) ([]*models.Episode, error)
+	ListAdjacentInSeries(ctx context.Context, seriesID string, seasonNumber, episodeNumber int) ([]*models.Episode, error)
 }
 
 func (h *ItemsHandler) fetchCompatItemsByContentIDs(ctx context.Context, session *Session, contentIDs []string, libraryID *int) (map[string]upstreamListItem, error) {
@@ -87,9 +87,10 @@ func (h *ItemsHandler) loadCompatItemsByContentIDs(ctx context.Context, session 
 	conditions := []string{"mi.content_id = ANY($1)"}
 	args := []any{normalized}
 	argIdx := 2
-	if !applyCompatItemAccess(access, libraryID, "mi", &conditions, &args, &argIdx) {
+	if !applyCompatLibraryAccess(&access, libraryID, "mi.content_id", &conditions, &args, &argIdx) {
 		return nil, nil
 	}
+	catalog.ApplySectionAccessFilter("mi", access, &conditions, &args, &argIdx)
 
 	query := fmt.Sprintf(
 		`SELECT %s FROM %s WHERE %s`,
@@ -126,7 +127,7 @@ func (h *ItemsHandler) loadCompatItemsByContentIDsFallback(ctx context.Context, 
 		}
 	}
 
-	items, err := h.itemRepo.GetListedByIDsWithAccess(ctx, contentIDs, access)
+	items, err := h.itemRepo.GetByIDsWithAccess(ctx, contentIDs, access)
 	if err != nil {
 		return nil, err
 	}
@@ -164,21 +165,7 @@ func applyCompatLibraryAccess(
 	if access.AllowedLibraryIDs != nil && len(access.AllowedLibraryIDs) == 0 {
 		return false
 	}
-	catalog.ApplyListedLibraryAccessFilter(keyColumn, *access, conditions, args, argIdx)
-	return true
-}
-
-// applyCompatItemAccess appends the conditions under which the viewer sees the
-// media_items row alias, narrowed to libraryID when it is set: library access,
-// then the maturity and media type limits. An episode is seen through its
-// series' row. It returns false when the viewer can see nothing, and the caller
-// returns an empty result. The batch loaders and visiblePlayedIDs share it, so
-// the watched list pages over exactly the rows hydration keeps.
-func applyCompatItemAccess(access catalog.AccessFilter, libraryID *int, alias string, conditions *[]string, args *[]any, argIdx *int) bool {
-	if !applyCompatLibraryAccess(&access, libraryID, alias+".content_id", conditions, args, argIdx) {
-		return false
-	}
-	catalog.ApplySectionAccessFilter(alias, access, conditions, args, argIdx)
+	catalog.ApplyLibraryAccessFilter(keyColumn, *access, conditions, args, argIdx)
 	return true
 }
 
@@ -202,9 +189,10 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 	conditions := []string{"e.content_id = ANY($1)"}
 	args := []any{normalized}
 	argIdx := 2
-	if !applyCompatItemAccess(access, libraryID, "si", &conditions, &args, &argIdx) {
+	if !applyCompatLibraryAccess(&access, libraryID, "si.content_id", &conditions, &args, &argIdx) {
 		return map[string]compatEpisodeTarget{}, nil
 	}
+	catalog.ApplySectionAccessFilter("si", access, &conditions, &args, &argIdx)
 
 	query := fmt.Sprintf(`
 		SELECT
@@ -216,6 +204,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			e.rating_tmdb,
 			e.air_date,
 			e.still_path,
+			COALESCE(e.still_thumbhash, ''),
 			e.updated_at,
 			e.season_number,
 			e.episode_number,
@@ -225,15 +214,19 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			COALESCE(e.season_id, ''),
 			COALESCE(se.title, ''),
 			COALESCE(se.poster_path, ''),
+			COALESCE(se.poster_thumbhash, ''),
+			COALESCE(se.updated_at, e.updated_at),
 			si.content_id,
 			si.title,
 			si.genres,
 			si.content_rating,
 			si.poster_path,
+			COALESCE(si.poster_thumbhash, ''),
 			si.backdrop_path,
+			COALESCE(si.backdrop_thumbhash, ''),
 			si.logo_path,
-			si.thumb_path,
 			si.status,
+			si.updated_at,
 			`+catalog.EpisodeHasServingFileSQL+`
 		FROM %s
 		WHERE %s
@@ -256,6 +249,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			ratingTMDB       *float64
 			airDate          *time.Time
 			stillPath        string
+			stillThumbhash   string
 			updatedAt        time.Time
 			seasonNumber     int
 			episodeNumber    int
@@ -265,15 +259,19 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			seasonID         string
 			seasonName       string
 			seasonPoster     string
+			seasonPosterTH   string
+			seasonUpdatedAt  time.Time
 			seriesID         string
 			seriesTitle      string
 			genres           []string
 			contentRating    string
 			seriesPosterPath string
+			seriesPosterTH   string
 			seriesBackdrop   string
+			seriesBackdropTH string
 			seriesLogoPath   string
-			seriesThumbPath  string
 			status           string
+			seriesUpdatedAt  time.Time
 			hasMediaFiles    bool
 		)
 		if err := rows.Scan(
@@ -285,6 +283,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			&ratingTMDB,
 			&airDate,
 			&stillPath,
+			&stillThumbhash,
 			&updatedAt,
 			&seasonNumber,
 			&episodeNumber,
@@ -294,44 +293,50 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			&seasonID,
 			&seasonName,
 			&seasonPoster,
+			&seasonPosterTH,
+			&seasonUpdatedAt,
 			&seriesID,
 			&seriesTitle,
 			&genres,
 			&contentRating,
 			&seriesPosterPath,
+			&seriesPosterTH,
 			&seriesBackdrop,
+			&seriesBackdropTH,
 			&seriesLogoPath,
-			&seriesThumbPath,
 			&status,
+			&seriesUpdatedAt,
 			&hasMediaFiles,
 		); err != nil {
 			return nil, fmt.Errorf("scanning compat episode target: %w", err)
 		}
 
 		listItem := upstreamListItem{
-			ContentID:     contentID,
-			Type:          compatEpisodeType,
-			Title:         title,
-			Genres:        genres,
-			ContentRating: contentRating,
-			Status:        status,
-			RatingIMDB:    ratingIMDB,
-			RatingTMDB:    ratingTMDB,
-			Overview:      overview,
-			PosterPath:    stillPath,
-			BackdropPath:  seriesBackdrop,
-			LogoPath:      seriesLogoPath,
-			StillPath:     stillPath,
-			UpdatedAt:     updatedAt,
-			SeriesID:      seriesID,
-			SeriesTitle:   seriesTitle,
-			SeasonNumber:  intPtr(seasonNumber),
-			EpisodeNumber: intPtr(episodeNumber),
-			ImdbID:        episodeImdbID,
-			TmdbID:        episodeTmdbID,
-			TvdbID:        episodeTvdbID,
-			Runtime:       runtime,
-			HasMediaFiles: &hasMediaFiles,
+			ContentID:         contentID,
+			Type:              "episode",
+			Title:             title,
+			Genres:            genres,
+			ContentRating:     contentRating,
+			Status:            status,
+			RatingIMDB:        ratingIMDB,
+			RatingTMDB:        ratingTMDB,
+			Overview:          overview,
+			PosterPath:        stillPath,
+			BackdropPath:      seriesBackdrop,
+			BackdropThumbhash: seriesBackdropTH,
+			LogoPath:          seriesLogoPath,
+			StillPath:         stillPath,
+			StillThumbhash:    stillThumbhash,
+			UpdatedAt:         updatedAt,
+			SeriesID:          seriesID,
+			SeriesTitle:       seriesTitle,
+			SeasonNumber:      intPtr(seasonNumber),
+			EpisodeNumber:     intPtr(episodeNumber),
+			ImdbID:            episodeImdbID,
+			TmdbID:            episodeTmdbID,
+			TvdbID:            episodeTvdbID,
+			Runtime:           runtime,
+			HasMediaFiles:     &hasMediaFiles,
 		}
 		if airDate != nil {
 			listItem.AirDate = airDate.Format(time.DateOnly)
@@ -340,19 +345,23 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 		target := compatEpisodeTarget{
 			Item: listItem,
 			SeriesImages: seriesImageSet{
-				ContentID:    seriesID,
-				PosterPath:   seriesPosterPath,
-				BackdropPath: seriesBackdrop,
-				LogoPath:     seriesLogoPath,
-				ThumbPath:    seriesThumbPath,
+				ContentID:         seriesID,
+				PosterPath:        seriesPosterPath,
+				PosterThumbhash:   seriesPosterTH,
+				BackdropPath:      seriesBackdrop,
+				BackdropThumbhash: seriesBackdropTH,
+				LogoPath:          seriesLogoPath,
+				UpdatedAt:         seriesUpdatedAt,
 			},
 			SeasonID:   seasonID,
 			SeasonName: seasonName,
 		}
 		if seasonID != "" && seasonPoster != "" {
 			target.SeasonImages = seriesImageSet{
-				ContentID:  seasonID,
-				PosterPath: seasonPoster,
+				ContentID:       seasonID,
+				PosterPath:      seasonPoster,
+				PosterThumbhash: seasonPosterTH,
+				UpdatedAt:       seasonUpdatedAt,
 			}
 		}
 		scanned = append(scanned, target)
@@ -481,7 +490,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDsFallback(ctx context
 
 	// Single query that gates series-level access (libraries + rating) instead
 	// of a per-series EnsureAccessible loop (audit 2026-05-01 §3.3).
-	seriesItems, err := h.itemRepo.GetListedByIDsWithAccess(ctx, seriesIDs, access)
+	seriesItems, err := h.itemRepo.GetByIDsWithAccess(ctx, seriesIDs, access)
 	if err != nil {
 		return nil, err
 	}
@@ -497,29 +506,31 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDsFallback(ctx context
 			continue
 		}
 		listItem := upstreamListItem{
-			ContentID:     episode.ContentID,
-			Type:          compatEpisodeType,
-			Title:         episode.Title,
-			Genres:        series.Genres,
-			ContentRating: series.ContentRating,
-			Status:        series.Status,
-			RatingIMDB:    episode.RatingIMDB,
-			RatingTMDB:    episode.RatingTMDB,
-			Overview:      episode.Overview,
-			PosterPath:    episode.StillPath,
-			BackdropPath:  series.BackdropPath,
-			LogoPath:      series.LogoPath,
-			StillPath:     episode.StillPath,
-			UpdatedAt:     episode.UpdatedAt,
-			SeriesID:      episode.SeriesID,
-			SeriesTitle:   series.Title,
-			SeasonNumber:  intPtr(episode.SeasonNumber),
-			EpisodeNumber: intPtr(episode.EpisodeNumber),
-			ImdbID:        episode.ImdbID,
-			TmdbID:        episode.TmdbID,
-			TvdbID:        episode.TvdbID,
-			Runtime:       episode.Runtime,
-			HasMediaFiles: boolPtr(hasFiles[episode.ContentID]),
+			ContentID:         episode.ContentID,
+			Type:              "episode",
+			Title:             episode.Title,
+			Genres:            series.Genres,
+			ContentRating:     series.ContentRating,
+			Status:            series.Status,
+			RatingIMDB:        episode.RatingIMDB,
+			RatingTMDB:        episode.RatingTMDB,
+			Overview:          episode.Overview,
+			PosterPath:        episode.StillPath,
+			BackdropPath:      series.BackdropPath,
+			BackdropThumbhash: series.BackdropThumbhash,
+			LogoPath:          series.LogoPath,
+			StillPath:         episode.StillPath,
+			StillThumbhash:    episode.StillThumbhash,
+			UpdatedAt:         episode.UpdatedAt,
+			SeriesID:          episode.SeriesID,
+			SeriesTitle:       series.Title,
+			SeasonNumber:      intPtr(episode.SeasonNumber),
+			EpisodeNumber:     intPtr(episode.EpisodeNumber),
+			ImdbID:            episode.ImdbID,
+			TmdbID:            episode.TmdbID,
+			TvdbID:            episode.TvdbID,
+			Runtime:           episode.Runtime,
+			HasMediaFiles:     boolPtr(hasFiles[episode.ContentID]),
 		}
 		if episode.AirDate != nil {
 			listItem.AirDate = episode.AirDate.Format(time.DateOnly)
@@ -527,11 +538,13 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDsFallback(ctx context
 		targets = append(targets, compatEpisodeTarget{
 			Item: listItem,
 			SeriesImages: seriesImageSet{
-				ContentID:    series.ContentID,
-				PosterPath:   series.PosterPath,
-				BackdropPath: series.BackdropPath,
-				LogoPath:     series.LogoPath,
-				ThumbPath:    series.ThumbPath,
+				ContentID:         series.ContentID,
+				PosterPath:        series.PosterPath,
+				PosterThumbhash:   series.PosterThumbhash,
+				BackdropPath:      series.BackdropPath,
+				BackdropThumbhash: series.BackdropThumbhash,
+				LogoPath:          series.LogoPath,
+				UpdatedAt:         series.UpdatedAt,
 			},
 			SeasonID: episode.SeasonID,
 		})
@@ -670,7 +683,7 @@ func (h *ItemsHandler) applyListFileFields(ctx context.Context, session *Session
 		where := " FROM media_files mf WHERE " + strings.Join(conditions, " AND ")
 		sql := "SELECT mf." + column + ", COUNT(*), NULL::jsonb" + where + " GROUP BY mf." + column
 		if wantVideo {
-			// DISTINCT ON keeps the version itemDetailToUpstream puts first:
+			// DISTINCT ON keeps the version itemDetailToUpstream lists first:
 			// widest first track, ties in file id order. The window count is
 			// taken over every matching file before that.
 			sql = "SELECT DISTINCT ON (mf." + column + ") mf." + column + ", COUNT(*) OVER (PARTITION BY mf." + column + "), mf.video_tracks->0" +

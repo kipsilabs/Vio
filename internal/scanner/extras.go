@@ -53,7 +53,13 @@ const showEvidenceDepth = 3
 // depth ("movies/other/<Movie>/...", "tv/Kids/Shorts/<files>") own no media
 // directly and are no show's folder, so the titles beneath them stay primary.
 type extrasClassifier struct {
-	folderType   string
+	folderType string
+	// libraryRoots are the library's configured roots. Filename parsing is
+	// root-aware: the root decides where library organization ends and media
+	// identity begins, so the same path can parse as a movie or a series
+	// depending on it. The classifier must parse exactly as the migrated
+	// root-aware call sites do, or its extras decision diverges from the rest
+	// of the scan pipeline.
 	libraryRoots []string
 	rootSet      map[string]bool
 	// walkRoots are the roots the walked path list covers. A title folder
@@ -120,7 +126,6 @@ func newWatchExtrasClassifier(folderType string, libraryRoots []string) *extrasC
 // scene numbered S01E05 never becomes a second version of the real episode.
 func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 	candidate := extraCandidate{Path: path}
-	var pathContext *naming.PathContext
 
 	dir := filepath.Dir(path)
 	for depth := 0; depth < extrasDirAncestorDepth; depth++ {
@@ -150,8 +155,7 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 		// folders (Kids/Shorts/Season 01/Shorts S01E01.mkv) is a show of its
 		// own. Without an episode code, a season-like folder inside a show's
 		// extras (Trailers/S01/Preview.mkv) holds extras.
-		pathContext = c.pathContext(path)
-		if pathContext.HasEpisodePattern && pathContext.HasSeasonStructure && cleanRoot(pathContext) == candidate.SupplementalDir {
+		if ctx := c.pathContext(path); ctx != nil && ctx.HasEpisodePattern && ctx.HasSeasonStructure && cleanRoot(ctx) == candidate.SupplementalDir {
 			return extraCandidate{}, false
 		}
 	}
@@ -161,13 +165,12 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 	// marked only by its suffix also needs a season, from its name (S01E05,
 	// 1x05) or its season folder: the 03 in "Season 03 Recap-trailer.mp4"
 	// beside the season folders is a bare number, not an episode.
-	if !librarykind.IsMovie(c.folderType) && keepsEpisodeToken(candidate, pathContext) {
-		if pathContext == nil {
-			pathContext = c.pathContext(path)
-		}
-		if pathContext.Type == seriesBaseType && pathContext.EpisodeNum > 0 &&
-			(candidate.SupplementalDir != "" || pathContext.SeasonKnown) {
-			return extraCandidate{}, false
+	if !librarykind.IsMovie(c.folderType) && c.keepsEpisodeToken(candidate) {
+		if hints := naming.ParseFilename(path, c.folderType, c.libraryRoots...); hints != nil &&
+			hints.Type == "series" && hints.EpisodeNum > 0 {
+			if candidate.SupplementalDir != "" || hints.SeasonKnown {
+				return extraCandidate{}, false
+			}
 		}
 	}
 
@@ -178,7 +181,7 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 // name still makes it an episode: only its filename suffix marked it, or it
 // sits under an Extras/ folder that its show folder holds directly (the file's
 // series root is the folder holding Extras/).
-func keepsEpisodeToken(candidate extraCandidate, pathContext *naming.PathContext) bool {
+func (c *extrasClassifier) keepsEpisodeToken(candidate extraCandidate) bool {
 	if candidate.SupplementalDir == "" {
 		return true
 	}
@@ -188,7 +191,7 @@ func keepsEpisodeToken(candidate extraCandidate, pathContext *naming.PathContext
 		return false
 	}
 	owner := firstNonSupplementalAncestor(candidate.SupplementalDir)
-	return owner == filepath.Dir(candidate.SupplementalDir) && cleanRoot(pathContext) == owner
+	return owner == filepath.Dir(candidate.SupplementalDir) && cleanRoot(c.pathContext(candidate.Path)) == owner
 }
 
 // pathContext is naming's reading of file in this library.
@@ -780,7 +783,7 @@ func (s *Scanner) processExtraFiles(
 
 func (s *Scanner) probeExtraFile(ctx context.Context, mf *models.MediaFile, existing *scanStateFile) {
 	hints := s.gatherHints(mf.FilePath)
-	probe, probeSource, probeRejected := s.probeFile(ctx, mf.FilePath, probeRejectionStands(existing, mf.FileSize, *mf.FileModifiedAt))
+	probe, probeSource, probeRejected := s.probeFile(ctx, mf.FilePath)
 
 	mf.FileHash = hints.FileHash
 	if probe != nil {

@@ -21,19 +21,7 @@ const (
 	fieldImagesLocked        = 10
 	fieldAirScheduleLocked   = 11
 	fieldReleaseDatesLocked  = 13
-	// One lock per artwork slot, on the row that shows it. FieldImages still
-	// locks every slot of an item, and of its seasons and episodes.
-	fieldPosterLocked   = 14
-	fieldBackdropLocked = 15
-	fieldLogoLocked     = 16
-	fieldStillLocked    = 17
 )
-
-// artworkSlotLocked reports whether a row's locked_fields keep slotField's
-// image: the slot's own lock, or FieldImages, which locks every slot.
-func artworkSlotLocked(locks []int, slotField int) bool {
-	return slices.Contains(locks, fieldImagesLocked) || slices.Contains(locks, slotField)
-}
 
 // Machine-translated field names, as MachineTranslatedFields reports them.
 const (
@@ -56,42 +44,36 @@ func applyItemLocalization(item *models.MediaItem, loc *models.MediaItemLocaliza
 	}
 	// The markers describe this localization only, never a previous one.
 	localized.MachineTranslatedFields = nil
-	// A locked title is the admin's, shown in every language as a season's or
-	// an episode's is.
-	if !slices.Contains(item.LockedFields, fieldNameLocked) {
-		if loc.Title != "" {
-			localized.Title = loc.Title
-		}
-		if loc.SortTitle != "" {
-			localized.SortTitle = loc.SortTitle
-		}
+	if loc.Title != "" {
+		localized.Title = loc.Title
 	}
-	if loc.Overview != "" && overviewApplies(item.LockedFields, loc.OverviewSource) {
+	if loc.SortTitle != "" {
+		localized.SortTitle = loc.SortTitle
+	}
+	if loc.Overview != "" {
 		localized.Overview = loc.Overview
 		if loc.OverviewSource == models.LocalizationSourceAI {
 			localized.MachineTranslatedFields = append(localized.MachineTranslatedFields, MachineTranslatedOverview)
 		}
 	}
-	// The overview's lock covers the tagline.
-	if loc.Tagline != "" && overviewApplies(item.LockedFields, loc.TaglineSource) {
+	if loc.Tagline != "" {
 		localized.Tagline = loc.Tagline
 		if loc.TaglineSource == models.LocalizationSourceAI {
 			localized.MachineTranslatedFields = append(localized.MachineTranslatedFields, MachineTranslatedTagline)
 		}
 	}
-	// A locked slot shows the image the admin chose in every language.
-	locked := func(slotField int) bool { return artworkSlotLocked(item.LockedFields, slotField) }
-	if !locked(fieldPosterLocked) && loc.PosterPath != "" && !libraryPoster(item) {
+	imagesLocked := slices.Contains(item.LockedFields, fieldImagesLocked)
+	if !imagesLocked && loc.PosterPath != "" && !libraryPoster(item) {
 		localized.PosterPath = loc.PosterPath
 		localized.PosterSourcePath = loc.PosterSourcePath
 		localized.PosterThumbhash = loc.PosterThumbhash
 	}
-	if !locked(fieldBackdropLocked) && loc.BackdropPath != "" && !artworkkey.IsLocal(item.BackdropPath) {
+	if !imagesLocked && loc.BackdropPath != "" && !artworkkey.IsLocal(item.BackdropPath) {
 		localized.BackdropPath = loc.BackdropPath
 		localized.BackdropSourcePath = loc.BackdropSourcePath
 		localized.BackdropThumbhash = loc.BackdropThumbhash
 	}
-	if !locked(fieldLogoLocked) && loc.LogoPath != "" && !artworkkey.IsLocal(item.LogoPath) {
+	if !imagesLocked && loc.LogoPath != "" && !artworkkey.IsLocal(item.LogoPath) {
 		localized.LogoPath = loc.LogoPath
 		localized.LogoSourcePath = loc.LogoSourcePath
 	}
@@ -118,14 +100,13 @@ func applySeasonLocalization(season *models.Season, loc *models.SeasonLocalizati
 	if loc.Title != "" && !slices.Contains(season.LockedFields, fieldNameLocked) {
 		localized.Title = loc.Title
 	}
-	if loc.Overview != "" && overviewApplies(season.LockedFields, loc.OverviewSource) {
+	if loc.Overview != "" && childOverviewApplies(season.LockedFields, loc.OverviewSource) {
 		localized.Overview = loc.Overview
 		if loc.OverviewSource == models.LocalizationSourceAI {
 			localized.MachineTranslatedFields = append(localized.MachineTranslatedFields, MachineTranslatedOverview)
 		}
 	}
-	posterLocked := imagesLocked || slices.Contains(season.LockedFields, fieldPosterLocked)
-	if !posterLocked && loc.PosterPath != "" && !artworkkey.IsLocal(season.PosterPath) {
+	if !imagesLocked && loc.PosterPath != "" && !artworkkey.IsLocal(season.PosterPath) {
 		localized.PosterPath = loc.PosterPath
 		localized.PosterSourcePath = loc.PosterSourcePath
 		localized.PosterThumbhash = loc.PosterThumbhash
@@ -145,7 +126,7 @@ func applyEpisodeLocalization(episode *models.Episode, loc *models.EpisodeLocali
 	if loc.Title != "" && !slices.Contains(episode.LockedFields, fieldNameLocked) {
 		localized.Title = loc.Title
 	}
-	if loc.Overview != "" && overviewApplies(episode.LockedFields, loc.OverviewSource) {
+	if loc.Overview != "" && childOverviewApplies(episode.LockedFields, loc.OverviewSource) {
 		localized.Overview = loc.Overview
 		if loc.OverviewSource == models.LocalizationSourceAI {
 			localized.MachineTranslatedFields = append(localized.MachineTranslatedFields, MachineTranslatedOverview)

@@ -426,15 +426,14 @@ func (r *CatalogResolver) resolveDirectSearchSource(ctx context.Context, req Cat
 	result, err := provider.Search(ctx, CatalogSearchRequest{
 		Definition:   definition,
 		CursorPaging: req.CursorPaging, GroupByWork: req.GroupByWork,
-		Continuation:   catalogSearchContinuation(req.After),
-		Seek:           req.Seek,
-		Query:          req.SearchQuery,
-		ItemTypes:      itemTypes,
-		Limit:          req.Limit,
-		Offset:         req.Offset,
-		Access:         searchAccess,
-		SkipTotal:      req.SkipTotal,
-		SessionAccount: req.SearchSessionAccount,
+		Continuation: catalogSearchContinuation(req.After),
+		Seek:         req.Seek,
+		Query:        req.SearchQuery,
+		ItemTypes:    itemTypes,
+		Limit:        req.Limit,
+		Offset:       req.Offset,
+		Access:       searchAccess,
+		SkipTotal:    req.SkipTotal,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("searching catalog items: %w", err)
@@ -588,9 +587,6 @@ func (r *CatalogResolver) resolveSectionSource(ctx context.Context, req CatalogR
 			ResolvedSort:   req.ResolvedSort,
 			SkipTotal:      req.SkipTotal,
 			UseSourceOrder: useSourceOrder,
-			// A section's watchlist row promotes as the profile's own
-			// watchlist read does, unless the caller opted out.
-			SkipWatchlistPromotion: req.SkipWatchlistPromotion,
 		}, access)
 	case "recently_added":
 		if result, handled, err := r.resolveRecentTVSectionSource(ctx, req, access, section); handled || err != nil {
@@ -1053,7 +1049,7 @@ func (r *CatalogResolver) resolveUserCollectionItems(
 }
 
 func (r *CatalogResolver) resolvePersonalSource(ctx context.Context, req CatalogRequest, access AccessFilter) (*CatalogResult, error) {
-	if req.Source == CatalogSourceWatchlist && r.watchlistPromoter != nil && !req.SkipWatchlistPromotion {
+	if req.Source == CatalogSourceWatchlist && r.watchlistPromoter != nil {
 		r.watchlistPromoter.PromoteWatchlist(ctx, access)
 	}
 	if req.CursorPaging {
@@ -1088,10 +1084,9 @@ func (r *CatalogResolver) resolvePersonalSource(ctx context.Context, req Catalog
 }
 
 // resolvePersonalSourceEffectiveSort applies personal-list precedence:
-// explicit request sort, then the profile's saved preference when clients are
-// shown the rating it sorts by, then source order. An added_at preference
-// stays on the exact source-order path because loadPersonalSourceIDs orders it
-// using the list entry timestamps.
+// explicit request sort, then the profile's saved preference, then source
+// order. An added_at preference stays on the exact source-order path because
+// loadPersonalSourceIDs orders it using the list entry timestamps.
 func (r *CatalogResolver) resolvePersonalSourceEffectiveSort(ctx context.Context, req CatalogRequest, access AccessFilter) CatalogRequest {
 	// A frozen sort was already resolved for an earlier page of this request;
 	// re-reading the preference here could order later pages differently.
@@ -1110,11 +1105,6 @@ func (r *CatalogResolver) resolvePersonalSourceEffectiveSort(ctx context.Context
 	}
 	qs, ok := NormalizePersonalSourceSort(pref.SortField, pref.SortOrder)
 	if !ok {
-		return req
-	}
-	// A saved sort by a rating clients are not shown is skipped: the list
-	// keeps its own order, as it does for a sort that no longer validates.
-	if !SortShown(r.ratingSelection(ctx, qs), qs) {
 		return req
 	}
 	req.Query.Sort = qs

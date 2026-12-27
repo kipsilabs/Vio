@@ -94,6 +94,7 @@ function playbackSession(
   overrides: Partial<UsePlaybackSessionResult> = {},
 ): UsePlaybackSessionResult {
   return {
+    planSummaryFlushRef: { current: undefined },
     plan: fixturePlanV3(),
     planRevision: 1,
     transportRevision: 1,

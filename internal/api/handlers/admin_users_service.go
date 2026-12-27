@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,16 +17,13 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/cache"
-	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 type adminAccountRepository interface {
 	GetAdminSnapshot(context.Context, int) (auth.AdminUserSnapshot, error)
 	MutateAdminAccount(context.Context, int, int64, *models.UpdateUserInput, func(*models.User, pgx.Tx) (bool, error)) (auth.AdminUserSnapshot, error)
-	MutateAdminAccountIn(context.Context, pglock.Session, int, int64, *models.UpdateUserInput, func(*models.User, pgx.Tx) (bool, error)) (auth.AdminUserSnapshot, error)
 }
 type AdminAccountView struct {
 	User          AdminUserView
@@ -38,7 +36,6 @@ type AdminAccountView struct {
 // The avatar fields match ProfileView's.
 type AdminProfileView struct {
 	ID, Name                        string
-	SyncID                          string // "" for a profile in no profile set
 	Avatar, AvatarURL, AvatarSource string
 	HasPIN, IsPrimary, IsChild      bool
 	LastSeenAt                      *time.Time
@@ -62,11 +59,6 @@ func (h *AdminHandler) GetAdminAccount(ctx context.Context, id int) (AdminAccoun
 		return AdminAccountView{}, err
 	}
 	view := toAdminUserResponse(snapshot.User, group)
-	views := []AdminUserView{view}
-	if err := h.localPasswordAllowed(ctx, []*models.User{snapshot.User}, views); err != nil {
-		return AdminAccountView{}, err
-	}
-	view = views[0]
 	// Last activity is a hint on the account, as on v1 GET /admin/users/{id};
 	// a failed lookup leaves it unknown rather than failing the read.
 	lastActive, err := h.loadUserLastActiveAt(ctx, []int{snapshot.User.ID})
@@ -99,19 +91,11 @@ func adminAccountTransactionGroup(ctx context.Context, tx pgx.Tx, user *models.U
 	}
 	return new(group.Policy()), group.Revision, nil
 }
-
-// validateAdminPassword applies the server's password policy to a password
-// an administrator sets.
-func (h *AdminHandler) validateAdminPassword(ctx context.Context, password string) error {
-	var settings auth.SettingsGetter
-	if h.SettingsRepo != nil {
-		settings = h.SettingsRepo
+func validateAdminPassword(password string) error {
+	if utf8.RuneCountInString(password) < 8 || len(password) > 72 {
+		return fieldError("password", "Use at least 8 characters and at most 72 UTF-8 bytes")
 	}
-	err := auth.CheckNewPassword(ctx, settings, password)
-	if message, ok := auth.PasswordRuleMessage(err); ok {
-		return fieldError("password", message).WithCause(err)
-	}
-	return err
+	return nil
 }
 
 func validateAdminIdentity(username, email, role string) error {
@@ -148,7 +132,7 @@ func (h *AdminHandler) CreateAdminAccount(ctx context.Context, input auth.Create
 	if err := validateAdminIdentity(input.User.Username, input.User.Email, input.User.Role); err != nil {
 		return 0, err
 	}
-	if err := h.validateAdminPassword(ctx, input.User.Password); err != nil {
+	if err := validateAdminPassword(input.User.Password); err != nil {
 		return 0, err
 	}
 	if apimw.IsScopedAPIKey(ctx) && input.User.Role == roleAdmin {
@@ -165,9 +149,6 @@ func (h *AdminHandler) CreateAdminAccount(ctx context.Context, input auth.Create
 	}
 	if input.User.MaxProfiles != nil && *input.User.MaxProfiles < 1 {
 		return 0, fieldError("max_profiles", "Must be at least 1")
-	}
-	if err := validateLiveStreams(input.User.ReservedLiveStreams, input.User.ConditionalLiveStreams, input.User.LiveStreamPriority); err != nil {
-		return 0, err
 	}
 	if err := validateStreamLimits(input.User.MaxStreams, input.User.MaxTranscodes); err != nil {
 		return 0, fieldError("max_streams", err.Error())
@@ -217,7 +198,7 @@ func (h *AdminHandler) UpdateAdminAccount(ctx context.Context, id int, revision,
 		return 0, apiError(501, "capability_unsupported", "Guarded account management is unavailable")
 	}
 	if input.Password != nil {
-		if err := h.validateAdminPassword(ctx, *input.Password); err != nil {
+		if err := validateAdminPassword(*input.Password); err != nil {
 			return 0, err
 		}
 	}
@@ -240,9 +221,6 @@ func (h *AdminHandler) UpdateAdminAccount(ctx context.Context, id int, revision,
 	}
 	if input.MaxProfiles.Value != nil && *input.MaxProfiles.Value < 1 {
 		return 0, fieldError("max_profiles", "Must be at least 1")
-	}
-	if err := validateLiveStreams(input.ReservedLiveStreams, input.ConditionalLiveStreams.Value, input.LiveStreamPriority); err != nil {
-		return 0, err
 	}
 	if err := validateStreamLimits(input.MaxStreams.Value, input.MaxTranscodes.Value); err != nil {
 		return 0, fieldError("max_streams", err.Error())
@@ -292,14 +270,10 @@ func (h *AdminHandler) UpdateAdminAccount(ctx context.Context, id int, revision,
 		if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, &input); err != nil {
 			return false, breakGlassError(err)
 		}
-		if err := auth.EnsureKeysNotOnlyWayInAfterAdminChange(ctx, tx, current, &input); err != nil {
-			return false, breakGlassError(err)
-		}
 		if input.AccessGroupID.Set {
 			if err := h.validateAdminGroup(ctx, tx, input.AccessGroupID.Value, role); err != nil {
 				return false, err
 			}
-			pinOnGroupChange(current, &input)
 		}
 		revoked = updateRequiresSessionRevocation(current, input)
 		return revoked, nil
@@ -307,14 +281,11 @@ func (h *AdminHandler) UpdateAdminAccount(ctx context.Context, id int, revision,
 	if err != nil {
 		return 0, err
 	}
-	if revoked {
-		auth.RunSessionCleanup(ctx, id, h.OnUserSessionsRevoked)
+	if revoked && h.OnUserSessionsRevoked != nil {
+		h.OnUserSessionsRevoked(ctx, id)
 	}
 	if accountScopeChanged(input) {
 		notifyAccountsScopeChanged(ctx, h.RecWorker, id)
-	}
-	if accountTVAccessChanged(input) && h.TVAccess != nil {
-		h.TVAccess.AccountAccessChanged(ctx, id)
 	}
 	return snapshot.Revision, nil
 }
@@ -327,50 +298,30 @@ func (h *AdminHandler) DeleteAdminAccount(ctx context.Context, id int, revision,
 	if err != nil {
 		return err
 	}
-	var collections []string
-	// validator runs inside the delete's transaction, on the context that
-	// transaction runs under.
-	validator := func(ctx context.Context) func(*models.User, pgx.Tx) (bool, error) {
-		return func(current *models.User, tx pgx.Tx) (bool, error) {
-			if revision != -1 {
-				_, actual, err := adminAccountTransactionGroup(ctx, tx, current)
-				if err != nil {
-					return false, err
-				}
-				if actual != groupRevision {
-					return false, auth.ErrAdminUserRevision
-				}
+	_, err = repo.MutateAdminAccount(ctx, id, revision, nil, func(current *models.User, tx pgx.Tx) (bool, error) {
+		if revision != -1 {
+			_, actual, err := adminAccountTransactionGroup(ctx, tx, current)
+			if err != nil {
+				return false, err
 			}
-			if err := auth.CheckOwnerDelete(actor, current); err != nil {
-				return false, ownerError(err)
+			if actual != groupRevision {
+				return false, auth.ErrAdminUserRevision
 			}
-			if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, nil); err != nil {
-				return false, breakGlassError(err)
-			}
-			ids, err := h.deletedAccountCollections(ctx, tx, id)
-			collections = ids
-			return true, err
 		}
-	}
-	if h.ProfileAvatars != nil && h.ProfileAvatars.AvatarUploadEnabled() {
-		// The delete runs on the avatar lock's own connection, so no upload can
-		// land after the account is gone, and the account's avatar files go
-		// only when it commits.
-		err = h.ProfileAvatars.WithAccountDelete(ctx, id, func(ctx context.Context, session pglock.Session) error {
-			_, err := repo.MutateAdminAccountIn(ctx, session, id, revision, nil, validator(ctx))
-			return err
-		})
-		if errors.Is(err, profileavatar.ErrBusy) {
-			err = avatarBusyError(err)
+		if err := auth.CheckOwnerDelete(actor, current); err != nil {
+			return false, ownerError(err)
 		}
-	} else {
-		_, err = repo.MutateAdminAccount(ctx, id, revision, nil, validator(ctx))
-	}
+		if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, nil); err != nil {
+			return false, breakGlassError(err)
+		}
+		return true, nil
+	})
 	if err != nil {
 		return err
 	}
-	auth.RunSessionCleanup(ctx, id, h.OnUserSessionsRevoked)
-	removeDeletedCollectionArtwork(ctx, h.ArtworkStore, userCollectionImagePrefix, collections...)
+	if h.OnUserSessionsRevoked != nil {
+		h.OnUserSessionsRevoked(ctx, id)
+	}
 	h.sweepWatchlistTitles(ctx, id)
 	h.invalidateStats(ctx, cache.ChannelAdmin, cache.EventAdminStatsInvalidated, strconv.Itoa(id))
 	return nil
@@ -386,18 +337,13 @@ func enableLocalLoginWithPassword(input *models.UpdateUserInput) {
 	}
 }
 
-// breakGlassError renders the break-glass requirement, and a change that
-// would leave accounts with keys as their only way in or with none
-// (auth.AccountsAtRiskError, which names them), as the conflicts they are.
+// breakGlassError renders the break-glass requirement as the conflict it is.
 func breakGlassError(err error) error {
 	if errors.Is(err, auth.ErrBreakGlassRequired) {
 		return apiError(http.StatusConflict, "break_glass_required", "Local password sign-in is off, and this is the last break-glass admin that can still sign in with a password")
 	}
-	if risk, ok := errors.AsType[*auth.AccountsAtRiskError](err); ok {
-		return apiError(http.StatusConflict, "last_sign_in_method", risk.Detail())
-	}
-	if errors.Is(err, auth.ErrKeysOnlyWayIn) {
-		return apiError(http.StatusConflict, "last_sign_in_method", "Local password sign-in is off, and this change would leave the account with Silo app keys as its only way to sign in. Give it a password or link a sign-in provider account for it first.")
+	if errors.Is(err, auth.ErrSignInProviderRequired) {
+		return apiError(http.StatusConflict, "sign_in_provider_required", "Local password sign-in cannot be turned off while no sign-in provider can serve everyone")
 	}
 	return err
 }
@@ -417,10 +363,10 @@ func (h *AdminHandler) ImpersonateAdminAccount(ctx context.Context, id int, devi
 	return TokenPairView(buildLoginResponse(pair, user, effectiveAccountPolicy(ctx, user, h.groupPolicyProvider()), actor)), nil
 }
 
-// ownershipTransferrer moves the server Owner role and returns the new
-// Owner's login sessions it ended. *auth.UserRepository implements it.
+// ownershipTransferrer moves the server Owner role. *auth.UserRepository
+// implements it.
 type ownershipTransferrer interface {
-	TransferOwnership(ctx context.Context, fromID, toID int) ([]string, error)
+	TransferOwnership(ctx context.Context, fromID, toID int) error
 }
 
 // TransferAdminOwnership makes account id the server Owner in place of the
@@ -435,21 +381,7 @@ func (h *AdminHandler) TransferAdminOwnership(ctx context.Context, id int) error
 	if !ok {
 		return apiError(501, "capability_unsupported", "Ownership transfer is unavailable")
 	}
-	ended, err := repo.TransferOwnership(ctx, claims.UserID, id)
-	if err != nil {
-		return ownerError(err)
-	}
-	// The new Owner's app keys are revoked with the sessions they opened;
-	// those sessions' direct-connection entries go after the commit.
-	if h.DirectRevoker != nil {
-		for _, sessionID := range ended {
-			h.DirectRevoker.RevokeSession(ctx, id, sessionID)
-		}
-	}
-	if len(ended) > 0 {
-		auth.RunSessionCleanup(ctx, id, h.OnLoginSessionEnded)
-	}
-	return nil
+	return ownerError(repo.TransferOwnership(ctx, claims.UserID, id))
 }
 func (h *AdminHandler) ListAdminAccountProfiles(ctx context.Context, id int) ([]AdminProfileView, error) {
 	if _, err := h.userRepo.GetByID(ctx, id); err != nil {
@@ -479,8 +411,8 @@ func (h *AdminHandler) ListAdminAccountProfiles(ctx context.Context, id int) ([]
 	lastSeen := profileLastSeen(devices)
 	result := make([]AdminProfileView, 0, len(rows))
 	for _, row := range rows {
-		view := AdminProfileView{ID: row.ID, SyncID: row.SyncID, Name: strings.TrimSpace(row.Name), Avatar: profileavatar.Reference(row.ID, row.Avatar), HasPIN: row.PINHash != "", IsPrimary: row.IsPrimary, IsChild: row.IsChild}
-		view.AvatarSource, view.AvatarURL = h.resolveProfileAvatar(ctx, view.Avatar)
+		view := AdminProfileView{ID: row.ID, Name: strings.TrimSpace(row.Name), Avatar: row.Avatar, HasPIN: row.PINHash != "", IsPrimary: row.IsPrimary, IsChild: row.IsChild}
+		view.AvatarSource, view.AvatarURL = h.resolveProfileAvatar(ctx, row.Avatar)
 		if at, ok := lastSeen[row.ID]; ok {
 			view.LastSeenAt = &at
 		}
@@ -491,8 +423,7 @@ func (h *AdminHandler) ListAdminAccountProfiles(ctx context.Context, id int) ([]
 
 func (h *AdminHandler) resolveProfileAvatar(ctx context.Context, ref string) (source, url string) {
 	if h.ProfileAvatars == nil {
-		var none *profileavatar.Avatars
-		return none.URL(ctx, ref)
+		return resolveProfileAvatar(ctx, nil, 0, ref)
 	}
 	return h.ProfileAvatars.ResolveAvatar(ctx, ref)
 }
@@ -513,34 +444,4 @@ func profileLastSeen(devices []userstore.DeviceEntry) map[string]time.Time {
 		}
 	}
 	return out
-}
-
-// pinOnGroupChange pins an account an administrator moves to another access
-// group, so a sign-in provider's group rules leave it there. Resending the
-// same group, as a read-modify-write client does with every field, pins
-// nothing, and an explicit access_group_pinned in the request wins.
-func pinOnGroupChange(current *models.User, input *models.UpdateUserInput) {
-	if !input.AccessGroupID.Set || input.AccessGroupPinned != nil {
-		return
-	}
-	from, to := current.AccessGroupID, input.AccessGroupID.Value
-	if (from == nil && to == nil) || (from != nil && to != nil && *from == *to) {
-		return
-	}
-	input.AccessGroupPinned = new(true)
-}
-
-// validateLiveStreams checks an account's live stream counts and priority; nil
-// is one that is not set.
-func validateLiveStreams(reserved, conditional, priority *int) error {
-	if reserved != nil && *reserved < 0 {
-		return fieldError("reserved_live_streams", "Must be 0 (none) or positive")
-	}
-	if conditional != nil && *conditional < models.UnlimitedLiveStreams {
-		return fieldError("conditional_live_streams", "Must be -1 (unlimited), 0 (none) or positive")
-	}
-	if priority != nil && (*priority < 0 || *priority > models.MaxLiveStreamPriority) {
-		return fieldError("live_stream_priority", "Must be between 0 and 100")
-	}
-	return nil
 }

@@ -12,7 +12,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/database/workpoll"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
-	"github.com/Silo-Server/silo-server/internal/watchlist"
 	"github.com/Silo-Server/silo-server/internal/workmetrics"
 
 	"github.com/jackc/pgx/v5"
@@ -65,7 +64,7 @@ type FanoutWorker struct {
 
 	// Watchlist arrivals (SetWatchlistArrivals): who waits for an arriving
 	// title, and whether a request of it tells them instead.
-	watchlist *watchlist.Arrivals
+	watchlist watchlistWaiters
 	requests  requestWaiters
 }
 
@@ -139,10 +138,9 @@ func (w *FanoutWorker) Nudge() {
 // backs off while the queue is empty.
 func (w *FanoutWorker) Run(ctx context.Context, queues *workpoll.Poller) {
 	unprocessed := queues.Watch(workpoll.Queue{
-		Name: "release_events",
-		HasWork: `EXISTS (SELECT 1 FROM release_events WHERE processed_at IS NULL)
-			OR EXISTS (SELECT 1 FROM watchlist_title_promotions WHERE retry_at <= now())`,
-		Every: fanoutMaxIdlePoll,
+		Name:    "release_events",
+		HasWork: `EXISTS (SELECT 1 FROM release_events WHERE processed_at IS NULL)`,
+		Every:   fanoutMaxIdlePoll,
 	})
 	interval := fanoutPollInterval
 	timer := time.NewTimer(interval)
@@ -192,7 +190,7 @@ func (w *FanoutWorker) Run(ctx context.Context, queues *workpoll.Poller) {
 // claim, delivery inserts, cursor updates, and processed marks share one
 // transaction so an event is never marked processed without durable
 // deliveries; reprocessing after a crash is harmless because delivery inserts
-// dedupe. Returns the number of events and arrival retries handled.
+// dedupe. Returns the number of events handled (fanned out + suppressed).
 func (w *FanoutWorker) processBatch(ctx context.Context) (processed int, runErr error) {
 	started := time.Now()
 
@@ -206,11 +204,7 @@ func (w *FanoutWorker) processBatch(ctx context.Context) (processed int, runErr 
 	if err != nil {
 		return 0, err
 	}
-	retries, err := w.watchlist.ClaimRetries(ctx, tx, fanoutClaimLimit)
-	if err != nil {
-		return 0, err
-	}
-	if len(claimed) == 0 && len(retries) == 0 {
+	if len(claimed) == 0 {
 		return 0, nil
 	}
 
@@ -340,7 +334,7 @@ func (w *FanoutWorker) processBatch(ctx context.Context) (processed int, runErr 
 	}
 	// A movie, or a series arriving with its first episodes, tells the
 	// profiles whose watchlist waits for it.
-	arrivals, err := w.captureWatchlistArrivals(ctx, tx, recipients, append(arrivalEvents, fanout...), staleCutoff, retries)
+	arrivals, err := w.captureWatchlistArrivals(ctx, tx, recipients, append(arrivalEvents, fanout...), staleCutoff)
 	if err != nil {
 		return 0, err
 	}
@@ -395,13 +389,15 @@ func (w *FanoutWorker) processBatch(ctx context.Context) (processed int, runErr 
 		"watchlist_arrivals", len(arrivalRows),
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
-	return len(claimed) + len(retries), nil
+	return len(claimed), nil
 }
 
 // fanOutEvent resolves recipients for one release event and inserts
 // deliveries. highestBelow is the event's HighestListedEpisodeKeyBelow,
 // read during capture. Returns dispatch payloads for the rows actually
 // inserted and the candidate recipient count.
+//
+//nolint:funlen // The fanout step stays one function so its single pass over the event is visible.
 func (w *FanoutWorker) fanOutEvent(ctx context.Context, tx pgx.Tx, event ReleaseEvent, highestBelow *int, capturedProfiles map[profileKey]struct{}) ([]DeliveryRow, int, error) {
 	if len(capturedProfiles) == 0 {
 		return nil, 0, nil

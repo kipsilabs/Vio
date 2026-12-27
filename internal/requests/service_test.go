@@ -511,8 +511,9 @@ type fakeStore struct {
 	groupLimits  map[int64]*GroupLimit
 	// trackActive makes CreateRequest record the new request as the title's
 	// open one, the way ListActiveByTMDB reads the repository.
-	trackActive bool
-	factsSet    map[string]RoutingFacts
+	trackActive       bool
+	factsSet          map[string]RoutingFacts
+	setExternalIDsErr error
 }
 
 type requestGroupProvider struct {
@@ -1545,4 +1546,106 @@ func (f *fakeStore) UpdateIntegration(_ context.Context, in Integration) (*Integ
 		}
 	}
 	return nil, ErrNotFound
+}
+
+func (f *fakeStore) SetExternalIDs(_ context.Context, id string, tvdbID int, imdbID string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.setExternalIDsErr != nil {
+		return 0, f.setExternalIDsErr
+	}
+	req := f.requests[id]
+	if req == nil {
+		return 0, ErrNotFound
+	}
+	if req.TVDBID == nil || *req.TVDBID <= 0 {
+		v := tvdbID
+		req.TVDBID = &v
+	}
+	if req.IMDbID == "" {
+		req.IMDbID = imdbID
+	}
+	if req.TVDBID == nil {
+		return 0, nil
+	}
+	return *req.TVDBID, nil
+}
+
+func (f *fakeStore) FillRequestDisplay(_ context.Context, id string, year *int, overview, posterPath, backdropPath string) (*Request, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	req := f.lookupLocked(id)
+	if req == nil {
+		return nil, ErrNotFound
+	}
+	if req.Year == nil && year != nil && *year > 0 {
+		v := *year
+		req.Year = &v
+	}
+	if req.Overview == "" {
+		req.Overview = overview
+	}
+	if req.PosterPath == "" {
+		req.PosterPath = posterPath
+	}
+	if req.BackdropPath == "" {
+		req.BackdropPath = backdropPath
+	}
+	out := *req
+	return &out, nil
+}
+
+func (f *fakeStore) SetRoutingFacts(_ context.Context, id string, facts RoutingFacts, details []SeasonDetail) (*Request, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	req := f.lookupLocked(id)
+	if req == nil {
+		return nil, ErrNotFound
+	}
+	if req.RoutingFacts.Captured() {
+		out := *req
+		return &out, nil
+	}
+	if f.factsSet == nil {
+		f.factsSet = map[string]RoutingFacts{}
+	}
+	f.factsSet[id] = facts
+	req.RoutingFacts = facts
+	req.IsAnime = facts.Anime
+	if len(details) > 0 {
+		req.SeasonDetails = details
+	}
+	out := *req
+	return &out, nil
+}
+
+func (f *fakeStore) UpdateRoutingFacts(_ context.Context, id string, facts RoutingFacts) (*Request, error) {
+	return f.mergeRoutingFacts(id, facts, false)
+}
+
+func (f *fakeStore) FillRoutingFacts(_ context.Context, id string, facts RoutingFacts) (*Request, error) {
+	return f.mergeRoutingFacts(id, facts, true)
+}
+
+func (f *fakeStore) mergeRoutingFacts(id string, facts RoutingFacts, keepStored bool) (*Request, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	req := f.lookupLocked(id)
+	if req == nil {
+		return nil, ErrNotFound
+	}
+	if keepStored && req.RoutingFacts.Captured() {
+		out := *req
+		return &out, nil
+	}
+	req.RoutingFacts = facts
+	out := *req
+	return &out, nil
+}
+
+func (f *fakeStore) UpdateSettings(_ context.Context, settings Settings) (Settings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings = settings
+	return settings, nil
 }

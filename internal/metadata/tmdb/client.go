@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -63,7 +64,6 @@ type Client struct {
 	discoverPageCache    *cache.TTLCache[*MediaPage]
 	externalIDCache      *cache.TTLCache[*ExternalIDs]
 	findCache            *cache.TTLCache[*[]MediaResult]
-	seriesCastCache      *cache.TTLCache[*[]MediaCastMember]
 	certificationCache   *cache.TTLCache[string]
 	mediaDetailCache     *cache.TTLCache[*MediaDetail]
 	cacheGroup           singleflight.Group
@@ -104,7 +104,6 @@ func NewClientWithLimiter(apiKey string, limiter Limiter) *Client {
 		discoverPageCache:    cache.NewTTLCache[*MediaPage](),
 		externalIDCache:      cache.NewTTLCache[*ExternalIDs](),
 		findCache:            cache.NewTTLCache[*[]MediaResult](),
-		seriesCastCache:      cache.NewTTLCache[*[]MediaCastMember](),
 		certificationCache:   cache.NewTTLCache[string](),
 		mediaDetailCache:     cache.NewTTLCache[*MediaDetail](),
 		responseCacheTTL:     defaultResponseCacheTTL,
@@ -133,9 +132,6 @@ func (c *Client) Close() {
 	if c.findCache != nil {
 		c.findCache.Close()
 	}
-	if c.seriesCastCache != nil {
-		c.seriesCastCache.Close()
-	}
 	if c.certificationCache != nil {
 		c.certificationCache.Close()
 	}
@@ -148,16 +144,6 @@ func (c *Client) Close() {
 // exponential backoff on 5xx/429, and JSON decoding into dest. Every attempt
 // waits on the limiter.
 func (c *Client) doGet(ctx context.Context, path string, dest any) error {
-	return c.doGetLimited(ctx, path, dest, maxResponseBody)
-}
-
-// maxAggregateCreditsBody is larger than maxResponseBody because a
-// long-running series credits thousands of people across its run.
-const maxAggregateCreditsBody = 16 << 20
-const seriesCastTimeout = 5 * time.Second
-
-// doGetLimited is doGet with its own cap on the response body.
-func (c *Client) doGetLimited(ctx context.Context, path string, dest any, maxBody int64) error {
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
@@ -183,7 +169,7 @@ func (c *Client) doGetLimited(ctx context.Context, path string, dest any, maxBod
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if attempt < maxRetries {
 				backoff := retryAfterOrDefault(resp, attempt)
 				select {
@@ -197,7 +183,7 @@ func (c *Client) doGetLimited(ctx context.Context, path string, dest any, maxBod
 		}
 
 		if resp.StatusCode >= 500 {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if attempt < maxRetries {
 				backoff := time.Duration(1<<attempt) * time.Second
 				select {
@@ -212,7 +198,7 @@ func (c *Client) doGetLimited(ctx context.Context, path string, dest any, maxBod
 
 		if resp.StatusCode >= 400 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			// A 404 wraps ErrNotFound so callers can tell a missing title
 			// from TMDB being unreachable.
 			var notFound error
@@ -226,8 +212,8 @@ func (c *Client) doGetLimited(ctx context.Context, path string, dest any, maxBod
 			return errors.Join(notFound, fmt.Errorf("tmdb: HTTP %d", resp.StatusCode))
 		}
 
-		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(dest)
-		resp.Body.Close()
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBody)).Decode(dest)
+		_ = resp.Body.Close()
 		if decodeErr != nil {
 			return fmt.Errorf("tmdb: decode response: %w", decodeErr)
 		}
@@ -530,10 +516,15 @@ func (c *Client) GetCollectionPreset(ctx context.Context, preset, mediaType, tim
 				if title == "" {
 					title = item.Name
 				}
+				releaseDate := item.ReleaseDate
+				if releaseDate == "" {
+					releaseDate = item.FirstAirDate
+				}
 				results = append(results, CollectionResult{
-					ID:        item.ID,
-					MediaType: item.MediaType,
-					Title:     title,
+					ID:          item.ID,
+					MediaType:   item.MediaType,
+					Title:       title,
+					ReleaseDate: releaseDate,
 				})
 			}
 			if page >= resp.TotalPages {
@@ -547,9 +538,10 @@ func (c *Client) GetCollectionPreset(ctx context.Context, preset, mediaType, tim
 				}
 				for _, item := range resp.Results {
 					results = append(results, CollectionResult{
-						ID:        item.ID,
-						MediaType: "tv",
-						Title:     item.Name,
+						ID:          item.ID,
+						MediaType:   "tv",
+						Title:       item.Name,
+						ReleaseDate: item.FirstAirDate,
 					})
 				}
 				if page >= resp.TotalPages {
@@ -564,9 +556,10 @@ func (c *Client) GetCollectionPreset(ctx context.Context, preset, mediaType, tim
 			}
 			for _, item := range resp.Results {
 				results = append(results, CollectionResult{
-					ID:        item.ID,
-					MediaType: "movie",
-					Title:     item.Title,
+					ID:          item.ID,
+					MediaType:   "movie",
+					Title:       item.Title,
+					ReleaseDate: item.ReleaseDate,
 				})
 			}
 			if page >= resp.TotalPages {
@@ -579,9 +572,10 @@ func (c *Client) GetCollectionPreset(ctx context.Context, preset, mediaType, tim
 			}
 			for _, item := range resp.Results {
 				results = append(results, CollectionResult{
-					ID:        item.ID,
-					MediaType: "movie",
-					Title:     item.Title,
+					ID:          item.ID,
+					MediaType:   "movie",
+					Title:       item.Title,
+					ReleaseDate: item.ReleaseDate,
 				})
 			}
 			if page >= resp.TotalPages {
@@ -594,9 +588,10 @@ func (c *Client) GetCollectionPreset(ctx context.Context, preset, mediaType, tim
 			}
 			for _, item := range resp.Results {
 				results = append(results, CollectionResult{
-					ID:        item.ID,
-					MediaType: "tv",
-					Title:     item.Name,
+					ID:          item.ID,
+					MediaType:   "tv",
+					Title:       item.Name,
+					ReleaseDate: item.FirstAirDate,
 				})
 			}
 			if page >= resp.TotalPages {
@@ -654,9 +649,10 @@ func (c *Client) Discover(ctx context.Context, mediaType string, params Discover
 			}
 			for _, item := range resp.Results {
 				results = append(results, CollectionResult{
-					ID:        item.ID,
-					MediaType: "tv",
-					Title:     item.Name,
+					ID:          item.ID,
+					MediaType:   "tv",
+					Title:       item.Name,
+					ReleaseDate: item.FirstAirDate,
 				})
 			}
 			if page >= resp.TotalPages || len(resp.Results) == 0 {
@@ -671,9 +667,10 @@ func (c *Client) Discover(ctx context.Context, mediaType string, params Discover
 		}
 		for _, item := range resp.Results {
 			results = append(results, CollectionResult{
-				ID:        item.ID,
-				MediaType: "movie",
-				Title:     item.Title,
+				ID:          item.ID,
+				MediaType:   "movie",
+				Title:       item.Title,
+				ReleaseDate: item.ReleaseDate,
 			})
 		}
 		if page >= resp.TotalPages || len(resp.Results) == 0 {
@@ -1077,8 +1074,7 @@ func (c *Client) WatchProviders(ctx context.Context, mediaType, region string) (
 // normalized MediaDetail. mediaType accepts Silo-facing "movie" or "series".
 //
 // Cast is sorted by TMDB billing order and capped at 24 entries to keep the
-// payload bounded. A series' cast here is only its latest season's; see
-// GetSeriesCast for the whole run.
+// payload bounded.
 //
 // A detail is cached for mediaDetailCacheTTL, and concurrent callers for one
 // title share a fetch. Each caller gets its own copy.
@@ -1354,6 +1350,7 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].Order < sorted[j].Order
 	})
+	const maxCast = 24
 	if len(sorted) > maxCast {
 		sorted = sorted[:maxCast]
 	}
@@ -1368,118 +1365,6 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
 			Character:   strings.TrimSpace(member.Character),
 			ProfilePath: member.ProfilePath,
 			Order:       member.Order,
-		})
-	}
-	return out
-}
-
-const maxCast = 24
-
-// GetSeriesCast returns a series' cast across its whole run, from TMDB's
-// aggregate credits. GetMediaDetail's cast comes from the plain credits,
-// which for a series list only the latest season and so leave a long-running
-// series with no cast.
-//
-// It is a request of its own, not an append_to_response entry on the detail:
-// a long run's credits are far larger than the cap on other responses, and
-// most readers of a detail never show its cast.
-//
-// The cast is cached like other TMDB responses, and concurrent callers for
-// one series share a fetch. Each caller gets its own copy.
-func (c *Client) GetSeriesCast(ctx context.Context, id int) ([]MediaCastMember, error) {
-	if id <= 0 {
-		return nil, fmt.Errorf("tmdb: media id must be > 0 (got %d)", id)
-	}
-	cacheKey := "series_cast:" + strconv.Itoa(id)
-	if c.seriesCastCache != nil {
-		if cached, ok := c.seriesCastCache.Get(cacheKey); ok {
-			return slices.Clone(*cached), nil
-		}
-	}
-	// The page can use plain credits. Don't spend the rest of a short
-	// request deadline waiting on an optional fetch.
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= seriesCastTimeout {
-		return nil, nil
-	}
-	value, err := c.sharedFetch(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if c.seriesCastCache != nil {
-			if cached, ok := c.seriesCastCache.Get(cacheKey); ok {
-				return cached, nil
-			}
-		}
-		// Bound the shared lookup so a late joiner cannot prolong a stalled fetch.
-		fetchCtx, cancel := context.WithTimeout(ctx, seriesCastTimeout)
-		defer cancel()
-		var resp aggregateCreditsResponse
-		if err := c.doGetLimited(fetchCtx, fmt.Sprintf("/tv/%d/aggregate_credits", id), &resp, maxAggregateCreditsBody); err != nil {
-			// A download polls every 30 seconds. Let it use plain credits
-			// for a minute after a failure, unless all callers left. The
-			// last caller cancels ctx under flightsMu, so checking it under
-			// the same lock keeps a retired flight from caching its failure
-			// over the next caller's lookup.
-			if c.seriesCastCache != nil && c.responseCacheTTL > 0 {
-				c.flightsMu.Lock()
-				if ctx.Err() == nil {
-					c.seriesCastCache.Set(cacheKey, &[]MediaCastMember{}, min(time.Minute, c.responseCacheTTL))
-				}
-				c.flightsMu.Unlock()
-			}
-			return nil, err
-		}
-		cast := normalizeAggregateCast(resp.Cast)
-		if c.seriesCastCache != nil && c.responseCacheTTL > 0 {
-			c.seriesCastCache.Set(cacheKey, &cast, c.responseCacheTTL)
-		}
-		return &cast, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	cast, ok := value.(*[]MediaCastMember)
-	if !ok {
-		return nil, errors.New("tmdb: invalid cached series cast response")
-	}
-	return slices.Clone(*cast), nil
-}
-
-// normalizeAggregateCast turns a series' whole-run cast into a detail's
-// cast: the people in the most episodes first, each with the character they
-// played longest. Episode count rather than billing order, because an
-// aggregate entry's order comes from single seasons, so a one-season guest
-// can outrank a regular of twenty years. Billing order breaks ties, which
-// keeps a new series (everyone in every episode) in billing order.
-//
-// Order in the result is the position in this list, so a client that sorts
-// by it keeps the sequence.
-func normalizeAggregateCast(cast []aggregateCastEntry) []MediaCastMember {
-	// The decoded response belongs to this fetch.
-	sorted := slices.DeleteFunc(cast, func(member aggregateCastEntry) bool {
-		return strings.TrimSpace(member.Name) == ""
-	})
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].TotalEpisodeCount != sorted[j].TotalEpisodeCount {
-			return sorted[i].TotalEpisodeCount > sorted[j].TotalEpisodeCount
-		}
-		return sorted[i].Order < sorted[j].Order
-	})
-	if len(sorted) > maxCast {
-		sorted = sorted[:maxCast]
-	}
-	var out []MediaCastMember
-	for i, member := range sorted {
-		// The most-credited role that names a character; the first listed
-		// wins a tie.
-		character, episodes := "", -1
-		for _, role := range member.Roles {
-			if name := strings.TrimSpace(role.Character); name != "" && role.EpisodeCount > episodes {
-				character, episodes = name, role.EpisodeCount
-			}
-		}
-		out = append(out, MediaCastMember{
-			Name:        strings.TrimSpace(member.Name),
-			Character:   character,
-			ProfilePath: member.ProfilePath,
-			Order:       i,
 		})
 	}
 	return out
@@ -1524,6 +1409,190 @@ func pickMovieCertification(rd *releaseDatesResponse) string {
 		return fallbackUS
 	}
 	return fallbackAny
+}
+
+// HasDigitalRelease reports whether a movie has an explicit Digital, Physical, or TV
+// release date on record that is <= today (i.e. it is no longer theatrical-only).
+// Lookups fail closed on empty results, missing home releases, or network errors.
+func (c *Client) EpisodeReleaseDates(ctx context.Context, seriesID, season int) (map[int]time.Time, error) {
+	if seriesID <= 0 || season <= 0 {
+		return nil, fmt.Errorf("invalid episode release identity")
+	}
+	var response struct {
+		Episodes []struct {
+			SeasonNumber  int    `json:"season_number"`
+			EpisodeNumber int    `json:"episode_number"`
+			AirDate       string `json:"air_date"`
+		} `json:"episodes"`
+	}
+	if err := c.doGet(ctx, fmt.Sprintf("/tv/%d/season/%d", seriesID, season), &response); err != nil {
+		return nil, err
+	}
+	out := make(map[int]time.Time)
+	for _, episode := range response.Episodes {
+		if episode.SeasonNumber != season || episode.EpisodeNumber <= 0 {
+			continue
+		}
+		if date, err := time.Parse(time.DateOnly, episode.AirDate); err == nil {
+			out[episode.EpisodeNumber] = date.UTC()
+		}
+	}
+	return out, nil
+}
+
+func (c *Client) HasDigitalRelease(ctx context.Context, tmdbID int) (bool, error) {
+	var resp releaseDatesResponse
+	if err := c.doGet(ctx, fmt.Sprintf("/movie/%d/release_dates", tmdbID), &resp); err != nil {
+		return false, err
+	}
+	if len(resp.Results) == 0 {
+		return false, nil
+	}
+	if HasDigitalOrPhysicalRelease(&resp) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func HasDigitalOrPhysicalRelease(rd *releaseDatesResponse) bool {
+	if rd == nil {
+		return false
+	}
+	now := time.Now().UTC()
+	for _, country := range rd.Results {
+		for _, entry := range country.ReleaseDates {
+			if entry.Type == 4 || entry.Type == 5 || entry.Type == 6 {
+				dateStr := strings.TrimSpace(entry.ReleaseDate)
+				if dateStr == "" {
+					continue
+				}
+				layout := time.RFC3339Nano
+				if len(dateStr) == 10 {
+					layout = "2006-01-02"
+				}
+				t, err := time.Parse(layout, dateStr)
+				if err == nil && !t.After(now) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+var (
+	streamingWordRegex = regexp.MustCompile(`(?i)\b(netflix|hulu|peacock|shudder|mubi|tubi)\b`)
+	maxWordRegex       = regexp.MustCompile(`(?i)\b(hbo\s*max|max)\b`)
+	streamingTextRegex = regexp.MustCompile(`(?i)\b(netflix\s+original|streaming\s+on\s+netflix|apple\s+original\s+films?|disney\+\s+original|hulu\s+original)\b`)
+)
+
+func isStreamingServiceName(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	// Never treat theatrical presentation formats (IMAX, Cinemax) as digital streaming.
+	if strings.Contains(lower, "imax") || strings.Contains(lower, "cinemax") {
+		return false
+	}
+	if streamingWordRegex.MatchString(s) {
+		return true
+	}
+	if maxWordRegex.MatchString(s) {
+		return true
+	}
+	multiWordKeywords := []string{
+		"apple tv",
+		"apple original",
+		"prime video",
+		"amazon prime",
+		"amazon video",
+		"disney+",
+		"disney plus",
+		"paramount+",
+		"paramount plus",
+		"criterion channel",
+		"pluto tv",
+	}
+	for _, kw := range multiWordKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStreamingDistributor(companies []companyEntry) bool {
+	for _, company := range companies {
+		if isStreamingDistributor(company.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStreamingURL(rawURL string) bool {
+	rawURL = strings.ToLower(strings.TrimSpace(rawURL))
+	if rawURL == "" {
+		return false
+	}
+	domains := []string{
+		"netflix.com",
+		"tv.apple.com",
+		"apple.com/tv",
+		"primevideo.com",
+		"amazon.com",
+		"disneyplus.com",
+		"hulu.com",
+		"max.com",
+		"hbomax.com",
+		"peacocktv.com",
+		"paramountplus.com",
+		"shudder.com",
+		"mubi.com",
+		"criterionchannel.com",
+		"tubitv.com",
+	}
+	for _, d := range domains {
+		if strings.Contains(rawURL, d) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStreamingDistributor(name string) bool {
+	s := strings.ToLower(strings.TrimSpace(name))
+	if s == "" {
+		return false
+	}
+	keywords := []string{
+		"netflix",
+		"apple original films",
+		"apple studios",
+		"apple tv",
+		"amazon studios",
+		"amazon mgm studios",
+		"prime video",
+		"disney+",
+		"disney plus",
+		"hulu",
+		"max originals",
+		"hbo max",
+		"peacock",
+		"paramount+",
+		"paramount plus",
+		"shudder",
+		"mubi",
+		"criterion channel",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func pickTVRating(cr *contentRatingsResponse) string {

@@ -59,10 +59,9 @@ var transcodeStartProbeBacksteps = []float64{10, 30, 2 * TranscodeTailProbeWindo
 // up to that duration, so a resume saved at the end of the video can land in
 // the tail. FFmpeg started there writes a segment with no media, and a player
 // whose first segment has no samples cannot prepare (ExoPlayer stops with a
-// parser error). A session that reaches the tail from earlier media ends
-// cleanly instead (see ServePastEndOfStream). The keyframe, not the last
-// frame, bounds the start: an MPEG-TS input seek goes forward to the next
-// keyframe, so a start after the last one writes no video either.
+// parser error). The keyframe, not the last frame, bounds the start: an
+// MPEG-TS input seek goes forward to the next keyframe, so a start after the
+// last one writes no video either.
 //
 // The probe seeks to the end of the file (durationSeconds, or the requested
 // position when it is later) and lists the video packets from there, so it
@@ -97,7 +96,16 @@ func ResolveTranscodeStart(
 		strconv.FormatFloat(end, 'f', 6, 64),
 	}, "\x00")
 	resultCh := copySeekProbeGroup.DoChan(key, func() (any, error) {
-		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copySeekProbeTimeout)
+		// The probe must not outlive the caller's remaining budget: a resumed
+		// session's replan spends most of its window before the start is
+		// prepared, so a fixed cap here would be killed by our own timeout
+		// while the caller's time was already gone. WithoutCancel keeps the
+		// probe alive across a client disconnect, bounded by that budget.
+		budget, _ := copySeekProbeTimeoutFor(ctx)
+		if budget <= 0 {
+			return lastVideoKeyframe{}, context.DeadlineExceeded
+		}
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 		defer cancel()
 		select {
 		case transcodeStartProbeSlots <- struct{}{}:

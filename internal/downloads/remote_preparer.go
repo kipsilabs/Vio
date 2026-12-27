@@ -294,22 +294,20 @@ func (p *NodeAwarePreparer) reserveNode(ctx context.Context, artifactID string, 
 		return false
 	}
 	workID := "download-prepare-" + artifactID
-	// Classed by the work it does, as the node counts it: a download that
-	// re-encodes video competes with playback encodes for the same GPU.
-	downloadJobKind := request.JobKind()
+	kind := nodepool.CodecJobKind(request.TargetCodecVideo, request.TargetCodecAudio)
 	selector, selective := p.planner.(eligibleTranscodeWorkPlanner)
 	switch {
 	case request.ToneMapRequested() || request.StereoDownmixBoostRequested() || request.PreparedTracksRequested():
 		if selective {
-			node, release = selector.ReserveTranscodeWorkWith(workID, downloadJobKind, p.recipeCapable(ctx, request, opts, hasStorage))
+			node, release = selector.ReserveTranscodeWorkWith(workID, kind, p.recipeCapable(ctx, request, opts, hasStorage))
 		}
 	case selective && (p.storageFull != nil || len(refusedForStorage) > 0):
-		node, release = selector.ReserveTranscodeWorkWith(workID, downloadJobKind, hasStorage)
+		node, release = selector.ReserveTranscodeWorkWith(workID, kind, hasStorage)
 	case len(refusedForStorage) > 0:
 		// This planner cannot leave a node out, so no other node is tried.
 		storageRejected = true
 	default:
-		node, release = p.planner.ReserveTranscodeWork(workID, downloadJobKind)
+		node, release = p.planner.ReserveTranscodeWork(workID)
 	}
 	return node, release, storageRejected
 }

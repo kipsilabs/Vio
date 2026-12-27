@@ -195,7 +195,7 @@ func (c *Client) GetObject(ctx context.Context, bucket, key string) ([]byte, err
 		}
 		return nil, fmt.Errorf("s3 GetObject %s/%s: %w", bucket, key, err)
 	}
-	defer out.Body.Close()
+	defer func() { _ = out.Body.Close() }()
 
 	data, err := io.ReadAll(out.Body)
 	if err != nil {
@@ -411,14 +411,14 @@ func (c *Client) PutObjectStreamPartsWith(ctx context.Context, bucket, key strin
 	}
 	opts.apply(input)
 
-	uploader := manager.NewUploader(c.s3Client, func(u *manager.Uploader) {
+	uploader := manager.NewUploader(c.s3Client, func(u *manager.Uploader) { //nolint:staticcheck // upstream uploader; migration to transfermanager tracked separately
 		u.PartSize = partSize
 		u.Concurrency = max(1, opts.Concurrency)
 		if u.Concurrency > 1 {
 			u.S3 = &parallelParts{UploadAPIClient: u.S3}
 		}
 	})
-	if _, err := uploader.Upload(ctx, input); err != nil {
+	if _, err := uploader.Upload(ctx, input); err != nil { //nolint:staticcheck // upstream uploader; migration to transfermanager tracked separately
 		return fmt.Errorf("s3 PutObject stream %s/%s: %w", bucket, key, err)
 	}
 
@@ -453,7 +453,7 @@ func (c *Client) UploadFile(ctx context.Context, bucket, key, path, contentType 
 	if err != nil {
 		return 0, fmt.Errorf("opening upload file %s: %w", path, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {

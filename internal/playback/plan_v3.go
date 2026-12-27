@@ -1,7 +1,11 @@
 package playback
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net/url"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,6 +18,7 @@ import (
 
 type PlannerSettingsV3 struct {
 	TranscodeEnabled  bool
+	HWAccel           string
 	Allow4KTranscode  bool
 	AllowHEVCEncoding bool
 	// PreferLowerVersionTranscode lets a lower-resolution version serve the
@@ -22,22 +27,11 @@ type PlannerSettingsV3 struct {
 	PreferLowerVersionTranscode bool
 	HardwareToneMapEnabled      bool
 	SoftwareToneMapEnabled      bool
+	VPPToneMapEnabled           bool
 	// ViewerTranscodeDisabled reflects the viewer's account policy. Session
-	// admission enforces it; the planner plans as though transcoding were off,
-	// so another version that plays without a transcode is found and no rung
-	// the viewer cannot start is advertised.
+	// admission enforces it; the planner only uses it to stop advertising
+	// quality rungs the viewer cannot start.
 	ViewerTranscodeDisabled bool
-	// ViewerAudioTranscodeDisabled is set when admission would refuse an
-	// audio conversion for the viewer's account: audio transcoding and video
-	// transcoding are both off for it. The planner then passes over every
-	// route that converts audio, so a route or another version that plays the
-	// audio as it is can be found.
-	ViewerAudioTranscodeDisabled bool
-}
-
-// transcodes reports whether a video transcode may run for this viewer.
-func (s PlannerSettingsV3) transcodes() bool {
-	return s.TranscodeEnabled && !s.ViewerTranscodeDisabled
 }
 
 const (
@@ -45,8 +39,10 @@ const (
 	terminalMessageLowerVersionServesV3    = "A lower-resolution version serves this quality."
 	containerMP4V3                         = "mp4"
 	containerMKVV3                         = "mkv"
+	containerMatroskaV3                    = "matroska"
 	containerHLSV3                         = "hls"
 	mimeVideoMP4V3                         = "video/mp4"
+	mimeVideoMSVideoV3                     = "video/x-msvideo"
 	degradationAudioConvertedV3            = "audio_converted"
 	audioCodecAACV3                        = "aac"
 	codecCopyV3                            = "copy"
@@ -60,7 +56,11 @@ const (
 )
 
 type PlannerInputV3 struct {
-	Request StartRequestV3
+	Request                    StartRequestV3
+	PreviousSubtitleEvaluation *SubtitleEvaluationV3
+	// StickyDelivery is the delivery class already serving the session; replans
+	// prefer to retain it when the request remains serviceable.
+	StickyDelivery DeliveryV3
 	// ServerBitrateCapKbps is an administrator-owned, per-attempt ceiling.
 	// Unlike a client's bandwidth preference it must fail closed.
 	ServerBitrateCapKbps int
@@ -69,16 +69,25 @@ type PlannerInputV3 struct {
 	// LowerVersion names the version that serves lower qualities when the
 	// requested version is 4K and 4K transcoding is disabled. Nil when the
 	// item has no such version or the caller did not look for one.
-	LowerVersion    *LowerVersionV3
-	AudioTrackIndex int
-	Settings        PlannerSettingsV3
+	LowerVersion       *LowerVersionV3
+	AudioTrackIndex    int
+	SubtitleTrackFacts SubtitleTrackFactsV3
+	Settings           PlannerSettingsV3
 	// Registry holds the transformations the local binary can execute.
 	Registry *TransformationRegistryV3
+	// DeliveryAllowList restricts planning to the delivery classes selected by
+	// the session's policy-eligible executor inventory. Nil permits all classes.
+	DeliveryAllowList []string
+	// InventoryProvenance records how the effective virtual-source inventory was
+	// established (for example, declared or verified).
+	InventoryProvenance string
 	// ProgressiveRemuxRegistry, HLSRemuxRegistry, and HLSVideoRegistry report
-	// what policy-eligible executors of each delivery can run. They are lazy
-	// because building one can touch pooled nodes; the transport re-validates
-	// the selected executor. HLSRegistry is the shared fallback for callers
-	// without workload-specific HLS registries.
+	// the transformations executable by policy-eligible routes for each
+	// delivery. They are lazy because building a registry can touch pooled
+	// nodes. The planner only invokes the producer when that delivery needs a
+	// server transformation, and the transport layer re-validates the selected
+	// executor. HLSRegistry is the legacy shared fallback used when a caller
+	// does not provide workload-specific HLS registries.
 	ProgressiveRemuxRegistry func() *TransformationRegistryV3
 	HLSRemuxRegistry         func() *TransformationRegistryV3
 	HLSVideoRegistry         func() *TransformationRegistryV3
@@ -90,39 +99,50 @@ type PlannerInputV3 struct {
 	// deployment policy to clients.
 	ToneMapCapabilities    tonemap.Capabilities
 	HLSToneMapCapabilities func() tonemap.Capabilities
-	// DVRPUStrippable reports whether this source survives the Dolby Vision
-	// RPU strip, which no capability probe can answer. Nil means it does. Lazy
-	// because it runs ffmpeg.
+	// DVRPUStrippable reports whether this particular source survives the
+	// Dolby Vision RPU strip. The registries answer whether the executor
+	// carries the transformation; this answers whether the file does, which
+	// no capability probe can. Nil means "assume it does", preserving the
+	// pre-probe behaviour for callers that cannot run one (the shadow
+	// planner, tests). Lazy for the same reason as the HLS registries: it shells out
+	// to ffmpeg, so it is consulted only once every cheap eligibility gate
+	// has already passed and a strip route is genuinely on the table.
 	DVRPUStrippable func() bool
 	// SubtitleRenditionExecutable reports whether some policy-eligible HLS
 	// video executor can emit an HLS subtitle rendition. Nil means none can.
-	SubtitleRenditionExecutable func() bool
+	// Lazy for the same reason as the HLS registries.
+	SubtitleRenditionExecutable               func() bool
+	OnDemandSubtitleRenditionsExecutable      func() bool
+	RemuxOnDemandSubtitleRenditionsExecutable func() bool
+	CueIndexedSubtitleTracks                  func() *CueIndexedSubtitles
 	// RemuxSubtitleRenditionExecutable is SubtitleRenditionExecutable for an
 	// HLS copy remux, whose executors are chosen under the remux routing
 	// policy and must advertise TransportFeatureHLSRemuxSubtitleRenditionV1.
 	RemuxSubtitleRenditionExecutable func() bool
-	// OnDemandSubtitleRenditionsExecutable and its remux twin report whether
-	// some policy-eligible executor of the delivery serves on-demand
-	// renditions (TransportFeatureHLSOnDemandSubtitleRenditionsV1). Nil means
-	// none can.
-	OnDemandSubtitleRenditionsExecutable      func() bool
-	RemuxOnDemandSubtitleRenditionsExecutable func() bool
-	// CueIndexedSubtitleTracks answers which of EffectiveFile's subtitle
-	// tracks, by container track number, the source's index can read, and in
-	// which file version (CueIndexedSubtitleTracks). Nil, or a nil answer,
-	// means none: the plan keeps the single pipeline rendition. Lazy because
-	// it reads the file.
-	CueIndexedSubtitleTracks func() *CueIndexedSubtitles
-	Now                      time.Time
-	AttemptedKeys            []string
-	AdditionalSubtitles      []SubtitleInventoryEntryV3
-	// SubtitleTrackFacts answers what the server learned about embedded tracks
-	// by reading them, for the native_embedded limitations a client declares.
-	// Nil means nothing is known, which never rules a track out.
-	SubtitleTrackFacts SubtitleTrackFactsV3
+	Now                              time.Time
+	AttemptedKeys                    []string
+	AdditionalSubtitles              []SubtitleInventoryEntryV3
+	ForceSoftwareVideoDecode         bool
+	DecodeAttemptDetail              string
+	// AudioShapeRetry rebuilds the current delivery's audio as a stereo AAC
+	// recipe after the client's audio output failed to initialize on a
+	// surround one. It is set only for the single bounded retry the handler
+	// allows per delivery, and it never changes the delivery itself.
+	AudioShapeRetry bool
+	// AudioInitFailureDetail names the client's audio-output failure when the
+	// attempt's most recent failure was one. The planner uses it to report a
+	// specific terminal instead of a generic adaptation refusal.
+	AudioInitFailureDetail string
 	// LocalNetwork reports that the request came from the server's local
 	// network (streamlocation.Local). False is treated as remote.
 	LocalNetwork bool
+	// DeclaredFactsOnly marks a caller that evaluates a row it will not probe
+	// (the versions check's playability pass). Such a caller cannot turn
+	// incomplete video metadata into a validated route, so a terminal the
+	// declared facts already prove is answered now instead of the retryable
+	// source_metadata_incomplete. A start path leaves it false: its probe may
+	// still complete the route, so it must keep asking for that probe.
+	DeclaredFactsOnly bool
 }
 
 // SourceExecutionMetadataV3 is the immutable source probe snapshot used to
@@ -134,7 +154,6 @@ type SourceExecutionMetadataV3 struct {
 	VideoProgressive           bool
 	VideoWidth                 int
 	VideoHeight                int
-	VideoFrameRate             float64
 	SoftwareVideoDecode        bool
 	DurationSeconds            float64
 	ToneMapSourceKind          tonemap.SourceKind
@@ -152,8 +171,10 @@ func (input PlannerInputV3) dvRPUStrippable() bool {
 	return input.DVRPUStrippable == nil || input.DVRPUStrippable()
 }
 
-// hlsRegistry is the widened local and node registry when provided,
-// otherwise the local one.
+// hlsRegistry resolves the registry HLS deliveries gate on: the widened
+// local∪node registry when provided, otherwise the local one. Callers must
+// keep it behind short-circuits so transformation-free routes never force
+// the lazy producer to run.
 func (input PlannerInputV3) hlsRegistry() *TransformationRegistryV3 {
 	if input.HLSRegistry != nil {
 		if widened := input.HLSRegistry(); widened != nil {
@@ -211,9 +232,13 @@ type PlannerResultV3 struct {
 	TargetAudioBitrateKbps int
 	TargetResolution       string
 	TargetBitrateKbps      int
-	// TranscodePreset carries the frozen live SDR transcode preset when a
-	// durable recipe is thawed for a seek reanchor (or captured at start).
-	TranscodePreset             string
+	// SourceFrameRate and SourceHeight are the probed source video facts a
+	// forced encode needs to keep its GOP aligned with the real frame rate and
+	// to detect a no-op scale. They are frozen into the recipe card, stream
+	// token, and transcode request so a restart reconstructs the same GOP.
+	// Zero means unknown and decodes to the historical 30 fps assumption.
+	SourceFrameRate             float64
+	SourceHeight                int
 	SubtitleTrackIndex          int
 	SubtitleTransportTrackIndex int
 	SubtitleBurnIn              bool
@@ -221,14 +246,8 @@ type PlannerResultV3 struct {
 	// SubtitleRendition emits the selected subtitle as the HLS stream's
 	// subtitle rendition (Plan.Subtitle.HLSRendition): a transcode's, or an
 	// HLS copy remux's.
-	SubtitleRendition bool
-	// SubtitleRenditionTracks, with SubtitleRendition, lists every embedded
-	// text track the stream publishes as an on-demand rendition
-	// (TranscodeOpts.SubtitleRenditionTracks); the inventory rows they come
-	// from carry hls_rendition.
+	SubtitleRendition       bool
 	SubtitleRenditionTracks []SubtitleRenditionTrack
-	// SubtitleRenditionSource is the source version SubtitleRenditionTracks
-	// were chosen from.
 	SubtitleRenditionSource SubtitleRenditionSource
 	// DownloadedSubtitleID comes from the same inventory snapshot used for
 	// planning. Freezing must not re-list a mutable ordinal inventory after the
@@ -244,10 +263,27 @@ type PlannerResultV3 struct {
 	ToneMapRecipeVersion     string
 	ToneMapPreflightRequired bool
 	ToneMapSourceRevision    tonemap.SourceRevision
+	// ToneMapVPPEnabled reports the opt-in VPP tone-map policy frozen into this
+	// plan. The transport turns it into the VPP filter only when the resolved
+	// executor is QSV; see prepareLocalTransportV3.
+	ToneMapVPPEnabled bool
+	// StickyDeliveryKept reports that the planner kept the delivery the session
+	// was already serving via the stickiness retry (see PlannerInputV3.
+	// StickyDelivery). It is false on a fresh start, on a failure recovery, and
+	// whenever the natural plan already matched or the sticky class could not
+	// serve the request. It exists so the handler can log the stickiness
+	// decision where DeliveryChange logging already lives.
+	StickyDeliveryKept bool
+
 	// SettingsDependentRefusal marks a Terminal that a playback setting decided
 	// (4K transcoding, tone mapping). A caller that could not load the settings
 	// planned without them, so it reports such a refusal as temporary.
 	SettingsDependentRefusal bool
+	// RouteDowngrade names the server-side rule that kept a route the client's
+	// own claims would have allowed out of this plan (see
+	// RouteDowngradeUnverifiedContainerV3). Diagnostic only: it is logged next
+	// to decision_reason and is never serialized to a client.
+	RouteDowngrade string
 }
 
 // hlsToneMapCapabilities resolves the lazy pooled inventory when present and
@@ -261,20 +297,835 @@ func (input PlannerInputV3) hlsToneMapCapabilities() tonemap.Capabilities {
 	return input.ToneMapCapabilities
 }
 
-// applyServerBitrateCapV3 folds the administrator's bitrate cap into the
-// request's own cap and reports whether the source must be encoded to fit it.
-func applyServerBitrateCapV3(input *PlannerInputV3, file *models.MediaFile, source SourceDescriptorV3) bool {
-	if input.ServerBitrateCapKbps <= 0 {
-		return false
+// resolvePlanSubtitlePoliciesV3 resolves the selected subtitle for each delivery
+// class, reusing the predecessor plan's degraded outcome when this plan carries
+// the identical selection against the identical effective inventory. The reuse
+// path skips the out-of-range disable (and its warning) entirely: the first plan
+// already recorded it, and nothing about the choice has changed. A changed pick,
+// a changed inventory, or a candidate rotation falls through to the normal
+// per-delivery resolution, so a real switch still behaves exactly as before.
+//
+// The inventory is passed in because it is also the plan's published inventory;
+// computing it once keeps the reuse comparison and the published entry list from
+// ever disagreeing about what this plan offers.
+func resolvePlanSubtitlePoliciesV3(input PlannerInputV3, file *models.MediaFile, inventory []SubtitleInventoryItemV3) (original, progressive, hls SubtitlePolicyResultV3) {
+	if reused, ok := reusedSubtitleDegradeV3(input, file, inventory); ok {
+		// Every delivery class degrades the same out-of-range selection to
+		// subtitles-off, so one reused outcome answers all three.
+		return reused, reused, reused
 	}
-	if requestCapKbps := optionalValueV3(input.Request.BandwidthCapKbps); requestCapKbps == 0 || input.ServerBitrateCapKbps < requestCapKbps {
-		input.Request.BandwidthCapKbps = &input.ServerBitrateCapKbps
+	return ResolveSubtitlePolicyV3(file, input.Request, input.Settings.TranscodeEnabled, DeliveryClassOriginalHTTPV3, input.AdditionalSubtitles, input.AudioTrackIndex, input.SubtitleTrackFacts),
+		ResolveSubtitlePolicyV3(file, input.Request, input.Settings.TranscodeEnabled, DeliveryClassProgressiveV3, input.AdditionalSubtitles, input.AudioTrackIndex, input.SubtitleTrackFacts),
+		ResolveSubtitlePolicyV3(file, input.Request, input.Settings.TranscodeEnabled, DeliveryClassHLSV3, input.AdditionalSubtitles, input.AudioTrackIndex, input.SubtitleTrackFacts)
+}
+
+// PlanPlaybackV3 chooses a playable protocol-v3 route from source and client facts.
+func PlanPlaybackV3(input PlannerInputV3) (result PlannerResultV3) {
+	result = planPlaybackOnceV3(input)
+	if input.StickyDelivery != "" && result.Plan != nil {
+		naturalClass := DeliveryClassV3(result.Plan.Delivery)
+		stickyClass := DeliveryClassV3(input.StickyDelivery)
+		if naturalClass != stickyClass {
+			stickyInput := input
+			stickyInput.DeliveryAllowList = []string{stickyClass}
+			if sticky := planPlaybackOnceV3(stickyInput); sticky.Plan != nil {
+				sticky.StickyDeliveryKept = true
+				result = sticky
+			}
+		}
 	}
-	// The video track rate excludes audio and container overhead. Only a
-	// known total rate can establish that a source-preserving route fits.
-	capKbps := optionalValueV3(input.Request.BandwidthCapKbps)
-	totalBitrateKbps := normalizeBitrateKbpsV3(file.Bitrate)
-	return totalBitrateKbps <= 0 || totalBitrateKbps > capKbps || source.BitrateKbps > capKbps
+	return preferPackagedOverUnverifiedContainerV3(input, result)
+}
+
+// preferPackagedOverUnverifiedContainerV3 re-plans a direct route as a packaged
+// one when the client's container evidence cannot be trusted (see
+// directPlayContainerTrustedV3).
+//
+// The re-plan is a preference, not a prohibition: when no packaged route exists
+// the direct plan is kept, because refusing it would turn a playable file into
+// a terminal. That is the case for a source only the original bytes can carry
+// (a client-managed Dolby Vision profile 7 file, for example). The direct plan
+// also carries the client's own claim, so a client that genuinely plays the
+// container loses nothing when a remux is not what its capabilities allow.
+func preferPackagedOverUnverifiedContainerV3(input PlannerInputV3, direct PlannerResultV3) PlannerResultV3 {
+	if direct.Plan == nil || direct.Plan.Delivery != DeliveryOriginalHTTPV3 {
+		return direct
+	}
+	if directPlayContainerTrustedV3(direct.Plan.Source.Container, input.Request) {
+		return direct
+	}
+	packagedInput := input
+	packagedInput.DeliveryAllowList = packagedDeliveryAllowListV3(input.DeliveryAllowList)
+	if len(packagedInput.DeliveryAllowList) == 0 {
+		// The session's policy admits only direct play, so no packaged route
+		// exists to prefer.
+		return direct
+	}
+	packaged := planPlaybackOnceV3(packagedInput)
+	if packaged.Plan == nil {
+		return direct
+	}
+	packaged.RouteDowngrade = RouteDowngradeUnverifiedContainerV3
+	return packaged
+}
+
+// packagedDeliveryAllowListV3 intersects the packaged delivery classes with the
+// session's policy allow list. An empty result means the policy admits no
+// packaged route.
+func packagedDeliveryAllowListV3(allow []string) []string {
+	packaged := []string{DeliveryClassProgressiveV3, DeliveryClassHLSV3}
+	if len(allow) == 0 {
+		return packaged
+	}
+	intersection := make([]string, 0, len(packaged))
+	for _, class := range packaged {
+		if containsFoldV3(allow, class) {
+			intersection = append(intersection, class)
+		}
+	}
+	return intersection
+}
+
+// planPlaybackOnceV3 chooses the route through the candidate planner. The walk
+// is kept as planPlaybackWalkV3 for the shadow parity test.
+func planPlaybackOnceV3(input PlannerInputV3) PlannerResultV3 {
+	input.Request = restrictRequestDeliveriesV3(input.Request, input.DeliveryAllowList)
+	return PlanPlaybackCandidateV3(input)
+}
+
+func planPlaybackWalkV3(input PlannerInputV3) (result PlannerResultV3) { //nolint:funlen,gocyclo // retained for the shadow parity test
+	// Registered first so it runs last, after any rewrite of the result.
+	defer func() {
+		if result.Plan != nil {
+			result.Plan.ActiveQuality = activeQualityV3(input.Request, *result.Plan)
+		}
+	}()
+	if input.RequestedFile == nil {
+		return terminalPlannerResultV3("source_unavailable", "The requested media source is unavailable.", false)
+	}
+	compatibleRouteExcludedByHistory := false
+	// Enforce the delivery allow list by disabling every class it excludes on a
+	// private copy of the request's delivery map. Every delivery gate reads the
+	// map, so no route can escape the restriction, and the caller's map (which
+	// may be a durable attempt's, aliased into the request) is never mutated.
+	input.Request = restrictRequestDeliveriesV3(input.Request, input.DeliveryAllowList)
+	file := input.EffectiveFile
+	if file == nil {
+		file = input.RequestedFile
+	}
+	// A file ffprobe already rejected has nothing for any route to validate.
+	// Answer before the bitrate-cap wrapper below, which would otherwise
+	// rename the refusal after a policy that has nothing to do with it.
+	if file.ProbeRejected() {
+		return terminalPlannerResultV3(TerminalSourceUnreadableV3, TerminalSourceUnreadableMessageV3, false)
+	}
+	// No route plays an audio track FFmpeg cannot decode: conversion has no
+	// decoder, an MP4 or fMP4 copy has no codec tag, and no client can claim
+	// a codec the probe could not name. Default selection skips such tracks,
+	// so this one was chosen explicitly or the file has no other. Retrying
+	// cannot help; choosing another track can.
+	//
+	// The refusal needs measurement behind it (AudioCodecVerdictSupported). A
+	// declared provider row names its tracks without codec ids, so this gate saw
+	// "an unnamed track was selected" and published a non-retryable codec
+	// verdict about a file nobody had probed. A replan pins the previous plan's
+	// audio index, which is what made the gate reachable at all: the first play
+	// passes index -1 (auto) and the replan passes the resolved index. When the
+	// row has no probe evidence the gate has nothing to say — the same posture
+	// the auto path takes — and a delivery that fails afterwards answers the
+	// retryable transport cause instead of a codec verdict.
+	if input.AudioTrackIndex >= 0 && input.AudioTrackIndex < len(file.AudioTracks) &&
+		AudioCodecVerdictSupported(file) &&
+		!AudioTrackDecodable(file.AudioTracks, input.AudioTrackIndex, file.CodecAudio) {
+		message := TerminalAudioTrackUndecodableMessageV3
+		if !AnyAudioTrackDecodable(file.AudioTracks, file.CodecAudio) {
+			message = TerminalNoDecodableAudioMessageV3
+		}
+		return terminalPlannerResultV3(TerminalAudioConversionUnsupportedV3, message, false)
+	}
+	if input.Now.IsZero() {
+		input.Now = time.Now()
+	}
+	source := SourceDescriptorFromFileV3(file, input.AudioTrackIndex)
+	serverBitrateRequiresEncode := false
+	if input.ServerBitrateCapKbps > 0 {
+		if cap := optionalValueV3(input.Request.BandwidthCapKbps); cap == 0 || input.ServerBitrateCapKbps < cap {
+			input.Request.BandwidthCapKbps = &input.ServerBitrateCapKbps
+		}
+		// The video track rate excludes audio and container overhead. Only a
+		// known total rate can establish that a source-preserving route fits.
+		cap := optionalValueV3(input.Request.BandwidthCapKbps)
+		totalBitrateKbps := normalizeBitrateKbpsV3(file.Bitrate)
+		serverBitrateRequiresEncode = totalBitrateKbps <= 0 || totalBitrateKbps > cap || source.BitrateKbps > cap
+		if serverBitrateRequiresEncode {
+			defer func() {
+				compliant := result.Plan != nil &&
+					(result.PlayMethod == PlayTranscode || file.IsAudioOnly() && result.TranscodeAudio)
+				if result.Terminal != nil || !compliant {
+					// Keep a transient blocker (such as a missing toolchain)
+					// retryable after naming the bitrate limit as the refusal.
+					retryable := result.Terminal != nil && result.Terminal.Retryable
+					result = terminalPlannerResultV3(TerminalBitratePolicyUnavailableV3, "This stream exceeds the server bitrate limit, and no compliant transcoding route is available.", retryable)
+				}
+			}()
+		}
+	}
+	// A source without any video track is audio-only (audiobooks, future
+	// music): the video, HDR, and subtitle-burn gates below have nothing to
+	// gate, and requiring complete video metadata would terminal a perfectly
+	// playable file. It gets its own reduced route family instead.
+	if file.IsAudioOnly() {
+		return planAudioOnlyV3(input, file, source)
+	}
+	// A Dolby Vision row whose base-layer facts the probe has not recorded yet
+	// cannot choose a DV route or a safe tone-map kind. That is unknown
+	// evidence, not proof the client cannot play it: report the retryable
+	// incompleteness so the caller's probe runs and the next plan can take the
+	// DV route this client is capable of. Without this gate the empty tone-map
+	// resolution reads as hdr_transcode_unsupported, which steers the viewer to
+	// an SDR version without ever giving the DV release its chance.
+	if DVProvenancePendingV3(file, source) {
+		return terminalPlannerResultV3WithDetail("source_metadata_incomplete",
+			"The source is missing video metadata required for a validated playback route.",
+			DVProvenancePendingDetailV3(source), true)
+	}
+	// Subtitle renderability is delivery-specific, so every candidate route is
+	// validated against the capabilities of the delivery class that would
+	// execute it. A refusal on original_http must not suppress a viable
+	// progressive or HLS subtitle renderer.
+	subtitleInventory := BuildSubtitleInventoryV3(file, input.AdditionalSubtitles)
+	subtitle, remuxSubtitle, hlsSubtitle := resolvePlanSubtitlePoliciesV3(input, file, subtitleInventory)
+	if subtitle.Terminal != nil && remuxSubtitle.Terminal != nil && hlsSubtitle.Terminal != nil {
+		return PlannerResultV3{Terminal: subtitle.Terminal, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
+	}
+	// Every policy addresses the same selected source track. Preserve that
+	// identity even when the original delivery's refusal carries no selection;
+	// each candidate still applies its own rendering decision and claims.
+	selectedSubtitle := subtitle
+	if selectedSubtitle.Terminal != nil {
+		selectedSubtitle = remuxSubtitle
+		if selectedSubtitle.Terminal != nil {
+			selectedSubtitle = hlsSubtitle
+		}
+	}
+	// A remux route cannot burn subtitles, so it is only viable when its own
+	// delivery can present the selected subtitle without one.
+	originalSubtitleOK := subtitle.Terminal == nil && !subtitle.RequiresBurn
+	remuxSubtitleOK := remuxSubtitle.Terminal == nil && !remuxSubtitle.RequiresBurn
+	hlsRemuxSubtitleOK := hlsSubtitle.Terminal == nil && !hlsSubtitle.RequiresBurn
+	quality := ResolveQualityPolicyV3(input.Request, source)
+	if serverBitrateRequiresEncode {
+		// The quality resolver uses the video track rate to choose an encode
+		// target, which can undercount a source-preserving route's total rate.
+		quality.RequiresTranscode = true
+		quality.PreservesSource = false
+		cap := optionalValueV3(input.Request.BandwidthCapKbps)
+		if quality.BitrateKbps <= 0 {
+			quality.BitrateKbps = cap
+		} else {
+			quality.BitrateKbps = min(quality.BitrateKbps, cap)
+		}
+	}
+	videoOK, videoEvidenceInsufficient := videoEligibleV3(source, input.Request)
+	var high10Quirk *AppliedQuirkV3
+	if !videoOK {
+		if quirk, ok := high10DecodeOverrideV3(source, input.Request); ok {
+			videoOK = true
+			high10Quirk = quirk
+		}
+	}
+	rangeOK, videoClaims := outputRangeEligibleV3(source, input.Request)
+	clientManagedRange := clientManagesOriginalDynamicRangeV3(source, input.Request)
+	dvBaseRoute, dvBaseRange := clientDVBaseLayerFallbackV3(source, input.Request)
+	clientDV8BaseLayerOK := dvBaseRoute != nil
+	originalRangeOK := rangeOK || clientManagedRange || clientDV8BaseLayerOK
+	audioOK, passthrough, audioClaims := audioEligibilityV3(source, input.Request)
+	originalAudioSelectionOK := audioSelectionUsesContainerDefaultV3(file, input.AudioTrackIndex) ||
+		clientSelectsOriginalAudioTrackV3(input.Request)
+	noAudioTrack := source.AudioCodec == "" && (file == nil || len(file.AudioTracks) == 0)
+	if !audioOK && noAudioTrack {
+		// Video-only media has no audio stream to adapt: treating the absence
+		// as an unsupported codec would force a pointless AAC conversion — or
+		// a terminal when conversion is unavailable — on a playable file. An
+		// audio track the probe could not name never reaches this point: the
+		// decodability gate above refuses it.
+		audioOK = true
+		audioClaims.Reason = "no_audio_track"
+	}
+	// Apple AVPlayer clients (tvOS, iOS, macOS) advertise "mkv" in their
+	// container list but AVPlayer cannot play raw Matroska over HTTP progressive.
+	// Detect and correct this before containerOK is evaluated so the planner
+	// selects a remux route instead of returning an unplayable direct stream.
+	// The quirk is recorded on base below, after base is initialized.
+	mkvQuirk, mkvQuirkFired := appleAVPlayerMKVContainerFallback(source, input.Request)
+	effectiveContainers := input.Request.Capabilities.Containers
+	if mkvQuirkFired {
+		effectiveContainers = filterContainersV3(effectiveContainers, "mkv", "matroska")
+	}
+	containerOK := containsFoldV3(effectiveContainers, source.Container)
+	hlsDeliveryOK := deliveryAvailableV3(input.Request, DeliveryClassHLSV3)
+	// DV strip eligibility is split by delivery because progressive proxy nodes
+	// and HLS transcode nodes are different executor pools. Keep each verdict
+	// scoped so one pool cannot authorize a recipe that only the other can run.
+	dvStripEligibleProgressive := false
+	dvStripEligibleHLS := false
+	dvStripPlausible := source.DynamicRange == DynamicRangeDolbyVisionV3 &&
+		clientSupportsHDR10V3(input.Request, source) &&
+		(source.DVProfile == 7 || source.DVProfile == 8 && source.DVBLCompatID == 1)
+	if dvStripPlausible {
+		if deliveryAvailableV3(input.Request, DeliveryClassProgressiveV3) {
+			dvStripEligibleProgressive = canStripDolbyVisionToHDR10V3(source, input.Request, input.progressiveRemuxRegistry())
+		}
+		if hlsDeliveryOK {
+			dvStripEligibleHLS = canStripDolbyVisionToHDR10V3(source, input.Request, input.hlsRemuxRegistry())
+		}
+	}
+	dvStripEligible := dvStripEligibleProgressive || dvStripEligibleHLS
+	// A source whose RPU ffmpeg cannot parse must lose the strip here rather
+	// than at the transport, so that the plan's HDR10 promise, the durable
+	// session's RemuxDVMode and every restart derived from it stay consistent
+	// with what the pipeline can actually produce. Ordered last: the probe
+	// only runs once an executor has been found for a strip this client wants.
+	dvStripUnsupportedBySource := false
+	if dvStripEligible && !input.dvRPUStrippable() {
+		dvStripUnsupportedBySource = true
+		dvStripEligible = false
+		dvStripEligibleProgressive = false
+		dvStripEligibleHLS = false
+	}
+	clientDV81Eligible := canClientTransformDV7ToDV81V3(source, input.Request)
+	serverDV81Eligible := hlsDeliveryOK && canServerConvertDV7ToDV81V3(source, file, input.Request, input.hlsRemuxRegistry)
+	clientHDR10Eligible := canClientTransformDV7ToHDR10V3(source, input.Request)
+	// With the server strip gone, a client that cannot take the source range
+	// (either natively or by managing it itself) and cannot run its own DV
+	// transformation is out of source-preserving routes. Terminate only when no
+	// enabled tone-map route remains either: a validated HDR-to-SDR executor can
+	// still decode the compatible base layer without preserving the Dolby Vision
+	// metadata. Without one, every remaining branch funnels into
+	// planVideoTranscodeV3's hdr_transcode_unsupported, so terminate here
+	// instead — the client is then told the actual cause, a source whose Dolby
+	// Vision metadata cannot be removed, rather than a generic HDR message that
+	// sends the user looking for a missing encoder.
+	if dvStripUnsupportedBySource && !originalRangeOK && !serverDV81Eligible && !clientDV81Eligible && !clientHDR10Eligible {
+		_, _, _, _, toneMapEligible := toneMapRecipeV3(input, source)
+		if !toneMapEligible || !videoTranscodeExecutableV3(input, source) {
+			return terminalPlannerResultV3(TerminalDVConversionUnsupportedV3,
+				"This source's Dolby Vision metadata cannot be removed cleanly, and this device cannot play the source as it is.", false)
+		}
+	}
+
+	base := PlanV3{
+		ProtocolVersion:        ProtocolV3,
+		ExpiresAt:              NewPlanExpiryV3(input.Now),
+		SelectedTracks:         selectedTracksForPlanV3(file, input.AudioTrackIndex, selectedSubtitle),
+		EffectiveRecipe:        recipeFromSourceV3(source),
+		Claims:                 ValidationClaimsV3{Video: videoClaims, Audio: audioClaims, Subtitles: subtitle.Claims},
+		Subtitle:               subtitle.Decision,
+		Transformations:        []TransformationV3{},
+		AppliedQuirks:          []AppliedQuirkV3{},
+		RuntimeCorrections:     []string{},
+		DegradationWarnings:    []DegradationWarningV3{},
+		RequestedMediaFileID:   input.RequestedFile.ID,
+		EffectiveMediaFileID:   file.ID,
+		EffectiveVirtualURI:    effectiveVirtualURIV3(input),
+		VirtualSourceRevision:  virtualSourceRevisionV3(input),
+		Source:                 source,
+		SubtitleFidelityPolicy: subtitlePolicyNameV3(input.Request.SubtitleFidelityPreference),
+		Timeline:               TimelineV3{SourceStartSeconds: floatOrZeroV3(input.Request.StartPosition), PlayerStartSeconds: floatOrZeroV3(input.Request.StartPosition), CanSeekAnywhere: true, SeekRestoration: "player_position"},
+	}
+	base.AvailableQualities = availableQualitiesV3(input, source)
+	for i := range subtitleInventory {
+		if subtitleInventory[i].Source != SubtitleSourceEmbeddedV3 || subtitleInventory[i].Unplayable {
+			continue
+		}
+		if sourceIndex, ok := subtitleInventorySourceIndexV3(file, input.AdditionalSubtitles, subtitleInventory[i].CombinedIndex); ok {
+			ordinal := sourceIndex - len(file.ExternalSubtitles)
+			_, _, native := nativeEmbeddedSubtitleV3(file, input.Request, DeliveryClassOriginalHTTPV3, ordinal, input.AudioTrackIndex, input.SubtitleTrackFacts)
+			subtitleInventory[i].NativeSelectable = native
+		}
+	}
+	base.Subtitle.Inventory = subtitleInventory
+	// Authoritative per-track audio inventory of the effective source; clients
+	// should prefer it over item metadata, which can be stale after a version
+	// fallback rehydrates a different candidate under the same catalog row.
+	base.AudioTracks = audioInventoryV3(file)
+	invStatus := "declared"
+	if file != nil && file.ProbeUpdatedAt != nil {
+		invStatus = "verified"
+	}
+	base.InventoryStatus = invStatus
+	base.InventoryRevision = ComputeInventoryRevisionV3(invStatus, base.AudioTracks, base.Subtitle.Inventory)
+	// The resolver's own provenance for the effective virtual source, distinct
+	// from the coarse stamp-derived status above. Empty for a local source.
+	base.InventoryProvenance = input.InventoryProvenance
+	// An empty subtitle list is only evidence that the file has no subtitles
+	// when the inventory is verified. A plan built from declared metadata (or
+	// from a probe that was deferred, canceled, or failed) has not learned the
+	// file's tracks; publishing its empty list without a word is what made
+	// clients render a complete, empty menu and stop asking. Say so instead,
+	// additively, so a client can keep the menu pending and a pick can be
+	// judged against an inventory that still has a chance to arrive.
+	if len(subtitleInventory) == 0 && base.Claims.Subtitles.Reason == "" &&
+		!subtitleInventoryVerifiedV3(file, input.InventoryProvenance) {
+		base.Claims.Subtitles.Reason = SubtitleReasonInventoryUnavailableV3
+	}
+	base.Claims.Audio.Passthrough = passthrough
+	if mkvQuirkFired {
+		appendAppliedQuirkV3(&base, *mkvQuirk, "")
+	}
+	if subtitle.Degraded {
+		base.DegradationWarnings = append(base.DegradationWarnings, SubtitleTrackUnavailableWarningV3())
+	}
+	if source.DynamicRange == DynamicRangeHDRUnknownV3 && (rangeOK || clientManagedRange) {
+		base.DegradationWarnings = append(base.DegradationWarnings, DegradationWarningV3{
+			Code:    "hdr_range_assumed_hdr10",
+			Message: "The source is flagged HDR without precise range metadata; playback treats it as HDR10 unless the client resolves a more precise presentation.",
+		})
+	}
+	if dvStripUnsupportedBySource {
+		// Say why the HDR10 route this client is capable of was not taken;
+		// otherwise the fallback looks like an unexplained quality drop.
+		base.DegradationWarnings = append(base.DegradationWarnings, DegradationWarningV3{
+			Code:    "dolby_vision_strip_unsupported_by_source",
+			Message: "This source's Dolby Vision metadata cannot be removed cleanly, so the validated HDR10 route is unavailable for it.",
+		})
+	}
+	// Incomplete video metadata normally answers the retryable
+	// source_metadata_incomplete, because a probe can still validate a direct
+	// or copy route. A caller that cannot probe (DeclaredFactsOnly) has no way
+	// to complete it now, and the declared facts can already prove the HDR
+	// terminal: no source-preserving route exists for this client's output and
+	// no HDR transcode recipe is installed. That caller must report the
+	// terminal instead of unknown, or a version picker keeps offering a row
+	// the start refuses (see #469). The start path stays on the retryable
+	// refusal so its probe can still heal the row.
+	if input.DeclaredFactsOnly && !routeVideoMetadataCompleteV3(source) && declaredHDRTerminalV3(input, source, rangeOK, clientManagedRange, clientDV8BaseLayerOK, dvStripEligible, serverDV81Eligible, clientDV81Eligible, clientHDR10Eligible) {
+		return hdrTranscodeUnsupportedTerminalV3(resolveToneMapRecipeV3(input, source, nil))
+	}
+	if !routeVideoMetadataCompleteV3(source) {
+		return terminalPlannerResultV3WithDetail("source_metadata_incomplete", "The source is missing video metadata required for a validated playback route.", routeVideoMetadataGapsDetailV3(source), true)
+	}
+	if !videoOK && videoEvidenceInsufficient {
+		// The client's flat codec lists claim this stream, but its evidence
+		// tier could not validate it for a direct route. Distinguish that from
+		// a device that genuinely cannot play the stream so lower-tier clients
+		// see an actionable degradation instead of a mystery transcode.
+		base.DegradationWarnings = append(base.DegradationWarnings, DegradationWarningV3{
+			Code:    EvidenceInsufficientForDirectV3,
+			Message: "The client's capability evidence tier cannot validate this stream for a direct route; an adapted route is used instead.",
+		})
+	}
+
+	// Automatic quality reductions (device resolution limit, bandwidth
+	// estimate or cap) are best-effort. When the only reason to
+	// transcode is such a reduction, a validated source-preserving route
+	// exists, and the transcode itself cannot execute (HDR sources have no
+	// validated reduced-quality recipe yet, or the client/server lacks the
+	// transcode route entirely), deliver the source at original quality with a
+	// degradation warning instead of refusing playback. Explicit user-selected
+	// rungs keep the existing terminals. A lower version that serves lower
+	// qualities can carry the reduction, so the planner refuses the source and
+	// the handler's alternate-version fallback transcodes that version instead.
+	if input.ServerBitrateCapKbps == 0 && quality.RequiresTranscode && !quality.ExplicitRung && (originalSubtitleOK || remuxSubtitleOK || hlsRemuxSubtitleOK) && videoOK &&
+		(originalRangeOK || dvStripEligible || serverDV81Eligible || clientDV81Eligible || clientHDR10Eligible) &&
+		!videoTranscodeExecutableV3(input, source) && !lowerVersionServesQualitiesV3(input) {
+		warnings := append(quality.Warnings, DegradationWarningV3{
+			Code:    "quality_reduction_unavailable",
+			Message: "Reduced-quality transcoding is unavailable for this source; it is delivered at original quality.",
+		})
+		quality = originalQualityResultV3(source)
+		quality.Warnings = warnings
+	}
+	base.DegradationWarnings = append(base.DegradationWarnings, quality.Warnings...)
+
+	if quality.RequiresTranscode || !videoOK ||
+		(!originalRangeOK && !dvStripEligible && !serverDV81Eligible && !clientDV81Eligible && !clientHDR10Eligible) ||
+		(!originalSubtitleOK && !remuxSubtitleOK && !hlsRemuxSubtitleOK) {
+		reasonOverride := ""
+		if !quality.RequiresTranscode && !videoOK && videoEvidenceInsufficient {
+			// The only reason this route adapts is the evidence tier, not a
+			// negative device fact; name that in the decision and in any
+			// resulting terminal.
+			reasonOverride = EvidenceInsufficientForDirectV3
+		}
+		// True when the burn requirement is the sole disjunct that fired: every
+		// other route condition still permits a source-preserving delivery.
+		subtitleForcedAdaptation := !quality.RequiresTranscode && videoOK &&
+			(originalRangeOK || dvStripEligible || serverDV81Eligible || clientDV81Eligible || clientHDR10Eligible) &&
+			!originalSubtitleOK && !remuxSubtitleOK && !hlsRemuxSubtitleOK
+		return planVideoTranscodeV3(input, base, source, quality, hlsSubtitle, reasonOverride, subtitleForcedAdaptation, compatibleRouteExcludedByHistory)
+	}
+
+	// Profile 7 is normalized on the client against the original range-capable
+	// source. A decoder profile/max-instance claim alone is not proof of native
+	// dual-layer output, so the default Android route mirrors Silo Apple: P8.1
+	// base-layer Dolby Vision first, then same-file HDR10.
+	if source.DVProfile == 7 && quality.PreservesSource && videoOK && containerOK && audioOK && originalAudioSelectionOK && originalSubtitleOK {
+		if clientDV81Eligible {
+			plan := base
+			plan.Delivery = DeliveryOriginalHTTPV3
+			plan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: source.Container, MIMEType: MimeFromExtension(file.FilePath), Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+			plan.DecisionReason = "client_dv7_to_dv81"
+			plan.EffectiveRecipe.DynamicRange = DynamicRangeDolbyVisionV3
+			plan.Claims.Video = VideoClaimsV3{DolbyVision: true, DolbyVisionReason: "client_profile7_to_profile81"}
+			plan.Transformations = append(plan.Transformations, TransformationV3{
+				Name: ClientDV7ToDV81V3, Executor: ExecutorClientV3, RecipeVersion: ClientDVTransformVersionV3,
+				ValidatedClaims: DV7ToDV81ClaimsV3(),
+			})
+			plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+				Code:    "dolby_vision_enhancement_layer_discarded",
+				Message: "Dolby Vision Profile 7 is played as Profile 8.1 base-layer Dolby Vision; enhancement-layer pixel data is discarded.",
+			})
+			finalizePlanIdentityV3(&plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+			if trySelectDeliverablePlanV3(input.Request, DeliveryClassOriginalHTTPV3, plan, input.AttemptedKeys, &compatibleRouteExcludedByHistory) {
+				return PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: subtitle.SelectedIndex, SubtitleTransportTrackIndex: subtitle.TransportIndex, SubtitleCodec: subtitle.Codec, DownloadedSubtitleID: subtitle.DownloadedSubtitleID}
+			}
+		}
+		if clientHDR10Eligible {
+			plan := base
+			plan.Delivery = DeliveryOriginalHTTPV3
+			plan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: source.Container, MIMEType: MimeFromExtension(file.FilePath), Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+			plan.DecisionReason = "client_dv7_to_hdr10"
+			plan.EffectiveRecipe.DynamicRange = DynamicRangeHDR10V3
+			plan.Claims.Video = VideoClaimsV3{HDR10: true}
+			plan.Transformations = append(plan.Transformations, TransformationV3{
+				Name: ClientDV7ToHDR10V3, Executor: ExecutorClientV3, RecipeVersion: ClientDVTransformVersionV3,
+				ValidatedClaims: DV7ToHDR10ClaimsV3(),
+			})
+			plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+				Code:    "dolby_vision_removed",
+				Message: "Dolby Vision Profile 7 is played from the same 4K file as its HDR10 base layer.",
+			})
+			finalizePlanIdentityV3(&plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+			if trySelectDeliverablePlanV3(input.Request, DeliveryClassOriginalHTTPV3, plan, input.AttemptedKeys, &compatibleRouteExcludedByHistory) {
+				return PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: subtitle.SelectedIndex, SubtitleTransportTrackIndex: subtitle.TransportIndex, SubtitleCodec: subtitle.Codec, DownloadedSubtitleID: subtitle.DownloadedSubtitleID}
+			}
+		}
+		if clientManagedRange {
+			plan := base
+			plan.Delivery = DeliveryOriginalHTTPV3
+			plan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: source.Container, MIMEType: MimeFromExtension(file.FilePath), Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+			plan.DecisionReason = decisionReasonClientManagedDynamicRangeV3
+			finalizePlanIdentityV3(&plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+			if trySelectDeliverablePlanV3(input.Request, DeliveryClassOriginalHTTPV3, plan, input.AttemptedKeys, &compatibleRouteExcludedByHistory) {
+				return PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: subtitle.SelectedIndex, SubtitleTransportTrackIndex: subtitle.TransportIndex, SubtitleCodec: subtitle.Codec, DownloadedSubtitleID: subtitle.DownloadedSubtitleID}
+			}
+		}
+	}
+
+	if source.DVProfile != 7 && deliveryAvailableV3(input.Request, DeliveryClassOriginalHTTPV3) && containerOK && videoOK && originalRangeOK && audioOK && originalAudioSelectionOK && quality.PreservesSource && originalSubtitleOK {
+		plan := base
+		plan.Delivery = DeliveryOriginalHTTPV3
+		plan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: source.Container, MIMEType: MimeFromExtension(file.FilePath), Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+		plan.DecisionReason = "validated_original_playback"
+		// A native route always wins when the delivery can actually carry
+		// it. When the original_http capability itself refuses the native
+		// Dolby Vision plan (an HDR10-only executor on a DV-capable output),
+		// fall through to the base-layer route rather than adapting.
+		nativeDeliverable := rangeOK
+		if rangeOK && clientDV8BaseLayerOK {
+			// The probe must carry the same copied-video quirks as the real
+			// native candidate, or its attempt key differs and a replan after
+			// a native failure re-selects native instead of falling through.
+			nativeProbe := plan
+			applyCopiedVideoQuirksV3(&nativeProbe, source, input.Request, high10Quirk)
+			finalizePlanIdentityV3(&nativeProbe, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+			nativeDeliverable = trySelectDeliverablePlanV3(input.Request, DeliveryClassOriginalHTTPV3, nativeProbe, input.AttemptedKeys, &compatibleRouteExcludedByHistory)
+		}
+		switch {
+		case nativeDeliverable:
+		case clientDV8BaseLayerOK:
+			// Same bytes, ordinary decoder, base layer presented. The recipe
+			// names the range that actually reaches the output so the
+			// per-delivery HDR gate below and the attempt key both see the
+			// base range, and the plan never claims Dolby Vision.
+			plan.DecisionReason = dvBaseRoute.decisionReason
+			plan.EffectiveRecipe.DynamicRange = dvBaseRange
+			plan.Claims.Video = VideoClaimsV3{
+				HDR10:             dvBaseRange == DynamicRangeHDR10V3,
+				HLG:               dvBaseRange == DynamicRangeHLGV3,
+				DolbyVision:       false,
+				DolbyVisionReason: dvBaseRoute.dvReason,
+			}
+			plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+				Code:    "dolby_vision_base_layer_only",
+				Message: "This output does not carry Dolby Vision; the file plays unchanged through an " + dvBaseRoute.decoder + " decoder as its " + strings.ToUpper(dvBaseRange) + " base layer and the Dolby Vision metadata is not presented.",
+			})
+		case clientManagedRange:
+			plan.DecisionReason = decisionReasonClientManagedDynamicRangeV3
+		}
+		applyCopiedVideoQuirksV3(&plan, source, input.Request, high10Quirk)
+		finalizePlanIdentityV3(&plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+		if trySelectDeliverablePlanV3(input.Request, DeliveryClassOriginalHTTPV3, plan, input.AttemptedKeys, &compatibleRouteExcludedByHistory) {
+			return PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: subtitle.SelectedIndex, SubtitleTransportTrackIndex: subtitle.TransportIndex, SubtitleCodec: subtitle.Codec, DownloadedSubtitleID: subtitle.DownloadedSubtitleID}
+		}
+	}
+
+	// A remux maps only the base-layer video stream, so dual-layer Profile 7
+	// can never ship as native Dolby Vision here regardless of the client's
+	// decoder claims; its remux recipes are the server's HLS 8.1 conversion
+	// and the validated HDR10 strip.
+	remuxRangeOK := rangeOK && source.DVProfile != 7 || serverDV81Eligible
+	// A copy-unsafe source (H.264 with conflicting in-band PPS) must not take a
+	// video stream-copy route: the avc1/fMP4 segment would desync strict
+	// decoders. Skipping the remux branch drops through to the HLS transcode.
+	if videoOK && !source.VideoCopyUnsafe && (remuxRangeOK || dvStripEligible) && (remuxSubtitleOK || hlsRemuxSubtitleOK) {
+		// A source with more channels than the delivery's ceiling cannot be
+		// copied there even when the codec is supported. Adapt only the audio
+		// so the video stays a copy instead of falling through to a transcode.
+		progressiveChannelLimited := !noAudioTrack && deliveryExceedsMaxChannelsV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, source.AudioChannels)
+		hlsChannelLimited := !noAudioTrack && deliveryExceedsMaxChannelsV3(input.Request, DeliveryClassHLSV3, source.AudioCodec, source.AudioChannels)
+		progressiveDecodesAudio := deliverySupportsAudioClaimV3(input.Request, DeliveryClassProgressiveV3, source.AudioCodec, audioClaims, audioOK)
+		progressiveFitsMP4 := progressiveCopyFitsMP4V3(source.AudioCodec)
+		progressiveCodecAudioOK := noAudioTrack || progressiveFitsMP4 && progressiveDecodesAudio
+		hlsCodecAudioOK := noAudioTrack || hlsNativeAudioCodecV3(source.AudioCodec) &&
+			deliverySupportsAudioClaimV3(input.Request, DeliveryClassHLSV3, source.AudioCodec, audioClaims, audioOK)
+		// AAC frames in Matroska use a millisecond packet clock while each frame
+		// contains 1024 samples. Copying those rounded timestamps into MP4/fMP4
+		// produces real sub-frame gaps and overlaps that Firefox renders as
+		// crackle. Keep video-copy remuxing, but re-encode the selected AAC track
+		// through the versioned timestamp-normalization recipe. Native original
+		// playback above remains byte-for-byte direct play.
+		firefoxAACTimingQuirk, normalizeMatroskaAAC := firefoxMatroskaAACTimingQuirkV3(source, input.Request)
+		progressiveCodecTranscodeAudio := !progressiveCodecAudioOK || normalizeMatroskaAAC
+		progressiveTranscodeAudio := progressiveCodecTranscodeAudio || progressiveChannelLimited
+		hlsCodecTranscodeAudio := !hlsCodecAudioOK || normalizeMatroskaAAC
+		hlsTranscodeAudio := hlsCodecTranscodeAudio || hlsChannelLimited
+		if input.AudioShapeRetry && source.AudioChannels > 2 {
+			// The client's audio output failed on the surround recipe this
+			// delivery built. Rebuild the same delivery's audio as stereo AAC:
+			// keep the video route identical and force the audio conversion
+			// even when the source codec was copyable there.
+			progressiveTranscodeAudio = true
+			hlsTranscodeAudio = true
+		}
+		hlsAudioQuirk, hlsAudioQuirkOK := hlsEAC3AudioCorrectionV3(source, input.Request)
+		// The device quirk owns the conversion of a codec HLS could otherwise
+		// copy, including one that only exceeds the channel ceiling, so its
+		// validated stereo recipe and applied-quirk record are kept.
+		hlsQuirkConvertsAudio := hlsAudioQuirkOK && !hlsCodecTranscodeAudio
+		hlsAACChannels := 0
+		switch {
+		case hlsQuirkConvertsAudio:
+			hlsAACChannels = aacOutputChannelsForPlanV3(input, DeliveryClassHLSV3, source.AudioChannels, false)
+		case hlsTranscodeAudio:
+			// HLS packaging cannot safely copy non-native codecs such as DTS,
+			// TrueHD, or Opus. Preserve surround when adapting those codecs,
+			// and keep as many channels as a channel ceiling allows; a native
+			// codec rejected by the scoped client claim keeps the normal
+			// compatibility downmix policy.
+			hlsAACChannels = aacOutputChannelsForPlanV3(input, DeliveryClassHLSV3, source.AudioChannels, hlsChannelLimited || !hlsNativeAudioCodecV3(source.AudioCodec))
+		}
+		progressiveAudioConvertOK := false
+		if progressiveTranscodeAudio && deliveryAvailableV3(input.Request, DeliveryClassProgressiveV3) {
+			progressiveAudioConvertOK = input.progressiveRemuxRegistry().Available(TransformationAudioToAACV3)
+		}
+		if progressiveCodecTranscodeAudio && hlsCodecTranscodeAudio {
+			// Each delivery consults only its own eligible executor pool. A
+			// progressive proxy may run the conversion without implying that an
+			// HLS transcode node can, and vice versa. A conversion forced only by
+			// a channel ceiling is not terminal: the video transcode below can
+			// still downmix through its own executor pool.
+			audioConvertOK := progressiveAudioConvertOK ||
+				hlsDeliveryOK && input.hlsRemuxRegistry().Available(TransformationAudioToAACV3)
+			// A missing AAC toolchain is the cause only when an eligible remux
+			// delivery actually needs the conversion. Both conversion flags
+			// above are set whenever audio adaptation is required, so the guard
+			// is just "does any remux delivery remain available": when neither
+			// delivery exists the failure is delivery exhaustion, and falling
+			// through reports that real cause instead of a misleading encoder
+			// verdict.
+			if !audioConvertOK && (deliveryAvailableV3(input.Request, DeliveryClassProgressiveV3) || hlsDeliveryOK) {
+				return terminalPlannerResultV3(TerminalAudioConversionUnsupportedV3, "The required validated AAC conversion toolchain is unavailable.", true)
+			}
+		}
+		// Native Dolby Vision and the HDR10 strip are separate remux recipes. A
+		// Profile 8.1 source the output can take natively tries native DV
+		// first; once every native-DV remux has been attempted on this output
+		// route, the strip is the next source-preserving recipe, ahead of any
+		// transcode. Profile 7 and outputs without the source range only ever
+		// take the strip, after the server's HLS 8.1 conversion when the output
+		// takes Profile 8.1.
+		var dvModes []dvRemuxModeV3
+		if serverDV81Eligible {
+			dvModes = append(dvModes, dvRemuxDV81V3)
+		}
+		// A Profile 7 copy is never preserved as-is: it would carry the
+		// enhancement layer and Profile 7 RPUs to a client that cannot take them.
+		if source.DVProfile != 7 && (rangeOK || !dvStripEligible) {
+			dvModes = append(dvModes, dvRemuxPreserveV3)
+		}
+		if dvStripEligible {
+			dvModes = append(dvModes, dvRemuxStripV3)
+		}
+		hlsAudioConversionUnavailable := ""
+		for _, dvMode := range dvModes {
+			dvStrip, dv81 := dvMode == dvRemuxStripV3, dvMode == dvRemuxDV81V3
+			hlsTranscodeAudio := hlsTranscodeAudio
+			remuxBase := cloneRemuxPlanCandidateV3(base)
+			if dv81 {
+				remuxBase.Transformations = append(remuxBase.Transformations, TransformationV3{Name: TransformationServerDV7DV81V3, Executor: ExecutorServerV3, RecipeVersion: TransformationServerDV7DV81RecipeVersionV3, ValidatedClaims: DV7ToDV81ClaimsV3()})
+				remuxBase.EffectiveRecipe.DynamicRange = DynamicRangeDolbyVisionV3
+				remuxBase.Claims.Video = VideoClaimsV3{DolbyVision: true, DolbyVisionReason: "server_profile7_to_profile81"}
+				remuxBase.DegradationWarnings = append(remuxBase.DegradationWarnings, DegradationWarningV3{Code: "dolby_vision_enhancement_layer_discarded", Message: "Dolby Vision Profile 7 is converted to Profile 8.1 base-layer Dolby Vision; enhancement-layer pixel data is discarded."})
+			}
+			if dvStrip {
+				remuxBase.Transformations = append(remuxBase.Transformations, TransformationV3{Name: TransformationServerDV7HDR10V3, Executor: ExecutorServerV3, RecipeVersion: TransformationServerDV7HDR10RecipeVersionV3, ValidatedClaims: DV7ToHDR10ClaimsV3()})
+				remuxBase.EffectiveRecipe.DynamicRange = DynamicRangeHDR10V3
+				remuxBase.Claims.Video = VideoClaimsV3{HDR10: true}
+				remuxBase.DegradationWarnings = append(remuxBase.DegradationWarnings, DegradationWarningV3{Code: "dolby_vision_removed", Message: "Dolby Vision metadata is removed and the validated HDR10 base layer is preserved."})
+			}
+
+			progressivePlan := cloneRemuxPlanCandidateV3(remuxBase)
+			progressivePlan.Delivery = DeliveryRemuxProgressiveV3
+			progressivePlan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: containerMP4V3, MIMEType: mimeVideoMP4V3, Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+			progressivePlan.DecisionReason = decisionReasonContainerNormalizationV3
+			progressiveAudioChannels := 0
+			if progressiveTranscodeAudio && progressiveAudioConvertOK {
+				// A codec the client decodes but MP4 cannot carry keeps its
+				// surround, as many channels as a ceiling allows.
+				progressiveAudioChannels = aacOutputChannelsForPlanV3(input, DeliveryClassProgressiveV3, source.AudioChannels,
+					progressiveChannelLimited || progressiveDecodesAudio && !progressiveFitsMP4)
+				progressivePlan.EffectiveRecipe.AudioCodec = audioCodecAACV3
+				progressivePlan.EffectiveRecipe.AudioChannels = intPointerV3(progressiveAudioChannels)
+				progressivePlan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(progressiveAudioChannels)
+				progressivePlan.Claims.Audio = AudioClaimsV3{Codec: audioCodecAACV3, Reason: serverAudioAdaptationReasonV3}
+				progressivePlan.Transformations = append(progressivePlan.Transformations, TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}})
+				progressivePlan.DegradationWarnings = append(progressivePlan.DegradationWarnings, DegradationWarningV3{Code: degradationAudioConvertedV3, Message: fmt.Sprintf("The selected audio track is converted to AAC %s.", audioLayoutForChannelsV3(progressiveAudioChannels))})
+				progressivePlan.DecisionReason = decisionReasonAudioAdaptationV3
+			}
+			if normalizeMatroskaAAC {
+				appendAppliedQuirkV3(&progressivePlan, *firefoxAACTimingQuirk, "")
+			}
+			if !dvStrip && !dv81 {
+				applyCopiedVideoQuirksV3(&progressivePlan, source, input.Request, high10Quirk)
+			}
+			progressiveExecutable := (!progressiveTranscodeAudio || progressiveAudioConvertOK) && (!dvStrip || dvStripEligibleProgressive) && !dv81
+			tryProgressive := func() (PlannerResultV3, bool) {
+				if !remuxSubtitleOK || !progressiveExecutable || progressiveTranscodeAudio && !audioRemuxFitsServerCapV3(input, file, progressiveAudioChannels) {
+					return PlannerResultV3{}, false
+				}
+				candidate := cloneRemuxPlanCandidateV3(progressivePlan)
+				applySubtitleDecisionV3(&candidate, remuxSubtitle.Decision)
+				candidate.Claims.Subtitles = remuxSubtitle.Claims
+				finalizePlanIdentityV3(&candidate, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+				if trySelectDeliverablePlanV3(input.Request, DeliveryClassProgressiveV3, candidate, input.AttemptedKeys, &compatibleRouteExcludedByHistory) {
+					return PlannerResultV3{Plan: &candidate, PlayMethod: PlayRemux, TranscodeAudio: progressiveTranscodeAudio, RemuxResumeLeadingPictureDrop: firefoxMacOSHEVCResumeLeadingPictureDropV3(source, input.Request), TargetAudioCodec: candidate.EffectiveRecipe.AudioCodec, SourceAudioChannels: stereoDownmixSourceChannelsV3(source.AudioChannels, progressiveAudioChannels, progressiveTranscodeAudio), TargetAudioChannels: progressiveAudioChannels, SubtitleTrackIndex: remuxSubtitle.SelectedIndex, SubtitleTransportTrackIndex: remuxSubtitle.TransportIndex, SubtitleCodec: remuxSubtitle.Codec, DownloadedSubtitleID: remuxSubtitle.DownloadedSubtitleID}, true
+				}
+				return PlannerResultV3{}, false
+			}
+			progressiveFirst := !progressiveTranscodeAudio || hlsTranscodeAudio || hlsAudioQuirkOK
+			if progressiveFirst {
+				if result, ok := tryProgressive(); ok {
+					return result
+				}
+			}
+			hlsRouteOK := deliveryAvailableV3(input.Request, DeliveryClassHLSV3) && hlsRemuxSubtitleOK && (!dvStrip || dvStripEligibleHLS) && (!hlsTranscodeAudio && !hlsAudioQuirkOK || audioRemuxFitsServerCapV3(input, file, hlsAACChannels))
+			if hlsRouteOK && (hlsTranscodeAudio || hlsAudioQuirkOK) && !input.hlsRemuxRegistry().Available(TransformationAudioToAACV3) {
+				// HLS needs an AAC conversion that no HLS executor offers. Skip
+				// only this route: a later recipe (the Dolby Vision HDR10 strip)
+				// may still play over progressive. The terminal is reported once
+				// every remux recipe is exhausted.
+				hlsRouteOK = false
+				switch {
+				case hlsQuirkConvertsAudio:
+					hlsAudioConversionUnavailable = "The device-specific HLS route requires the validated AAC conversion toolchain."
+				case hlsCodecTranscodeAudio:
+					hlsAudioConversionUnavailable = "The HLS route requires the validated AAC conversion toolchain."
+				}
+			}
+			if hlsRouteOK {
+				plan := cloneRemuxPlanCandidateV3(remuxBase)
+				plan.Delivery = DeliveryRemuxHLSV3
+				plan.Stream = StreamV3{Protocol: StreamHLSV3, Container: containerHLSV3, MIMEType: "application/vnd.apple.mpegurl", Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+				if deliverySupportsFeatureV3(input.Request, DeliveryClassHLSV3, FeatureHLSCopyMPEGTSV3) &&
+					HLSCopyFitsMPEGTS(source.VideoCodec, "") {
+					// HLS carries only H.264 and HEVC in MPEG-TS; other copied
+					// codecs keep fMP4. MPEG-TS has no sample entry; the
+					// executor still keeps a preserved Dolby Vision
+					// configuration (see videoSampleEntryForPlanV3).
+					plan.EffectiveRecipe.SegmentContainer = SegmentContainerMPEGTSV3
+				} else {
+					plan.EffectiveRecipe.VideoSampleEntry = hlsVideoSampleEntryV3(source, input.Request, dvStrip || dv81)
+				}
+				hlsAudioChannels := 0
+				if hlsTranscodeAudio && !hlsQuirkConvertsAudio {
+					hlsAudioChannels = hlsAACChannels
+					plan.EffectiveRecipe.AudioCodec = audioCodecAACV3
+					plan.EffectiveRecipe.AudioChannels = intPointerV3(hlsAudioChannels)
+					plan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(hlsAudioChannels)
+					plan.Claims.Audio = AudioClaimsV3{Codec: audioCodecAACV3, Reason: hlsAudioAdaptationReasonV3}
+					plan.Transformations = append(plan.Transformations, TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}})
+					message := "The selected audio track is converted to AAC for HLS delivery."
+					if !hlsCodecTranscodeAudio {
+						message = fmt.Sprintf("The selected audio track is converted to AAC %s to fit this output's channel limit.", audioLayoutForChannelsV3(hlsAudioChannels))
+					}
+					plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: degradationAudioConvertedV3, Message: message})
+				}
+				if normalizeMatroskaAAC {
+					appendAppliedQuirkV3(&plan, *firefoxAACTimingQuirk, "")
+				}
+				if hlsQuirkConvertsAudio {
+					hlsTranscodeAudio = true
+					hlsAudioChannels = hlsAACChannels
+					plan.EffectiveRecipe.AudioCodec = audioCodecAACV3
+					plan.EffectiveRecipe.AudioChannels = intPointerV3(hlsAudioChannels)
+					plan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(hlsAudioChannels)
+					plan.Claims.Audio = AudioClaimsV3{Codec: audioCodecAACV3, Reason: "device_hls_audio_adaptation"}
+					plan.Transformations = append(plan.Transformations, TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}})
+					plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: degradationAudioConvertedV3, Message: fmt.Sprintf("The selected audio track is converted to AAC %s for this device's HLS route.", audioLayoutForChannelsV3(hlsAudioChannels))})
+					appendAppliedQuirkV3(&plan, *hlsAudioQuirk, "")
+				}
+				if !dvStrip && !dv81 {
+					applyCopiedVideoQuirksV3(&plan, source, input.Request, high10Quirk)
+				}
+				if hlsTranscodeAudio {
+					plan.DecisionReason = hlsAudioAdaptationReasonV3
+				} else {
+					plan.DecisionReason = "hls_packaging_required"
+				}
+				applySubtitleDecisionV3(&plan, hlsSubtitle.Decision)
+				plan.Claims.Subtitles = hlsSubtitle.Claims
+				finalizePlanIdentityV3(&plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+				renditions := applyHLSSubtitleRenditionsV3(input, &plan, hlsSubtitle, true)
+				subtitleRendition := renditions.carried
+				if deliverySupportsPlanV3(input.Request, DeliveryClassHLSV3, plan) && !planAttemptedV3(plan, input.Request.ClientPlaybackContext.Output.OutputContextID, input.AttemptedKeys) {
+					targetAudio := codecCopyV3
+					if hlsTranscodeAudio {
+						targetAudio = audioCodecAACV3
+					}
+					return PlannerResultV3{SubtitleRendition: subtitleRendition, SubtitleRenditionTracks: renditions.tracks, SubtitleRenditionSource: renditions.source, Plan: &plan, PlayMethod: PlayRemux, TranscodeAudio: hlsTranscodeAudio, TargetVideoCodec: codecCopyV3, TargetAudioCodec: targetAudio, SourceAudioChannels: stereoDownmixSourceChannelsV3(source.AudioChannels, hlsAudioChannels, hlsTranscodeAudio), TargetAudioChannels: hlsAudioChannels, TargetResolution: resolutionLabelV3(source.Height), TargetBitrateKbps: source.BitrateKbps, SubtitleTrackIndex: hlsSubtitle.SelectedIndex, SubtitleTransportTrackIndex: hlsSubtitle.TransportIndex, SubtitleCodec: hlsSubtitle.Codec, DownloadedSubtitleID: hlsSubtitle.DownloadedSubtitleID}
+				}
+			}
+			if !progressiveFirst {
+				if result, ok := tryProgressive(); ok {
+					return result
+				}
+			}
+		}
+		if hlsAudioConversionUnavailable != "" {
+			return terminalPlannerResultV3(TerminalAudioConversionUnsupportedV3, hlsAudioConversionUnavailable, true)
+		}
+		if input.ServerBitrateCapKbps > 0 && (progressiveTranscodeAudio || hlsTranscodeAudio || hlsAudioQuirkOK) {
+			// The audio-converting remux could not prove it stays inside the cap
+			// (or was already attempted). Encode both tracks with an explicit
+			// budget.
+			return planVideoTranscodeV3(input, base, source, quality, hlsSubtitle, "", false, compatibleRouteExcludedByHistory)
+		}
+	}
+	if deliveryAvailableV3(input.Request, DeliveryClassHLSV3) {
+		return planVideoTranscodeV3(input, base, source, quality, hlsSubtitle, "copy_routes_exhausted", false, compatibleRouteExcludedByHistory)
+	}
+
+	if input.AudioInitFailureDetail != "" {
+		// The attempt's most recent failure was the device's audio output
+		// failing to initialize, and no recipe survived the ladder. Name that
+		// cause instead of the generic route refusal, and stay retryable: a
+		// different audio track or device output setting can make the same
+		// source play. The detail carries the client's own failing code.
+		return terminalPlannerResultV3WithDetail(TerminalAudioOutputUnsupportedV3, TerminalAudioOutputUnsupportedMessageV3, input.AudioInitFailureDetail, true)
+	}
+	return terminalPlannerResultV3("adaptation_unavailable", "No validated playback route is available for this source and output route.", false)
 }
 
 // Native HLS consumers use hvc1/dvh1 byte recipes. Web MediaSource clients
@@ -294,15 +1145,6 @@ func hlsVideoSampleEntryV3(source SourceDescriptorV3, request StartRequestV3, dv
 	return VideoSampleEntryHVC1
 }
 
-// availableQualitiesV3 publishes the server ladder rungs a client could
-// request for this source through a quality_change replan. The source rung is
-// always present; transcode rungs are listed below the source resolution class,
-// and at the same class when they reduce bitrate, only when the cheap transcode
-// gates pass. Registry availability is deliberately not consulted: it can
-// trigger lazy node-capability fetches, which source-preserving starts must
-// never pay for, and a rung whose toolchain is missing degrades to a retryable
-// terminal at replan time. A 4K version that may not be transcoded publishes
-// the qualities its lower-resolution version serves instead.
 func availableQualitiesV3(input PlannerInputV3, source SourceDescriptorV3) []AvailableQualityV3 {
 	if lowerVersionServesQualitiesV3(input) {
 		return lowerVersionQualitiesV3(input)
@@ -325,16 +1167,12 @@ func activeQualityV3(request StartRequestV3, plan PlanV3) string {
 	playsLowerVersion := !encodes && plan.EffectiveMediaFileID != plan.RequestedMediaFileID
 	width, height := optionalValueV3(plan.EffectiveRecipe.Width), optionalValueV3(plan.EffectiveRecipe.Height)
 	class := ladderClassForSize(width, height)
-	bitrate := optionalValueV3(plan.EffectiveRecipe.BitrateKbps)
-	// The ladder stops at 480p. Only switch to the extra 360p menu
-	// entry when its rate matches too. At 600 kbps a decoder can limit
-	// a 480p choice to 640x360 and still leave 360p as a lower choice.
+	// The menu reaches 360p even though the automatic ladder stops at 480p.
 	if encodes && width > 0 && height > 0 && width <= 640 && height <= 360 &&
 		(plan.Source.Width > 640 || plan.Source.Height > 360) {
-		if rung, ok := ladderRungForLabelV3(QualityRung360pV3); ok && bitrate == rung.BitrateKbps {
-			class = rung.Height
-		}
+		class = 360
 	}
+	bitrate := optionalValueV3(plan.EffectiveRecipe.BitrateKbps)
 	delivered := func(quality AvailableQualityV3) bool {
 		if _, rung := ladderRungForLabelV3(quality.Label); rung {
 			return encodes && class > 0 && quality.Height == class && quality.BitrateKbps == bitrate
@@ -390,9 +1228,8 @@ type LowerVersionV3 struct {
 // another version. A lower quality on the 4K source is then refused with
 // no_alternate_version, and the handler's alternate-version fallback plays
 // the lower version: unchanged when the quality fits it, transcoded when the
-// quality is lower still. Without HLS or server transcoding the menu stays as
-// it was. A viewer who may not transcode keeps this menu: its plain lower
-// version entry plays that version as it is.
+// quality is lower still. Without HLS or transcoding the 4K source is refused
+// for a reason the fallback does not act on, so the menu stays as it was.
 func lowerVersionServesQualitiesV3(input PlannerInputV3) bool {
 	return input.LowerVersion != nil && (!input.Settings.Allow4KTranscode || input.Settings.PreferLowerVersionTranscode) &&
 		input.Settings.TranscodeEnabled && deliveryAvailableV3(input.Request, DeliveryClassHLSV3)
@@ -467,7 +1304,7 @@ func transcodeRungsV3(input PlannerInputV3, file *models.MediaFile, source Sourc
 		// probe metadata cannot prove that any advertised rung avoids upscaling.
 		return nil
 	}
-	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) || !input.Settings.transcodes() {
+	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) || !input.Settings.TranscodeEnabled || input.Settings.ViewerTranscodeDisabled {
 		return nil
 	}
 	if is4KSourceV3(file, source) && !input.Settings.Allow4KTranscode {
@@ -523,6 +1360,117 @@ const (
 	decisionReasonClientDV10BaseLayerV3 = "client_dv10_base_layer"
 )
 
+// planAudioOnlyV3 plans sources without a video track (audiobooks, music).
+// The route family is deliberately small: the original container over
+// progressive HTTP when the client decodes the audio codec, otherwise a
+// progressive AAC conversion remux. Video, HDR, quality-ladder, and
+// subtitle-burn gates do not apply.
+func planAudioOnlyV3(input PlannerInputV3, file *models.MediaFile, source SourceDescriptorV3) PlannerResultV3 {
+	request := input.Request
+	audioOK, _, audioClaims := audioEligibilityV3(source, request)
+	originalAudioSelectionOK := audioSelectionUsesContainerDefaultV3(file, input.AudioTrackIndex) ||
+		clientSelectsOriginalAudioTrackV3(request)
+	bandwidthCapKbps := optionalValueV3(request.BandwidthCapKbps)
+	bandwidthCapExceeded := bandwidthCapKbps > 0 && (source.BitrateKbps > bandwidthCapKbps || input.ServerBitrateCapKbps > 0 && source.BitrateKbps <= 0)
+	if source.AudioCodec == "" {
+		// A file with neither a video track nor a probed audio codec has no
+		// stream the planner can validate a route for.
+		return terminalPlannerResultV3("source_metadata_incomplete", "The source is missing audio metadata required for a validated playback route.", true)
+	}
+	base := PlanV3{
+		ProtocolVersion: ProtocolV3,
+		ExpiresAt:       NewPlanExpiryV3(input.Now),
+		SelectedTracks:  selectedTracksForPlanV3(file, input.AudioTrackIndex, SubtitlePolicyResultV3{SelectedIndex: -1, TransportIndex: -1}),
+		EffectiveRecipe: recipeFromSourceV3(source),
+		Claims:          ValidationClaimsV3{Audio: audioClaims},
+		// Audio-only routes bypass every subtitle gate, so the inventory is
+		// empty rather than a list of tracks no route on this plan can deliver.
+		Subtitle: SubtitleDecisionV3{Mode: SubtitleOffV3, Inventory: []SubtitleInventoryItemV3{}},
+		// The audio inventory is the effective source's probed tracks, exactly
+		// as on video plans: clients render the audio menu from it rather than
+		// from item metadata that can be stale after a version fallback.
+		AudioTracks:            audioInventoryV3(file),
+		Transformations:        []TransformationV3{},
+		AppliedQuirks:          []AppliedQuirkV3{},
+		RuntimeCorrections:     []string{},
+		AvailableQualities:     audioAvailableQualitiesV3(source),
+		DegradationWarnings:    []DegradationWarningV3{},
+		RequestedMediaFileID:   input.RequestedFile.ID,
+		EffectiveMediaFileID:   file.ID,
+		EffectiveVirtualURI:    effectiveVirtualURIV3(input),
+		VirtualSourceRevision:  virtualSourceRevisionV3(input),
+		InventoryProvenance:    input.InventoryProvenance,
+		Source:                 source,
+		SubtitleFidelityPolicy: subtitlePolicyNameV3(request.SubtitleFidelityPreference),
+		Timeline:               TimelineV3{SourceStartSeconds: floatOrZeroV3(request.StartPosition), PlayerStartSeconds: floatOrZeroV3(request.StartPosition), CanSeekAnywhere: true, SeekRestoration: "player_position"},
+	}
+	containerOK := containsFoldV3(request.Capabilities.Containers, source.Container)
+	if audioOK && containerOK && !bandwidthCapExceeded && originalAudioSelectionOK && deliveryAvailableV3(request, DeliveryClassOriginalHTTPV3) {
+		plan := base
+		plan.Delivery = DeliveryOriginalHTTPV3
+		plan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: source.Container, MIMEType: MimeFromExtension(file.FilePath), Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+		plan.DecisionReason = "validated_original_playback"
+		finalizePlanIdentityV3(&plan, request.PlaybackAttemptID, request.ClientPlaybackContext.Output.OutputContextID)
+		if deliverySupportsPlanV3(request, DeliveryClassOriginalHTTPV3, plan) && !planAttemptedV3(plan, request.ClientPlaybackContext.Output.OutputContextID, input.AttemptedKeys) {
+			return PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
+		}
+	}
+	if !deliveryAvailableV3(request, DeliveryClassProgressiveV3) {
+		return terminalPlannerResultV3("adaptation_unavailable", "No validated playback route is available for this audio source.", false)
+	}
+	transcodeAudio := !audioOK || bandwidthCapExceeded
+	var progressiveRegistry *TransformationRegistryV3
+	if transcodeAudio {
+		progressiveRegistry = input.progressiveRemuxRegistry()
+		if progressiveRegistry == nil || !progressiveRegistry.Available(TransformationAudioToAACV3) {
+			return terminalPlannerResultV3(TerminalAudioConversionUnsupportedV3, "The required validated AAC conversion toolchain is unavailable.", true)
+		}
+	}
+	plan := base
+	plan.Delivery = DeliveryRemuxProgressiveV3
+	// The remux muxes an audio-only fMP4, so the plan must promise audio/mp4:
+	// a declared-tier client probes the advertised MIME with isTypeSupported
+	// before it will attach a source buffer, and "video/mp4" with no video
+	// track is exactly the mismatch that makes that probe lie.
+	plan.Stream = StreamV3{Protocol: StreamHTTPProgressiveV3, Container: containerMP4V3, MIMEType: AudioOnlyRemuxMIMEV3, Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+	plan.DecisionReason = decisionReasonContainerNormalizationV3
+	targetAudioChannels := audioOnlyAACOutputChannelsV3(request, source)
+	targetAudioBitrateKbps := 0
+	if transcodeAudio {
+		targetAudioBitrateKbps = audioOnlyAACBitrateKbpsV3(bandwidthCapKbps)
+		if input.ServerBitrateCapKbps > 0 {
+			targetAudioBitrateKbps = min(targetAudioBitrateKbps, input.ServerBitrateCapKbps*95/100)
+			if targetAudioBitrateKbps < 32 {
+				return terminalPlannerResultV3(TerminalBitratePolicyUnavailableV3, "The server bitrate limit is too low for a playable audio stream.", false)
+			}
+		}
+		applyAudioOnlyAACConversionV3(&plan, targetAudioChannels, targetAudioBitrateKbps, bandwidthCapExceeded)
+	} else if !deliverySupportsPlanV3(request, DeliveryClassProgressiveV3, plan) {
+		progressiveRegistry = input.progressiveRemuxRegistry()
+		if progressiveRegistry != nil && progressiveRegistry.Available(TransformationAudioToAACV3) {
+			converted := plan
+			targetAudioBitrateKbps = audioOnlyAACBitrateKbpsV3(bandwidthCapKbps)
+			applyAudioOnlyAACConversionV3(&converted, targetAudioChannels, targetAudioBitrateKbps, false)
+			if deliverySupportsPlanV3(request, DeliveryClassProgressiveV3, converted) {
+				plan = converted
+				transcodeAudio = true
+			}
+		}
+	}
+	if !deliverySupportsPlanV3(request, DeliveryClassProgressiveV3, plan) {
+		return terminalPlannerResultV3("adaptation_unavailable", "The progressive delivery cannot decode the planned audio recipe.", false)
+	}
+	finalizePlanIdentityV3(&plan, request.PlaybackAttemptID, request.ClientPlaybackContext.Output.OutputContextID)
+	if planAttemptedV3(plan, request.ClientPlaybackContext.Output.OutputContextID, input.AttemptedKeys) {
+		return terminalPlannerResultV3("adaptation_exhausted", "All compatible playback recipes have already failed for this output route.", false)
+	}
+	if !transcodeAudio {
+		targetAudioChannels = 0
+		targetAudioBitrateKbps = 0
+	}
+	return PlannerResultV3{Plan: &plan, PlayMethod: PlayRemux, TranscodeAudio: transcodeAudio, TargetAudioCodec: plan.EffectiveRecipe.AudioCodec, SourceAudioChannels: stereoDownmixSourceChannelsV3(source.AudioChannels, targetAudioChannels, transcodeAudio), TargetAudioChannels: targetAudioChannels, TargetAudioBitrateKbps: targetAudioBitrateKbps, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
+}
+
 func stereoDownmixSourceChannelsV3(sourceChannels, targetChannels int, transcodeAudio bool) int {
 	if !transcodeAudio || sourceChannels <= 2 || (targetChannels != 0 && targetChannels != 2) {
 		return 0
@@ -553,6 +1501,16 @@ func aacOutputChannelsV3(request StartRequestV3, deliveryClass string, sourceCha
 		return 1
 	}
 	return 2
+}
+
+// aacOutputChannelsForPlanV3 is aacOutputChannelsV3 with the audio-shape
+// recovery applied: a delivery whose surround recipe failed to initialize is
+// re-planned as stereo, which every AAC decoder accepts.
+func aacOutputChannelsForPlanV3(input PlannerInputV3, deliveryClass string, sourceChannels int, preserveSurround bool) int {
+	if input.AudioShapeRetry {
+		preserveSurround = false
+	}
+	return aacOutputChannelsV3(input.Request, deliveryClass, sourceChannels, preserveSurround)
 }
 
 func audioLayoutForChannelsV3(channels int) string {
@@ -595,11 +1553,682 @@ func applyAudioOnlyAACConversionV3(plan *PlanV3, targetChannels, targetBitrateKb
 	}
 }
 
+// targetVideoSelectionV3 describes the video encoder a server transcode will
+// emit: the codec exposed on the plan, and the transformation/claim identity
+// that matches it.
+type targetVideoSelectionV3 struct {
+	codec          string
+	transformation string
+	recipeVersion  string
+	claim          string
+	// h264Quality preserves the decoder-bounded fallback when an attempted
+	// HEVC rendition is downgraded without re-running codec selection.
+	h264Quality      QualityResultV3
+	audioChannels    int
+	audioBitrateKbps int
+}
+
+// targetVideoPreferencesV3 is the encoder preference order. AV1 and HEVC are
+// upgrades the planner may only take when the client declares hardware decode
+// and the installed encoder advertises the matching transformation; H.264 is
+// the floor that must always remain available.
+var targetVideoPreferencesV3 = []targetVideoSelectionV3{
+	{codec: TargetVideoCodecAV1V3, transformation: TransformationVideoToAV1V3, recipeVersion: TransformationVideoToAV1RecipeVersionV3, claim: ClaimAV1DecodeV3},
+	{codec: TargetVideoCodecHEVCV3, transformation: TransformationVideoToHEVCV3, recipeVersion: TransformationVideoToHEVCRecipeVersionV3, claim: ClaimHEVCDecodeV3},
+}
+
+var targetVideoFloorV3 = targetVideoSelectionV3{codec: TargetVideoCodecH264V3, transformation: TransformationVideoToH264V3, recipeVersion: TransformationVideoToH264RecipeVersionV3, claim: ClaimH264DecodeV3}
+
+// targetVideoBurnInPreferencesV3 is the burn-in encoder order: H.264 first,
+// then HEVC, then AV1 only as a last resort. A burn-in encode runs overlays and
+// often a tone-map on top of the encode, so the slowest hardware encoder on the
+// box (AV1) must not be chosen when a realtime-safe H.264/HEVC path exists.
+var targetVideoBurnInPreferencesV3 = []targetVideoSelectionV3{
+	targetVideoFloorV3,
+	{codec: TargetVideoCodecHEVCV3, transformation: TransformationVideoToHEVCV3, recipeVersion: TransformationVideoToHEVCRecipeVersionV3, claim: ClaimHEVCDecodeV3},
+	{codec: TargetVideoCodecAV1V3, transformation: TransformationVideoToAV1V3, recipeVersion: TransformationVideoToAV1RecipeVersionV3, claim: ClaimAV1DecodeV3},
+}
+
+// selectTargetVideoCodecV3 chooses the HLS video encoder from the client's
+// declared hardware codecs. AV1 and HEVC are eligible only when the client
+// lists the codec as hardware-decodable, the HLS delivery accepts it, and the
+// registry advertises the matching encoder transformation. Missing or
+// unknown capabilities fall through to the H.264 floor.
+func selectTargetVideoCodecV3(input PlannerInputV3, registry *TransformationRegistryV3) (targetVideoSelectionV3, bool) {
+	return selectTargetVideoCodecForV3(input, registry, false)
+}
+
+// selectBurnInTargetVideoCodecV3 is selectTargetVideoCodecV3 for a plan that
+// must burn subtitles into the video: the ordered preferences put H.264 ahead
+// of the codecs ordinary selection would prefer.
+func selectBurnInTargetVideoCodecV3(input PlannerInputV3, registry *TransformationRegistryV3) (targetVideoSelectionV3, bool) {
+	return selectTargetVideoCodecForV3(input, registry, true)
+}
+
+func selectTargetVideoCodecForV3(input PlannerInputV3, registry *TransformationRegistryV3, burnIn bool) (targetVideoSelectionV3, bool) {
+	if registry == nil {
+		return targetVideoSelectionV3{}, false
+	}
+	declared := input.Request.Capabilities.CodecsVideoHardware
+	delivery := hlsDeliveryVideoCodecsV3(input.Request)
+	preferences := targetVideoPreferencesV3
+	if burnIn {
+		preferences = targetVideoBurnInPreferencesV3
+	}
+	for _, candidate := range preferences {
+		// H.264 is the universal floor: it never needs the client to declare
+		// hardware decode. HEVC and AV1 are upgrades gated on that claim.
+		// HEVC additionally needs the server opt-in on top of the client
+		// claim; the detailed output-capability check runs at plan time
+		// (see planVideoTranscodeV3), where the chosen quality is known.
+		if candidate.codec != TargetVideoCodecH264V3 && !containsFoldV3(declared, candidate.codec) {
+			continue
+		}
+		if candidate.codec == TargetVideoCodecHEVCV3 && !input.Settings.AllowHEVCEncoding {
+			continue
+		}
+		// AV1 has no validated software encoder in this pipeline; only take it
+		// when the configured backend is QSV.
+		if candidate.codec == TargetVideoCodecAV1V3 && !strings.EqualFold(strings.TrimSpace(input.Settings.HWAccel), transcodeHWQSV) {
+			continue
+		}
+		if len(delivery) > 0 && !containsFoldV3(delivery, candidate.codec) {
+			continue
+		}
+		if !registry.Available(candidate.transformation) {
+			continue
+		}
+		return candidate, true
+	}
+	if registry.Available(targetVideoFloorV3.transformation) {
+		return targetVideoFloorV3, true
+	}
+	return targetVideoSelectionV3{}, false
+}
+
+// hlsDeliveryVideoCodecsV3 returns the client's declared HLS video codecs. An
+// empty list means the delivery did not constrain codecs and is not an
+// affirmative capability claim.
+func hlsDeliveryVideoCodecsV3(request StartRequestV3) []string {
+	return request.ClientPlaybackContext.Deliveries[DeliveryClassHLSV3].VideoCodecs
+}
+
+// planVideoTranscodeV3 always executes on the HLS delivery, so the caller must
+// pass the subtitle policy resolved against DeliveryClassHLSV3.
+//
+// subtitleForcedAdaptation marks the case where only the subtitle burn
+// requirement forced this adaptation. Deselecting the subtitle then restores
+// playback, so a refusal must name the subtitle: an HDR or version reason
+// sends the user chasing a problem that is not blocking them. Retryable
+// infrastructure failures and the client-route terminal keep their own reasons.
+// planVideoTranscodeUnavailableV3 reports the terminal for a transcode route
+// that can never execute: HLS unsupported, a failed subtitle policy, or
+// encoding disabled. It returns nil when planning should continue.
+func planVideoTranscodeUnavailableV3(input PlannerInputV3, subtitle SubtitlePolicyResultV3, subtitleForcedAdaptation bool, compatibleRouteExcluded bool) *PlannerResultV3 {
+	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) {
+		result := terminalPlannerResultV3("client_hls_unsupported", "The client cannot execute the required HLS adaptation route.", false)
+		return &result
+	}
+	if subtitle.Terminal != nil {
+		return &PlannerResultV3{Terminal: subtitle.Terminal, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
+	}
+	if !input.Settings.TranscodeEnabled {
+		if subtitleForcedAdaptation {
+			result := terminalPlannerResultV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but transcoding is unavailable.", false)
+			return &result
+		}
+		// Attempt history already retired at least one source-preserving route,
+		// so claiming the source itself needs adaptation misattributes the
+		// blocker. Name the exhausted routes and keep the terminal retryable.
+		if compatibleRouteExcluded {
+			result := terminalPlannerResultV3(TerminalRoutesExhaustedV3, "Compatible playback routes were already tried; the remaining route requires video adaptation, but transcoding is unavailable.", true)
+			return &result
+		}
+		result := terminalPlannerResultV3("transcoding_disabled", "The source requires video adaptation, but transcoding is unavailable.", false)
+		return &result
+	}
+	return nil
+}
+
+// hdrTranscodeUnsupportedTerminalV3 is the planner's terminal for an HDR/DV
+// source that needs a video encode and has no validated HDR-preserving or
+// tone-map recipe. The ordinary transcode route and the declared-metadata gate
+// share it so their reason, message and detail cannot drift.
+func hdrTranscodeUnsupportedTerminalV3(recipe resolvedToneMapRecipeV3) PlannerResultV3 {
+	return terminalPlannerResultV3WithDetail(TerminalHDRTranscodeUnsupportedV3, "This HDR source requires video encoding, but no validated HDR-preserving or tone-map recipe is installed.", describeToneMapBlockerV3(recipe), false)
+}
+
+// declaredHDRTerminalV3 reports whether the source and client facts on the row
+// already prove the hdr_transcode_unsupported terminal while the probe has not
+// filled in every video field. Video metadata completeness gates route
+// validation; it cannot create a source-preserving route for a client whose
+// output cannot carry the source range, and it cannot install an HDR recipe.
+// The verdict is about the row as it stands: a later probe may write the facts
+// that unlock a route, and the next evaluation re-reads the row.
+//
+// The client guard is deliberately narrow. A client that advertises any HDR
+// presentation route could gain one from metadata the probe has not written
+// yet (a native HDR output, a Dolby Vision base-layer claim that needs the
+// source's compatibility id, or a client-managed range claim). Only a client
+// that advertises none of them can be refused on declared facts alone.
+func declaredHDRTerminalV3(input PlannerInputV3, source SourceDescriptorV3, rangeOK, clientManagedRange, clientDV8BaseLayerOK, dvStripEligible, serverDV81Eligible, clientDV81Eligible, clientHDR10Eligible bool) bool {
+	if source.DynamicRange == "" || source.DynamicRange == DynamicRangeSDRV3 {
+		return false
+	}
+	// Unprobed DV provenance is unknown evidence, not proof of a terminal: the
+	// probe can still record a profile and base layer that unlock a DV route.
+	// The playability pass must keep the row selectable until that happens.
+	if DVProvenancePendingV3(input.EffectiveFile, source) {
+		return false
+	}
+	if rangeOK || clientManagedRange || clientDV8BaseLayerOK || dvStripEligible ||
+		serverDV81Eligible || clientDV81Eligible || clientHDR10Eligible {
+		return false
+	}
+	if clientDeclaresRangePresentationV3(input.Request) {
+		return false
+	}
+	return !resolveToneMapRecipeV3(input, source, nil).ok
+}
+
+// describeToneMapBlockerV3 names the first check that left the tone-map
+// recipe unavailable, in resolveToneMapRecipeV3 order, so an
+// hdr_transcode_unsupported terminal carries the actual missing piece
+// instead of a generic recipe claim.
+func describeToneMapBlockerV3(recipe resolvedToneMapRecipeV3) string {
+	if recipe.policy == tonemap.PolicyNone {
+		return "tone-mapping disabled by policy"
+	}
+	if recipe.resolution.Kind == "" {
+		return "unresolvable HDR source signal"
+	}
+	if recipe.hlsRegistry == nil {
+		return "no HLS video registry"
+	}
+	if !recipe.hlsRegistry.Available(TransformationHDRToSDRToneMapV3) {
+		return "registry lacks validated HDR-to-SDR transform"
+	}
+	if recipe.mode == "" {
+		return "no preferred tone-map mode for the policy and signal"
+	}
+	return "unknown tone-map blocker"
+}
+
+// resolveTranscodeVideoTargetV3 selects the transcode video codec and registry
+// for an available transcode route. It returns a terminal when the source or
+// toolchain rules the route out before any recipe is built.
+func resolveTranscodeVideoTargetV3(input PlannerInputV3, source SourceDescriptorV3, subtitle SubtitlePolicyResultV3, subtitleForcedAdaptation bool) (targetVideoSelectionV3, QualityResultV3, resolvedToneMapRecipeV3, *PlannerResultV3) { //nolint:funlen,gocyclo // resolveTranscodeVideoTargetV3 exceeds Vio's 100-line and complexity-30 limits; refactor tracked separately
+	quality := ResolveQualityPolicyV3(input.Request, source)
+	var hlsRegistry *TransformationRegistryV3
+	toneMapRecipe := resolvedToneMapRecipeV3{}
+	if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 {
+		toneMapRecipe = resolveToneMapRecipeV3(input, source, nil)
+		hlsRegistry = toneMapRecipe.hlsRegistry
+	}
+	if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 && !toneMapRecipe.ok {
+		if subtitleForcedAdaptation {
+			result := settingsRefusalV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but this HDR source cannot be re-encoded.")
+			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+		}
+		result := hdrTranscodeUnsupportedTerminalV3(toneMapRecipe)
+		result.SettingsDependentRefusal = true
+		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+	}
+	if is4KSourceV3(input.EffectiveFile, source) && !input.Settings.Allow4KTranscode {
+		if subtitleForcedAdaptation {
+			result := settingsRefusalV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but 4K transcoding is disabled.")
+			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+		}
+		result := settingsRefusalV3(TerminalNoAlternateVersionV3, TerminalMessage4KTranscodeDisabledV3)
+		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+	}
+	if hlsRegistry == nil {
+		hlsRegistry = input.hlsVideoRegistry()
+	}
+	if hlsRegistry == nil || !hlsRegistry.Available(TransformationVideoToH264V3) || !hlsRegistry.Available(TransformationAudioToAACV3) {
+		// The lower version can still play a quality it serves at its own
+		// size, so a refusal it acts on beats one it does not.
+		if lowerVersionTakesTranscodeV3(input, source, quality) {
+			result := terminalPlannerResultV3(TerminalNoAlternateVersionV3, terminalMessageLowerVersionServesV3, false)
+			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+		}
+		result := terminalPlannerResultV3("conversion_tool_unavailable", "The required validated H.264/AAC conversion toolchain is unavailable.", true)
+		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+	}
+	// An automatic encode never spends more than the best menu rung of its
+	// class. A conversion at the source's own size starts from the source's
+	// bitrate, which for a remux can be 100 Mbps. On the local network with
+	// neither an estimate nor a cap, nothing says the link is short, so a
+	// conversion or a burn-in keeps the source's bitrate.
+	unbounded := input.LocalNetwork && input.Request.BandwidthEstimateKbps == nil && optionalValueV3(input.Request.BandwidthCapKbps) <= 0 && input.ServerBitrateCapKbps <= 0
+	if !quality.ExplicitRung && !unbounded {
+		outputClass := ladderClassForSize(quality.Width, quality.Height)
+		if quality.PreservesSource {
+			outputClass = ladderClassForSize(0, quality.Height)
+		}
+		if outputClass > 0 {
+			quality.BitrateKbps = min(quality.BitrateKbps, autoClassCeilingKbpsV3(outputClass))
+		}
+	}
+	// Surround sources keep 5.1 through the AAC re-encode (universal Media3
+	// decode); only stereo/mono sources — and unknown layouts — downmix to 2.0.
+	targetAudioChannels := aacOutputChannelsForPlanV3(input, DeliveryClassHLSV3, source.AudioChannels, true)
+	// A server bitrate cap, and the estimate budget of an automatic encode,
+	// reserve the AAC and mux share before either video codec is sized, so
+	// the stream fits as a whole and the HEVC decoder check below sees the
+	// real target.
+	_, defaultAudioBitrateKbps := ResolveAACOutputV3(targetAudioChannels, 0)
+	audioShareKbps := func(budget int) int { return min(defaultAudioBitrateKbps, max(64, budget/4)) }
+	targetAudioBitrateKbps := 0
+	budget := quality.BudgetKbps * 95 / 100
+	if input.ServerBitrateCapKbps > 0 {
+		capBudget := optionalValueV3(input.Request.BandwidthCapKbps) * 95 / 100
+		if capBudget-audioShareKbps(capBudget) < 64 {
+			result := terminalPlannerResultV3(TerminalBitratePolicyUnavailableV3, "The server bitrate limit is too low for a playable video stream.", false)
+			return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+		}
+		budget = minPositiveV3(budget, capBudget)
+	}
+	if budget > 0 {
+		targetAudioBitrateKbps = audioShareKbps(budget)
+		if _, stereoKbps := ResolveAACOutputV3(2, 0); targetAudioChannels > 2 && targetAudioBitrateKbps < stereoKbps {
+			// A share below what stereo usually gets sounds better as stereo
+			// than spread over six channels.
+			targetAudioChannels = 2
+		}
+		// An estimate never refuses playback: under the smallest budget the
+		// video still gets 64 kbps.
+		quality.BitrateKbps = min(quality.BitrateKbps, max(budget-targetAudioBitrateKbps, 64))
+	}
+	// Encodes stop at the ladder's top class. A taller source (8K, a square
+	// VR frame) that keeps its own frame on the original route is fitted into
+	// the 2160p box, as the resolution buckets did, instead of asking an
+	// encoder for more lines than hardware H.264 takes.
+	if top := bitrateLadder[0]; quality.Height > top.Height {
+		width, height := FitLadderBox(source.Width, source.Height, top.Height)
+		width, height = encodedFrame(source.Width, source.Height, width, height)
+		quality.Label, quality.Width, quality.Height, quality.Class = heightLabel(height), width, height, top.Height
+		quality.PreservesSource = false
+	}
+	targetVideoCodec := transcodeCodecH264
+	// H.264 is always an allowed output, but it stays within an attested
+	// H.264 decoder: a scaled encode steps down to the tallest class one
+	// takes, and the bitrate stays within that decoder's limit.
+	h264Quality := h264BoundedQualityV3(input.Request, quality, source)
+	hevcQuality := quality
+	quality = h264Quality
+	if input.Settings.AllowHEVCEncoding && hlsRegistry.Available(TransformationVideoToHEVCV3) { //nolint:nestif // resolveTranscodeVideoTargetV3 exceeds Vio's nestif complexity-4 limit; refactor tracked separately
+		// HEVC output needs no more than the source's bits counted as HEVC,
+		// whether it scales the source or only converts it at its own size,
+		// and the decoder is checked against that HEVC target.
+		if sourceKbps := sourceEquivalentKbps(source, transcodeCodecHEVC); sourceKbps > 0 && hevcQuality.BitrateKbps > 0 {
+			hevcQuality.BitrateKbps = min(hevcQuality.BitrateKbps, sourceKbps)
+		}
+		// The HEVC decoder bound is a bitrate bound on the output, not merely
+		// a class-selection hint. Apply it before validating the candidate.
+		for _, decoder := range input.Request.Capabilities.VideoDecode {
+			if strings.EqualFold(decoder.Codec, transcodeCodecHEVC) && decoder.MaxBitrateKbps > 0 {
+				hevcQuality.BitrateKbps = min(hevcQuality.BitrateKbps, decoder.MaxBitrateKbps)
+			}
+		}
+		if hlsHEVCOutputSupportedV3(input.Request, hevcQuality, source) {
+			targetVideoCodec, quality = transcodeCodecHEVC, hevcQuality
+			for _, decoder := range input.Request.Capabilities.VideoDecode {
+				if strings.EqualFold(decoder.Codec, transcodeCodecHEVC) && decoder.MaxBitrateKbps > 0 {
+					quality.BitrateKbps = min(quality.BitrateKbps, decoder.MaxBitrateKbps)
+				}
+			}
+		}
+	}
+	// Decided on the encode the device takes, which an H.264 decoder can hold
+	// below the quality asked for. The handler's alternate-version fallback
+	// transcodes the lower version instead, and replans this source without
+	// it if that fails.
+	if lowerVersionTakesTranscodeV3(input, source, quality) {
+		result := terminalPlannerResultV3(TerminalNoAlternateVersionV3, terminalMessageLowerVersionServesV3, false)
+		return targetVideoSelectionV3{}, quality, toneMapRecipe, &result
+	}
+	// The caller owns the base plan; this helper only selects the target and
+	// recipe. Plan construction remains in planVideoTranscodeV3 so source and
+	// session state are restored there consistently.
+	selection := targetVideoSelectionV3{
+		codec: targetVideoCodec,
+		transformation: func() string {
+			if targetVideoCodec == transcodeCodecHEVC {
+				return TransformationVideoToHEVCV3
+			}
+			return TransformationVideoToH264V3
+		}(),
+		recipeVersion: func() string {
+			if targetVideoCodec == transcodeCodecHEVC {
+				return TransformationVideoToHEVCRecipeVersionV3
+			}
+			return TransformationVideoToH264RecipeVersionV3
+		}(),
+		claim: func() string {
+			if targetVideoCodec == transcodeCodecHEVC {
+				return ClaimHEVCDecodeV3
+			}
+			return ClaimH264DecodeV3
+		}(),
+		h264Quality:      h264Quality,
+		audioChannels:    targetAudioChannels,
+		audioBitrateKbps: targetAudioBitrateKbps,
+	}
+	return selection, quality, toneMapRecipe, nil
+	/*
+		if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 {
+			base.AvailableQualities = availableQualitiesV3(input, source)
+		}
+		plan := base
+		plan.Delivery = DeliveryTranscodeHLSV3
+		plan.Stream = StreamV3{Protocol: StreamHLSV3, Container: containerHLSV3, MIMEType: "application/vnd.apple.mpegurl", Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+		plan.EffectiveRecipe.VideoCodec = targetVideoCodec
+		if targetVideoCodec == transcodeCodecHEVC {
+			plan.EffectiveRecipe.VideoSampleEntry = VideoSampleEntryHVC1
+		}
+		plan.EffectiveRecipe.AudioCodec = "aac"
+		plan.EffectiveRecipe.Width = intPointerV3(quality.Width)
+		plan.EffectiveRecipe.Height = intPointerV3(quality.Height)
+		plan.EffectiveRecipe.BitrateKbps = intPointerV3(quality.BitrateKbps)
+		audioLayout := audioLayoutForChannelsV3(targetAudioChannels)
+		plan.EffectiveRecipe.AudioChannels = intPointerV3(targetAudioChannels)
+		plan.EffectiveRecipe.AudioLayout = audioLayout
+		plan.Transformations = append(plan.Transformations,
+			videoTransformationForTargetV3(targetVideoCodec),
+			TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}},
+		)
+		toneMapPolicy := toneMapRecipe.policy
+		toneMapMode := toneMapRecipe.mode
+		toneMapResolution := toneMapRecipe.resolution
+		toneMapRevision := toneMapRecipe.revision
+		toneMapOK := toneMapRecipe.ok
+		toneMapSourceKind := toneMapResolution.Kind
+		if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 {
+			plan.Transformations = append(plan.Transformations, TransformationV3{
+				Name: TransformationHDRToSDRToneMapV3, Executor: ExecutorServerV3,
+				RecipeVersion:   TransformationHDRToSDRToneMapRecipeVersionV3,
+				ValidatedClaims: []string{ClaimHDRMetadataRemovedV3, ClaimSDRBT709OutputV3},
+			})
+			plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+				Code: DegradationWarningHDRToneMappedV3, Message: "HDR video is tone-mapped to SDR for this playback route.",
+			})
+			return toneMap
+		}
+		// A non-tone-mapped recipe has no execution policy. Keeping PolicyNone
+		// here would turn an ordinary SDR encode into a partial frozen recipe at
+		// the FFmpeg execution boundary.
+		toneMap.policy = ""
+		toneMap.sourceKind = ""
+		toneMap.resolution = tonemap.SourceResolution{}
+		toneMap.revision = tonemap.SourceRevision{}
+		return toneMap
+	*/
+}
+
+// applyTranscodeAudioBudgetV3 reserves the AAC track inside the server bitrate
+// cap and narrows the video budget to fit. It returns the audio bitrate and a
+// terminal when the cap is too low for a playable stream.
+func applyTranscodeAudioBudgetV3(input PlannerInputV3, source SourceDescriptorV3, quality *QualityResultV3) (int, *PlannerResultV3) {
+	targetAudioBitrateKbps := 0
+	if input.ServerBitrateCapKbps > 0 {
+		channels := aacOutputChannelsForPlanV3(input, DeliveryClassHLSV3, source.AudioChannels, true)
+		_, defaultAudioBitrateKbps := ResolveAACOutputV3(channels, 0)
+		budget := optionalValueV3(input.Request.BandwidthCapKbps) * 95 / 100
+		targetAudioBitrateKbps = min(defaultAudioBitrateKbps, max(64, budget/4))
+		if budget-targetAudioBitrateKbps < 64 {
+			result := terminalPlannerResultV3(TerminalBitratePolicyUnavailableV3, "The server bitrate limit is too low for a playable video stream.", false)
+			return 0, &result
+		}
+		quality.BitrateKbps = min(quality.BitrateKbps, budget-targetAudioBitrateKbps)
+	}
+	return targetAudioBitrateKbps, nil
+}
+
+// transcodeToneMapV3 carries the tone-map execution facts a transcode plan
+// freezes into its recipe.
+type transcodeToneMapV3 struct {
+	policy     tonemap.Policy
+	mode       tonemap.Mode
+	sourceKind tonemap.SourceKind
+	ok         bool
+	resolution tonemap.SourceResolution
+	revision   tonemap.SourceRevision
+}
+
+// applyTranscodeToneMapV3 appends the HDR tone-map transformation (or resets
+// the execution policy for SDR) and reports the facts the plan freezes.
+func applyTranscodeToneMapV3(source SourceDescriptorV3, plan *PlanV3, recipe resolvedToneMapRecipeV3) transcodeToneMapV3 {
+	toneMap := transcodeToneMapV3{
+		policy:     recipe.policy,
+		mode:       recipe.mode,
+		sourceKind: recipe.resolution.Kind,
+		ok:         recipe.ok,
+		resolution: recipe.resolution,
+		revision:   recipe.revision,
+	}
+	if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 {
+		plan.Transformations = append(plan.Transformations, TransformationV3{
+			Name: TransformationHDRToSDRToneMapV3, Executor: ExecutorServerV3,
+			RecipeVersion:   TransformationHDRToSDRToneMapRecipeVersionV3,
+			ValidatedClaims: []string{ClaimHDRMetadataRemovedV3, ClaimSDRBT709OutputV3},
+		})
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+			Code: DegradationWarningHDRToneMappedV3, Message: "HDR video is tone-mapped to SDR for this playback route.",
+		})
+		return toneMap
+	}
+	// A non-tone-mapped recipe has no execution policy. Keeping PolicyNone
+	// here would turn an ordinary SDR encode into a partial frozen recipe at
+	// the FFmpeg execution boundary.
+	toneMap.policy = ""
+	toneMap.sourceKind = ""
+	toneMap.resolution = tonemap.SourceResolution{}
+	toneMap.revision = tonemap.SourceRevision{}
+	return toneMap
+}
+
+// downgradeTranscodePlanV3 applies the transcode fallback ladder: a failed
+// codec attempt steps down to the H.264 floor, and a failed subtitle rendition
+// falls back to the sidecar. It returns the updated target, whether the
+// rendition survived, and a terminal when every recipe is exhausted.
+func downgradeTranscodePlanV3(input PlannerInputV3, subtitle SubtitlePolicyResultV3, plan *PlanV3, targetVideo targetVideoSelectionV3, currentQuality QualityResultV3) (targetVideoSelectionV3, QualityResultV3, bool, *PlannerResultV3) {
+	quality := currentQuality
+	outputContextID := input.Request.ClientPlaybackContext.Output.OutputContextID
+	// A failed HEVC attempt does not exhaust the H.264 route, and a failed AV1
+	// attempt does not exhaust either fallback. Rebuild the candidate before
+	// checking exhaustion so recovery can downgrade codecs on the same HLS
+	// delivery without changing source/remux behavior.
+	if targetVideo.codec != TargetVideoCodecH264V3 && planAttemptedV3(*plan, outputContextID, input.AttemptedKeys) {
+		h264Quality := targetVideo.h264Quality
+		targetVideo = targetVideoFloorV3
+		targetVideo.h264Quality = h264Quality
+		quality = h264Quality
+		plan.EffectiveRecipe.VideoCodec = targetVideo.codec
+		plan.EffectiveRecipe.VideoSampleEntry = ""
+		plan.EffectiveRecipe.Width = intPointerV3(quality.Width)
+		plan.EffectiveRecipe.Height = intPointerV3(quality.Height)
+		plan.EffectiveRecipe.BitrateKbps = intPointerV3(quality.BitrateKbps)
+		replaceVideoTransformationV3(plan, targetVideo.codec)
+		if !deliverySupportsPlanV3(input.Request, DeliveryClassHLSV3, *plan) {
+			result := terminalPlannerResultV3("adaptation_unavailable", "The HLS delivery cannot decode the H.264 fallback recipe.", false)
+			return targetVideo, quality, false, &result
+		}
+		finalizePlanIdentityV3(plan, input.Request.PlaybackAttemptID, outputContextID)
+	}
+	subtitleRendition := false
+	if hlsSubtitleRenditionEligibleV3(input, subtitle, input.SubtitleRenditionExecutable) {
+		applyHLSSubtitleRenditionV3(plan)
+		finalizePlanIdentityV3(plan, input.Request.PlaybackAttemptID, outputContextID)
+		subtitleRendition = true
+		// A rendition that already failed falls back to the sidecar rather
+		// than exhausting the route: the two are different recipes.
+		if planAttemptedV3(*plan, outputContextID, input.AttemptedKeys) {
+			applySubtitleDecisionV3(plan, subtitle.Decision)
+			plan.Claims.Subtitles = subtitle.Claims
+			finalizePlanIdentityV3(plan, input.Request.PlaybackAttemptID, outputContextID)
+			subtitleRendition = false
+		}
+	}
+	if planAttemptedV3(*plan, outputContextID, input.AttemptedKeys) {
+		if input.DecodeAttemptDetail != "" {
+			result := terminalPlannerResultV3WithDetail("adaptation_exhausted", "All compatible playback recipes have already failed for this output route.", input.DecodeAttemptDetail, false)
+			return targetVideo, quality, subtitleRendition, &result
+		}
+		result := terminalPlannerResultV3("adaptation_exhausted", "All compatible playback recipes have already failed for this output route.", false)
+		return targetVideo, quality, subtitleRendition, &result
+	}
+	return targetVideo, quality, subtitleRendition, nil
+}
+
+func planVideoTranscodeV3(input PlannerInputV3, base PlanV3, source SourceDescriptorV3, quality QualityResultV3, subtitle SubtitlePolicyResultV3, reasonOverride string, subtitleForcedAdaptation bool, compatibleRouteExcluded bool) PlannerResultV3 {
+	if terminal := planVideoTranscodeUnavailableV3(input, subtitle, subtitleForcedAdaptation, compatibleRouteExcluded); terminal != nil {
+		return *terminal
+	}
+	targetVideo, quality, toneMapRecipe, terminal := resolveTranscodeVideoTargetV3(input, source, subtitle, subtitleForcedAdaptation)
+	if terminal != nil {
+		return *terminal
+	}
+	// HEVC needs the server opt-in plus the detailed output-capability check:
+	// flat codec lists can describe source copy support without proving the
+	// fMP4 transcode decoder that will receive this recipe. Fall back to the
+	// H.264 floor when either fails.
+	if targetVideo.codec == TargetVideoCodecHEVCV3 &&
+		(!input.Settings.AllowHEVCEncoding || !hlsHEVCOutputSupportedV3(input.Request, quality, source)) {
+		quality = targetVideo.h264Quality
+		targetVideo = targetVideoFloorV3
+		targetVideo.h264Quality = quality
+	}
+	// A forced encode triggered by burn-in, HDR handling, or capability
+	// evidence must not inherit a source-preserving "original quality" bitrate:
+	// that yields a source-bitrate encode no hardware encoder can keep up with.
+	// Replace it with the source-class ladder rung.
+	sourcePreservingEncodeForced := quality.PreservesSource
+	// Quality policy has already applied the route's source and decoder bounds;
+	// do not replace that bounded result with the generic source-class rung.
+	// forcedEncodeQualityResultV3 restores the source-class ladder rung; retain
+	// the codec-specific bounds selected above when that happens. In
+	// particular, a failed HEVC attempt must replan through the H.264 decoder
+	// bound, rather than carrying the HEVC quality into the fallback recipe.
+	if targetVideo.codec == TargetVideoCodecHEVCV3 {
+		if sourceKbps := sourceEquivalentKbps(source, transcodeCodecHEVC); sourceKbps > 0 {
+			quality.BitrateKbps = min(quality.BitrateKbps, sourceKbps)
+		}
+		for _, decoder := range input.Request.Capabilities.VideoDecode {
+			if strings.EqualFold(decoder.Codec, transcodeCodecHEVC) && decoder.MaxBitrateKbps > 0 {
+				quality.BitrateKbps = min(quality.BitrateKbps, decoder.MaxBitrateKbps)
+			}
+		}
+	}
+	if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 {
+		base.AvailableQualities = availableQualitiesForRouteV3(input, source)
+	}
+	plan := base
+	if sourcePreservingEncodeForced {
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+			Code:    "quality_source_requires_transcode",
+			Message: "This route must re-encode the source; the encode uses the source-class quality ladder rung instead of the source bitrate.",
+		})
+	}
+	plan.Delivery = DeliveryTranscodeHLSV3
+	plan.Stream = StreamV3{Protocol: StreamHLSV3, Container: containerHLSV3, MIMEType: "application/vnd.apple.mpegurl", Headers: map[string]string{}, HeaderRefresh: HeaderRefreshNoneV3}
+	plan.EffectiveRecipe.VideoCodec = targetVideo.codec
+	if targetVideo.codec == transcodeCodecHEVC {
+		plan.EffectiveRecipe.VideoSampleEntry = VideoSampleEntryHVC1
+	}
+	plan.EffectiveRecipe.AudioCodec = "aac"
+	// A reactive software-decode retry is a distinct route from the hardware
+	// plan it replaces. The flag is frozen into the recipe so restarts and
+	// later seek reanchors keep decoding on the CPU.
+	plan.EffectiveRecipe.SoftwareVideoDecode = base.EffectiveRecipe.SoftwareVideoDecode || input.ForceSoftwareVideoDecode
+	plan.EffectiveRecipe.Width = intPointerV3(quality.Width)
+	plan.EffectiveRecipe.Height = intPointerV3(quality.Height)
+	targetAudioBitrateKbps := targetVideo.audioBitrateKbps
+	if targetAudioBitrateKbps <= 0 {
+		var terminal *PlannerResultV3
+		targetAudioBitrateKbps, terminal = applyTranscodeAudioBudgetV3(input, source, &quality)
+		if terminal != nil {
+			return *terminal
+		}
+	}
+
+	plan.EffectiveRecipe.BitrateKbps = intPointerV3(quality.BitrateKbps)
+	targetAudioChannels := targetVideo.audioChannels
+	if targetAudioChannels <= 0 {
+		targetAudioChannels = aacOutputChannelsForPlanV3(input, DeliveryClassHLSV3, source.AudioChannels, true)
+	}
+	audioLayout := audioLayoutForChannelsV3(targetAudioChannels)
+	plan.EffectiveRecipe.AudioChannels = intPointerV3(targetAudioChannels)
+	plan.EffectiveRecipe.AudioLayout = audioLayout
+	plan.Transformations = append(plan.Transformations,
+		TransformationV3{Name: targetVideo.transformation, Executor: ExecutorServerV3, RecipeVersion: targetVideo.recipeVersion, ValidatedClaims: []string{targetVideo.claim}},
+		TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}},
+	)
+	toneMap := applyTranscodeToneMapV3(source, &plan, toneMapRecipe)
+	plan.Claims.Audio = AudioClaimsV3{Codec: "aac", Passthrough: false, AtmosPreserved: false, Reason: "server_audio_adaptation"}
+	applySubtitleDecisionV3(&plan, subtitle.Decision)
+	plan.Claims.Subtitles = subtitle.Claims
+	plan.DecisionReason = quality.Reason
+	if reasonOverride != "" {
+		plan.DecisionReason = reasonOverride
+	}
+	if subtitle.RequiresBurn {
+		plan.DecisionReason = "subtitle_burn_in_required"
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: "subtitle_burn_in", Message: "The selected subtitle is rendered into the video."})
+	}
+	plan.EffectiveRecipe.DynamicRange = DynamicRangeSDRV3
+	plan.Claims.Video = VideoClaimsV3{}
+	if !deliverySupportsPlanV3(input.Request, DeliveryClassHLSV3, plan) {
+		return terminalPlannerResultV3("adaptation_unavailable", "The HLS delivery cannot decode the planned transcode recipe.", false)
+	}
+	finalizePlanIdentityV3(&plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+	targetVideo, quality, subtitleRendition, terminal := downgradeTranscodePlanV3(input, subtitle, &plan, targetVideo, quality)
+	var renditions hlsRenditionsV3
+	if terminal == nil {
+		renditions = applyHLSSubtitleRenditionsV3(input, &plan, subtitle, false)
+		subtitleRendition = renditions.carried
+	}
+	if terminal != nil {
+		return *terminal
+	}
+	if planAttemptedV3(plan, input.Request.ClientPlaybackContext.Output.OutputContextID, input.AttemptedKeys) {
+		return terminalPlannerResultV3("adaptation_exhausted", "All compatible playback recipes have already failed for this output route.", false)
+	}
+	return PlannerResultV3{
+		SubtitleRendition:           subtitleRendition,
+		SubtitleRenditionTracks:     renditions.tracks,
+		SubtitleRenditionSource:     renditions.source,
+		Plan:                        &plan,
+		PlayMethod:                  PlayTranscode,
+		TranscodeAudio:              true,
+		TargetVideoCodec:            targetVideo.codec,
+		TargetAudioCodec:            "aac",
+		SourceAudioChannels:         stereoDownmixSourceChannelsV3(source.AudioChannels, targetAudioChannels, true),
+		TargetAudioChannels:         targetAudioChannels,
+		TargetAudioBitrateKbps:      targetAudioBitrateKbps,
+		TargetResolution:            quality.Label,
+		TargetBitrateKbps:           quality.BitrateKbps,
+		SourceFrameRate:             source.FrameRate,
+		SourceHeight:                source.Height,
+		SubtitleTrackIndex:          subtitle.SelectedIndex,
+		SubtitleTransportTrackIndex: subtitle.TransportIndex,
+		SubtitleBurnIn:              subtitle.RequiresBurn,
+		SubtitleCodec:               subtitle.Codec,
+		DownloadedSubtitleID:        subtitle.DownloadedSubtitleID,
+		ToneMapPolicy:               toneMap.policy,
+		ToneMapMode:                 toneMap.mode,
+		ToneMapSourceKind:           toneMap.sourceKind,
+		ToneMapRecipeVersion:        toneMapRecipeVersionV3(toneMap.ok),
+		ToneMapPreflightRequired:    toneMap.resolution.PreflightRequired,
+		ToneMapSourceRevision:       toneMap.revision,
+	}
+}
+
 // h264BoundedQualityV3 fits a transcode target to the client's attested
 // H.264 decoders. An encode that no decoder takes, scaled or a same-size
-// codec conversion, steps down the ladder and then fits a smaller frame
-// if the last class is still too large. A decoder takes a class only
-// when its bitrate limit earns that class on the
+// codec conversion, steps down the ladder until its fitted size does,
+// stopping at the smallest class since H.264 is the universal HLS output. A
+// decoder takes a class only when its bitrate limit earns that class on the
 // ladder, so a 1080p decoder limited to 3 Mbps gets 720p, as downloads do.
 // The bitrate then stays within the limit of a decoder that takes the output.
 func h264BoundedQualityV3(request StartRequestV3, quality QualityResultV3, source SourceDescriptorV3) QualityResultV3 {
@@ -611,11 +2240,8 @@ func h264BoundedQualityV3(request StartRequestV3, quality QualityResultV3, sourc
 		return quality
 	}
 	// The encode keeps the source's frame rate, so a decoder must take it too.
-	takes := func(decoder h264DecoderV3, width, height int) bool {
-		// The level also limits macroblocks per frame and per second.
-		// attestedH264DecodersV3 applied the rate and buffer limits.
-		return decoderTakesFrameV3(decoder.VideoDecodeCapabilityV3, width, height, source.FrameRate, true) &&
-			(decoder.level == 0 || h264LevelAtMost(h264LevelFor(width, height, source.FrameRate, 0), decoder.level))
+	takes := func(decoder VideoDecodeCapabilityV3, width, height int) bool {
+		return decoderTakesFrameV3(decoder, width, height, source.FrameRate, true)
 	}
 	anyTakes := func(width, height, class int) bool {
 		for _, decoder := range decoders {
@@ -626,12 +2252,22 @@ func h264BoundedQualityV3(request StartRequestV3, quality QualityResultV3, sourc
 		}
 		return false
 	}
-	outputClass := ladderClassForSize(quality.Width, quality.Height)
-	if quality.ExplicitRung && quality.Class > 0 {
-		// A wide film can exceed the ladder box without changing the
-		// requested class. The level check still uses the actual frame.
-		outputClass = min(outputClass, quality.Class)
+	// A decoder's class floor determines whether it can take the rendition,
+	// but its actual bitrate bound still applies to the encode.  Do not leave
+	// the quality at the ladder/cap value when the selected decoder advertises
+	// a lower ceiling.
+	boundBitrate := func(width, height, class int) int {
+		limit := 0
+		for _, decoder := range decoders {
+			if takes(decoder, width, height) &&
+				(decoder.MaxBitrateKbps <= 0 || LadderClassForBitrate(decoder.MaxBitrateKbps, source.FrameRate, transcodeCodecH264) >= class) &&
+				(decoder.MaxBitrateKbps > 0 && (limit == 0 || decoder.MaxBitrateKbps > limit)) {
+				limit = decoder.MaxBitrateKbps
+			}
+		}
+		return limit
 	}
+	outputClass := ladderClassForSize(quality.Width, quality.Height)
 	if quality.PreservesSource {
 		// A source-size conversion keeps the class its height earned on the
 		// preserving route: a 2560x1080 film is 1080p here, not 2160p.
@@ -649,67 +2285,27 @@ func h264BoundedQualityV3(request StartRequestV3, quality QualityResultV3, sourc
 				width = class.Width
 			}
 			last := i == len(classes)-1
-			if last && source.Width > 0 && source.Height > 0 {
-				width, height = fitH264FloorV3(source, min(height, quality.Height), class.Height, anyTakes)
+			if last && quality.ExplicitRung && !quality.PreservesSource && source.Width > 0 && source.Height > 0 {
+				width, height = fitExplicitFloorV3(source, min(height, quality.Height), class.Height, anyTakes)
 			}
 			if last || anyTakes(width, height, class.Height) {
-				// Fitting a High rung in its own box must not turn it into
-				// Medium. Apply the selected decoder's rate limit below.
-				if !quality.ExplicitRung || quality.Class != class.Height {
-					quality.BitrateKbps = minPositiveV3(quality.BitrateKbps, ladderClassBitrateKbpsV3(class.Height))
-				}
 				quality.Label, quality.Width, quality.Height, quality.Class = heightLabel(height), width, height, class.Height
+				quality.BitrateKbps = minPositiveV3(quality.BitrateKbps, ladderClassBitrateKbpsV3(class.Height))
 				quality.PreservesSource = false
 				break
 			}
 		}
 	}
-	limit := 0
-	for _, decoder := range decoders {
-		if !takes(decoder, quality.Width, quality.Height) {
-			continue
-		}
-		if decoder.rateLimitKbps <= 0 {
-			limit = 0
-			break
-		}
-		limit = max(limit, decoder.rateLimitKbps)
+	if limit := boundBitrate(quality.Width, quality.Height, outputClass); limit > 0 {
+		quality.BitrateKbps = min(quality.BitrateKbps, limit)
 	}
-	if limit > 0 && (quality.BitrateKbps <= 0 || quality.BitrateKbps > limit) {
-		quality.BitrateKbps = limit
-	}
-	return fitSilo7WidthV3(source, quality, func(width int) bool {
-		for _, decoder := range decoders {
-			if takes(decoder, width, quality.Height) &&
-				(decoder.rateLimitKbps <= 0 || quality.BitrateKbps <= decoder.rateLimitKbps) {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// Silo FFmpeg through silo7 rounds w=-2 to a whole pixel first, then
-// up to an even width. At the decoder limit those two extra pixels can
-// make the stream unplayable. Keep rotation in the filter and step down
-// only when the wider frame would exceed the decoder's limits.
-func fitSilo7WidthV3(source SourceDescriptorV3, quality QualityResultV3, accepts func(int) bool) QualityResultV3 {
-	if source.Width <= 0 || source.Height <= 0 || quality.Width <= 0 || quality.Height < 4 {
-		return quality
-	}
-	if width := MaxScaledWidth(source.Width, source.Height, quality.Height); width <= quality.Width || accepts(width) {
-		return quality
-	}
-	height := fitScaledHeight(source.Width, source.Height, quality.Width, quality.Height)
-	quality.Label, quality.Height = heightLabel(height), height
-	quality.Width = scaledEvenWidth(source.Width, source.Height, height)
 	return quality
 }
 
 // The last ladder box can still exceed a decoder's width or macroblock
 // rate. Find the largest even height it accepts without increasing the
 // requested height. A smaller frame never needs more macroblocks.
-func fitH264FloorV3(source SourceDescriptorV3, height, class int, takes func(int, int, int) bool) (int, int) {
+func fitExplicitFloorV3(source SourceDescriptorV3, height, class int, takes func(int, int, int) bool) (int, int) {
 	steps := sort.Search(height/2, func(i int) bool {
 		h := 2 * (i + 1)
 		return !takes(max(2, scaledEvenWidth(source.Width, source.Height, h)), h, class)
@@ -720,54 +2316,26 @@ func fitH264FloorV3(source SourceDescriptorV3, height, class int, takes func(int
 	return scaledEvenWidth(source.Width, source.Height, height), height
 }
 
-type h264DecoderV3 struct {
-	VideoDecodeCapabilityV3
-	level int
-	// Apply the level's rate and buffer ceiling to the final encode.
-	// Only a bitrate limit from the decoder should lower its ladder class.
-	rateLimitKbps int
-}
-
 // attestedH264DecodersV3 lists the 8-bit H.264 decoders strict caps attest:
 // the hardware ones when any takes the source's frame rate, else the opted-in
 // software ones that do, else every attested one, hardware first. It is
-// empty without detailed evidence, when H.264 stays unbounded. Prefer
-// entries for High profile over limits reported for other profiles.
-func attestedH264DecodersV3(request StartRequestV3, frameRate float64) []h264DecoderV3 {
+// empty without detailed evidence, when H.264 stays unbounded.
+func attestedH264DecodersV3(request StartRequestV3, frameRate float64) []VideoDecodeCapabilityV3 {
 	caps := request.Capabilities
 	if caps.VideoEvidence != EvidenceExactV3 && caps.VideoEvidence != EvidencePlatformAttestedV3 {
 		return nil
 	}
 	softwareOptIn := HasFeatureV3(request.ClientFeatures, FeatureSoftwareVideoDecodeV3)
-	// Only fall back to the limits for other profiles if no decoder
-	// reports High. Keep the hardware preference in both searches.
-	if decoders := h264DecodersForProfileV3(caps, softwareOptIn, frameRate, true); len(decoders) > 0 {
-		return decoders
-	}
-	return h264DecodersForProfileV3(caps, softwareOptIn, frameRate, false)
-}
-
-func h264DecodersForProfileV3(caps ClientCodecCapabilitiesV3, softwareOptIn bool, frameRate float64, requireHigh bool) []h264DecoderV3 {
-	var fallback []h264DecoderV3
+	var fallback []VideoDecodeCapabilityV3
 	for _, hardware := range []bool{true, false} {
-		var decoders []h264DecoderV3
+		var decoders []VideoDecodeCapabilityV3
 		usable := false
 		for _, decoder := range caps.VideoDecode {
 			if decoder.Hardware != hardware || (!hardware && !softwareOptIn) || !strings.EqualFold(decoder.Codec, transcodeCodecH264) ||
 				(len(decoder.BitDepths) > 0 && !containsIntV3(decoder.BitDepths, 8)) {
 				continue
 			}
-			bound := h264DecoderV3{VideoDecodeCapabilityV3: decoder, rateLimitKbps: decoder.MaxBitrateKbps}
-			checkLists := !hardware || caps.VideoEvidence == EvidenceExactV3
-			if requireHigh && checkLists && len(decoder.Profiles) > 0 &&
-				!videoProfileSupportedV3(transcodeCodecH264, h264HighProfileV3, decoder.Profiles) {
-				continue
-			}
-			if checkLists && len(decoder.Levels) > 0 {
-				bound.level = h264DecoderLevelV3(decoder.Levels)
-				bound.rateLimitKbps = minPositiveV3(decoder.MaxBitrateKbps, h264LevelBitrateKbps(bound.level))
-			}
-			decoders = append(decoders, bound)
+			decoders = append(decoders, decoder)
 			usable = usable || decoderTakesFrameRateV3(decoder, frameRate)
 		}
 		if usable {
@@ -785,6 +2353,19 @@ func videoTransformationForTargetV3(codec string) TransformationV3 {
 		return TransformationV3{Name: TransformationVideoToHEVCV3, Executor: ExecutorServerV3, RecipeVersion: TransformationVideoToHEVCRecipeVersionV3, ValidatedClaims: []string{ClaimHEVCDecodeV3}}
 	}
 	return TransformationV3{Name: TransformationVideoToH264V3, Executor: ExecutorServerV3, RecipeVersion: TransformationVideoToH264RecipeVersionV3, ValidatedClaims: []string{ClaimH264DecodeV3}}
+}
+
+func replaceVideoTransformationV3(plan *PlanV3, codec string) bool {
+	if plan == nil {
+		return false
+	}
+	for i, transformation := range plan.Transformations {
+		if transformation.Name == TransformationVideoToH264V3 || transformation.Name == TransformationVideoToHEVCV3 {
+			plan.Transformations[i] = videoTransformationForTargetV3(codec)
+			return true
+		}
+	}
+	return false
 }
 
 const hevcMainProfileV3 = "main"
@@ -834,21 +2415,19 @@ func hlsSubtitleRenditionEligibleV3(input PlannerInputV3, subtitle SubtitlePolic
 		executable == nil || input.EffectiveFile == nil {
 		return false
 	}
-	if subtitle.RequiresBurn || subtitle.Source != SubtitleSourceEmbeddedV3 || subtitle.SelectedIndex < 0 || subtitle.TransportIndex < 0 ||
+	if subtitle.RequiresBurn || subtitle.Source != SubtitleSourceEmbeddedV3 || subtitle.SelectedIndex < 0 || subtitle.TransportIndex < 0 || input.EffectiveFile.SubtitleTracks[subtitle.TransportIndex].IndexOnly ||
 		subtitle.Decision.Embedded != nil || !SubtitleRenditionCodecSupported(subtitle.Codec) {
-		return false
-	}
-	// The pipeline rendition is a WebVTT output of the stream's own FFmpeg,
-	// which can't demux an index-only track; on-demand renditions read it
-	// through the index instead.
-	if tracks := input.EffectiveFile.SubtitleTracks; subtitle.TransportIndex >= len(tracks) || tracks[subtitle.TransportIndex].IndexOnly {
 		return false
 	}
 	if subtitle.Decision.Mode != SubtitleRenderV3 && subtitle.Decision.Mode != SubtitleConvertV3 ||
 		IsASS(subtitle.Codec) && input.Request.SubtitleFidelityPreference == SubtitleFidelityPreserveV3 {
 		return false
 	}
-	return SubtitleRenditionExecutable(float64(input.EffectiveFile.Duration), DefaultSegmentDuration) && executable()
+	// The delivery-specific executor check owns capability and bounded-cue
+	// eligibility. Planner fixtures and reconstructed files may not carry the
+	// probed codec string even though the accepted route does.
+	duration := float64(input.EffectiveFile.Duration)
+	return duration > 0 && CanGenerateSyntheticManifest(duration, DefaultSegmentDuration) && executable()
 }
 
 // hlsRenditionsV3 is the subtitle renditions an HLS plan's stream carries:
@@ -859,10 +2438,35 @@ type hlsRenditionsV3 struct {
 	source  SubtitleRenditionSource
 }
 
-// maxOnDemandSubtitleRenditions bounds the on-demand renditions one plan
-// lists, and with them its multivariant playlist and recipe. Real files
-// rarely carry more text tracks; the rest keep their sidecar.
-const maxOnDemandSubtitleRenditions = 64
+// applyHLSSubtitleRenditionsV3 gives a server_transcode_hls or (remux)
+// server_remux_hls plan its subtitle renditions. Every embedded text track
+// the source's index can read becomes an on-demand rendition when the client
+// and an executor support them (hlsOnDemandSubtitleRenditionsV3); otherwise
+// the selected track may become the single pipeline rendition
+// (hlsSubtitleRenditionEligibleV3). Either falls back to the next when its
+// plan has already failed.
+func applyHLSSubtitleRenditionsV3(input PlannerInputV3, plan *PlanV3, subtitle SubtitlePolicyResultV3, remux bool) hlsRenditionsV3 {
+	if renditions, source := hlsOnDemandSubtitleRenditionsV3(input, *plan, subtitle, remux); len(renditions) > 0 {
+		before := *plan
+		tracks := applyHLSOnDemandSubtitleRenditionsV3(plan, renditions)
+		finalizePlanIdentityV3(plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+		if !planAttemptedV3(*plan, input.Request.ClientPlaybackContext.Output.OutputContextID, input.AttemptedKeys) {
+			return hlsRenditionsV3{carried: true, tracks: tracks, source: source}
+		}
+		*plan = before
+	}
+	executable := input.SubtitleRenditionExecutable
+	if remux {
+		if !HasFeatureV3(input.Request.ClientFeatures, FeatureHLSRemuxSubtitleRenditionsV3) {
+			return hlsRenditionsV3{}
+		}
+		executable = input.RemuxSubtitleRenditionExecutable
+	}
+	if !hlsSubtitleRenditionEligibleV3(input, subtitle, executable) {
+		return hlsRenditionsV3{}
+	}
+	return hlsRenditionsV3{carried: applyHLSSubtitleRenditionUnlessAttemptedV3(input, plan, subtitle)}
+}
 
 // onDemandRenditionV3 is an inventory row an HLS plan lists as an on-demand
 // rendition: its position in the plan's inventory and the track.
@@ -891,8 +2495,7 @@ func hlsOnDemandSubtitleRenditionsV3(input PlannerInputV3, plan PlanV3, subtitle
 		executable = input.RemuxOnDemandSubtitleRenditionsExecutable
 	}
 	file := input.EffectiveFile
-	if executable == nil || input.CueIndexedSubtitleTracks == nil || file == nil || subtitle.RequiresBurn ||
-		!SubtitleRenditionExecutable(float64(file.Duration), DefaultSegmentDuration) {
+	if executable == nil || input.CueIndexedSubtitleTracks == nil || file == nil || subtitle.RequiresBurn {
 		return nil, SubtitleRenditionSource{}
 	}
 	candidates := onDemandRenditionCandidatesV3(input, plan, subtitle, file)
@@ -946,7 +2549,14 @@ func onDemandRenditionCandidatesV3(input PlannerInputV3, plan PlanV3, subtitle S
 	var candidates []onDemandRenditionV3
 	seen := map[uint64]bool{}
 	for row, item := range plan.Subtitle.Inventory {
-		ordinal := item.CombinedIndex - len(file.ExternalSubtitles)
+		// CombinedIndex is dense after duplicate suppression; map back through
+		// the frozen source ordinal so duplicate external/embedded rows do not
+		// shift the embedded track array.
+		sourceIndex := item.CombinedIndex
+		if item.sourceCombinedIndexSet {
+			sourceIndex = item.sourceCombinedIndex
+		}
+		ordinal := sourceIndex - len(file.ExternalSubtitles)
 		if item.Source != SubtitleSourceEmbeddedV3 || ordinal < 0 || ordinal >= len(file.SubtitleTracks) {
 			continue
 		}
@@ -964,36 +2574,39 @@ func onDemandRenditionCandidatesV3(input PlannerInputV3, plan PlanV3, subtitle S
 	return candidates
 }
 
-// selectedTextRenditionV3 reports whether the plan's selected subtitle is one
-// an HLS rendition would carry: an embedded text track shown as text.
-func selectedTextRenditionV3(subtitle SubtitlePolicyResultV3, request StartRequestV3) bool {
-	return subtitle.Source == SubtitleSourceEmbeddedV3 && subtitle.SelectedIndex >= 0 && subtitle.TransportIndex >= 0 &&
-		subtitle.Decision.Embedded == nil && SubtitleRenditionCodecSupported(subtitle.Codec) &&
-		(subtitle.Decision.Mode == SubtitleRenderV3 || subtitle.Decision.Mode == SubtitleConvertV3) &&
-		(!IsASS(subtitle.Codec) || request.SubtitleFidelityPreference != SubtitleFidelityPreserveV3)
+func selectedTextRenditionV3(s SubtitlePolicyResultV3, r StartRequestV3) bool {
+	return s.Source == SubtitleSourceEmbeddedV3 && s.SelectedIndex >= 0 && s.TransportIndex >= 0 && s.Decision.Embedded == nil && SubtitleRenditionCodecSupported(s.Codec) && (s.Decision.Mode == SubtitleRenderV3 || s.Decision.Mode == SubtitleConvertV3) && (!IsASS(s.Codec) || r.SubtitleFidelityPreference != SubtitleFidelityPreserveV3)
 }
 
-// applyHLSOnDemandSubtitleRenditionsV3 marks each rendition's inventory row
-// with its place in the group and, when the selected track is one of them,
-// moves the plan's subtitle into the stream as the pipeline rendition does.
-// It returns the tracks for the recipe.
-func applyHLSOnDemandSubtitleRenditionsV3(plan *PlanV3, renditions []onDemandRenditionV3) []SubtitleRenditionTrack {
-	// The planner's candidate plans share one inventory; mark a copy.
-	inventory := slices.Clone(plan.Subtitle.Inventory)
-	tracks := make([]SubtitleRenditionTrack, len(renditions))
-	for i, rendition := range renditions {
-		tracks[i] = rendition.track
-		inventory[rendition.row].HLSRendition = &SubtitleInventoryHLSRenditionV3{
-			GroupID: SubtitleRenditionGroupID, Name: rendition.track.Name, Index: i + 1,
-		}
-		if rendition.track.Default {
+func applyHLSOnDemandSubtitleRenditionsV3(plan *PlanV3, rs []onDemandRenditionV3) []SubtitleRenditionTrack {
+	inv := slices.Clone(plan.Subtitle.Inventory)
+	tracks := make([]SubtitleRenditionTrack, len(rs))
+	for i, r := range rs {
+		tracks[i] = r.track
+		inv[r.row].HLSRendition = &SubtitleInventoryHLSRenditionV3{GroupID: SubtitleRenditionGroupID, Name: r.track.Name, Index: i + 1}
+		if r.track.Default {
 			applyHLSSubtitleRenditionV3(plan)
-			plan.Subtitle.HLSRendition.Name, plan.Subtitle.HLSRendition.Index = rendition.track.Name, i+1
+			plan.Subtitle.HLSRendition.Name, plan.Subtitle.HLSRendition.Index = r.track.Name, i+1
 		}
 	}
-	// Off, or a sidecar, keeps the plan's own subtitle decision.
-	plan.Subtitle.Inventory = inventory
+	plan.Subtitle.Inventory = inv
 	return tracks
+}
+
+// applyHLSSubtitleRenditionUnlessAttemptedV3 gives an HLS plan its subtitle
+// rendition and reports whether it kept it. A rendition that already failed
+// falls back to the sidecar rather than exhausting the route: the two are
+// different recipes.
+func applyHLSSubtitleRenditionUnlessAttemptedV3(input PlannerInputV3, plan *PlanV3, subtitle SubtitlePolicyResultV3) bool {
+	applyHLSSubtitleRenditionV3(plan)
+	finalizePlanIdentityV3(plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+	if !planAttemptedV3(*plan, input.Request.ClientPlaybackContext.Output.OutputContextID, input.AttemptedKeys) {
+		return true
+	}
+	applySubtitleDecisionV3(plan, subtitle.Decision)
+	plan.Claims.Subtitles = subtitle.Claims
+	finalizePlanIdentityV3(plan, input.Request.PlaybackAttemptID, input.Request.ClientPlaybackContext.Output.OutputContextID)
+	return false
 }
 
 // applyHLSSubtitleRenditionV3 moves the plan's selected subtitle into its HLS
@@ -1031,6 +2644,15 @@ func canStripDolbyVisionToHDR10V3(source SourceDescriptorV3, request StartReques
 	// safe only when the DOVI compatibility id explicitly identifies HDR10.
 	return source.DVProfile == 7 || source.DVProfile == 8 && source.DVBLCompatID == 1
 }
+
+// dvRemuxModeV3 is the Dolby Vision recipe of one remux candidate.
+type dvRemuxModeV3 int
+
+const (
+	dvRemuxPreserveV3 dvRemuxModeV3 = iota
+	dvRemuxDV81V3
+	dvRemuxStripV3
+)
 
 // canServerConvertDV7ToDV81V3 reports whether an HLS copy can carry this
 // Profile 7 source as Profile 8.1 to a client that takes it. Only a
@@ -1133,10 +2755,6 @@ type QualityResultV3 struct {
 	// ExplicitRung marks a user-selected fixed rung, as opposed to an
 	// automatic reduction from device limits, bandwidth evidence, or caps.
 	ExplicitRung bool
-	// SourceExceedsCap reports whether the original source exceeds the
-	// request's explicit bandwidth cap (or has an unknown video bitrate under
-	// one), independent of whether another limit lowered the selected rung.
-	SourceExceedsCap bool
 	// Class is the resolution class a reduction encodes at, which its frame
 	// alone does not give: a 2.67:1 film's 720p High rung and its 1080p class
 	// fitted to the box are both 1920x720. 0 when the quality keeps the
@@ -1176,9 +2794,7 @@ func ResolveQualityPolicyV3(request StartRequestV3, source SourceDescriptorV3) Q
 	// cannot be shown to fit it, as with the server cap.
 	capExceededBySource := capKbps > 0 && (source.BitrateKbps > capKbps || source.BitrateKbps <= 0 && source.VideoCodec != "")
 	if rung, ok := ladderRungForLabelV3(quality); ok {
-		res := compoundRungQualityResultV3(rung, source, capKbps, warnings)
-		res.SourceExceedsCap = capExceededBySource
-		return res
+		return compoundRungQualityResultV3(rung, source, capKbps, warnings)
 	}
 	targetHeight := source.Height
 	reason := "quality_auto_source"
@@ -1299,7 +2915,7 @@ func ResolveQualityPolicyV3(request StartRequestV3, source SourceDescriptorV3) Q
 		// is a hard delivery ceiling, never advisory.
 		bitrate = capKbps
 	}
-	result := QualityResultV3{Label: label, Width: width, Height: effectiveHeight, Class: class.Height, BitrateKbps: bitrate, PreservesSource: !capApplied && !overEstimate && source.Height > 0 && effectiveHeight >= source.Height, ExplicitRung: explicitRung, SourceExceedsCap: capExceededBySource, BudgetKbps: budgetKbps, Reason: reason, Warnings: warnings}
+	result := QualityResultV3{Label: label, Width: width, Height: effectiveHeight, Class: class.Height, BitrateKbps: bitrate, PreservesSource: !capApplied && !overEstimate && source.Height > 0 && effectiveHeight >= source.Height, ExplicitRung: explicitRung, BudgetKbps: budgetKbps, Reason: reason, Warnings: warnings}
 	result.RequiresTranscode = !result.PreservesSource
 	return result
 }
@@ -1388,6 +3004,91 @@ func compoundRungQualityResultV3(rung ladderRungV3, source SourceDescriptorV3, c
 	}
 }
 
+// sourceClassLadderRungV3 returns the highest-bitrate ladder rung for a
+// resolution class. ladderRungsV3 is ordered by descending class and bitrate,
+// so the first matching height is the class's ceiling (2160p -> 40 Mbps,
+// 1080p -> 10 Mbps, 720p -> 4 Mbps).
+func sourceClassLadderRungV3(classHeight int) (ladderRungV3, bool) {
+	if classHeight <= 0 {
+		return ladderRungV3{}, false
+	}
+	for _, rung := range ladderRungsV3 {
+		if rung.Height == classHeight {
+			return rung, true
+		}
+	}
+	return ladderRungV3{}, false
+}
+
+// forcedEncodeQualityResultV3 replaces a source-preserving quality result with
+// the source-class ladder rung when an otherwise source-preserving route is
+// forced to encode (burn-in, HDR handling, or capability evidence). Without
+// this the encode inherits the source bitrate — a ~76 Mbps "original quality"
+// result — which no hardware encoder keeps up with in realtime. The compound
+// rung machinery preserves the source's exact dimensions and clamps to a lower
+// source bitrate when one exists.
+// availableQualitiesForRouteV3 keeps source-preserving HDR planning lazy while
+// still advertising the choices the configured policy allows. Selecting a
+// lower HDR rung performs the executor capability lookup during the replan;
+// building the menu itself never probes local or pooled executors.
+func availableQualitiesForRouteV3(input PlannerInputV3, source SourceDescriptorV3) []AvailableQualityV3 {
+	if lowerVersionServesQualitiesV3(input) {
+		// An HDR source playing through a lower version still describes that
+		// version's menu, including the plain resolution entry that plays it
+		// unchanged; the HDR-specific list belongs to the source route.
+		return lowerVersionQualitiesV3(input)
+	}
+	qualities := []AvailableQualityV3{{
+		Label:           QualityOriginalV3,
+		Height:          source.Height,
+		BitrateKbps:     source.BitrateKbps,
+		PreservesSource: true,
+	}}
+	if source.Height <= 0 {
+		// Fixed rungs must sit strictly below a known source height; unknown
+		// probe metadata cannot prove that any advertised rung avoids upscaling.
+		return qualities
+	}
+	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) || !input.Settings.TranscodeEnabled || input.Settings.ViewerTranscodeDisabled {
+		return qualities
+	}
+	if is4KSourceV3(input.EffectiveFile, source) && !input.Settings.Allow4KTranscode {
+		return qualities
+	}
+	if source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 &&
+		tonemap.NewPolicy(input.Settings.HardwareToneMapEnabled, input.Settings.SoftwareToneMapEnabled) == tonemap.PolicyNone {
+		return qualities
+	}
+	for _, rung := range ladderRungsV3 {
+		if !ladderRungPublishableV3(rung, source) {
+			continue
+		}
+		qualities = append(qualities, AvailableQualityV3{
+			Label:       rung.Label,
+			DisplayName: rung.DisplayName,
+			Height:      rung.Height,
+			BitrateKbps: rung.BitrateKbps,
+		})
+	}
+	return qualities
+}
+
+func forcedEncodeQualityResultV3(source SourceDescriptorV3, quality QualityResultV3) QualityResultV3 {
+	rung, ok := sourceClassLadderRungV3(sourceLadderHeightV3(source))
+	if !ok {
+		return quality
+	}
+	replaced := compoundRungQualityResultV3(rung, source, 0, quality.Warnings)
+	// The encode is happening regardless of whether the source already fit the
+	// rung, so the result must not advertise a source-preserving route or a
+	// user-selected fixed rung.
+	replaced.PreservesSource = false
+	replaced.RequiresTranscode = true
+	replaced.ExplicitRung = quality.ExplicitRung
+	replaced.Reason = quality.Reason
+	return replaced
+}
+
 // originalQualityResultV3 keeps the source's frame. Its label is the exact
 // source height: a class label would scale a 3840x1600 source to 1080 lines
 // whenever the original route still needs a video transcode.
@@ -1441,6 +3142,14 @@ func HLSCopyFitsMPEGTS(videoCodec, audioCodec string) bool {
 // into an HLS delivery. The allowlist follows the HLS authoring spec (AAC,
 // AC-3, E-AC-3, MP3); everything else — DTS, TrueHD, PCM, Opus — must be
 // converted even when the client can decode it in a progressive container.
+// progressiveCopyFitsMP4V3 reports whether a progressive remux, which always
+// writes MP4, can stream-copy an audio codec. FFmpeg's MP4 muxer refuses a
+// TrueHD copy as experimental (exit 88), so TrueHD is converted even when the
+// client decodes it.
+func progressiveCopyFitsMP4V3(codec string) bool {
+	return normalizeCodecV3(codec) != audioCodecTrueHD
+}
+
 func hlsNativeAudioCodecV3(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "aac", "ac3", "eac3", "mp3":
@@ -1449,12 +3158,13 @@ func hlsNativeAudioCodecV3(codec string) bool {
 	return false
 }
 
-// progressiveCopyFitsMP4V3 reports whether a progressive remux, which always
-// writes MP4, can stream-copy an audio codec. FFmpeg's MP4 muxer refuses a
-// TrueHD copy as experimental (exit 88), so TrueHD is converted even when the
-// client decodes it.
-func progressiveCopyFitsMP4V3(codec string) bool {
-	return normalizeCodecV3(codec) != audioCodecTrueHD
+// hdrTranscodeUnavailableV3 mirrors planVideoTranscodeV3's terminal
+// condition: no validated HDR-preserving or tone-map transcode recipe exists.
+func hdrTranscodeUnavailableV3(input PlannerInputV3, source SourceDescriptorV3) bool {
+	if source.DynamicRange == "" || source.DynamicRange == DynamicRangeSDRV3 {
+		return false
+	}
+	return !resolveToneMapRecipeV3(input, source, nil).ok
 }
 
 type resolvedToneMapRecipeV3 struct {
@@ -1464,6 +3174,13 @@ type resolvedToneMapRecipeV3 struct {
 	revision    tonemap.SourceRevision
 	hlsRegistry *TransformationRegistryV3
 	ok          bool
+}
+
+// toneMapRecipeV3 freezes the policy, preferred validated executor, safe source
+// resolution, and source revision required by an HDR video transcode plan.
+func toneMapRecipeV3(input PlannerInputV3, source SourceDescriptorV3) (tonemap.Policy, tonemap.Mode, tonemap.SourceResolution, tonemap.SourceRevision, bool) {
+	recipe := resolveToneMapRecipeV3(input, source, nil)
+	return recipe.policy, recipe.mode, recipe.resolution, recipe.revision, recipe.ok
 }
 
 func resolveToneMapRecipeV3(input PlannerInputV3, source SourceDescriptorV3, hlsRegistry *TransformationRegistryV3) resolvedToneMapRecipeV3 {
@@ -1513,6 +3230,58 @@ func toneMapSourceResolutionV3(file *models.MediaFile, source SourceDescriptorV3
 	return tonemap.ResolveSource(metadata)
 }
 
+// toneMapRecipeVersionV3 includes the transformation recipe version only when
+// tone mapping is part of the executable plan.
+func toneMapRecipeVersionV3(enabled bool) string {
+	if enabled {
+		return TransformationHDRToSDRToneMapRecipeVersionV3
+	}
+	return ""
+}
+
+// restrictRequestDeliveriesV3 returns request with every delivery class not in
+// allow disabled. An empty allow list means every class stays as advertised. It
+// clones the delivery map so a caller's durable request (which may be aliased
+// into the planner input) is never mutated, and leaves an excluded class's
+// other fields intact so diagnostics still describe what the client offered.
+func restrictRequestDeliveriesV3(request StartRequestV3, allow []string) StartRequestV3 {
+	if len(allow) == 0 {
+		return request
+	}
+	deliveries := CloneDeliveryCapabilitiesV3(request.ClientPlaybackContext.Deliveries)
+	for class, capability := range deliveries {
+		if containsFoldV3(allow, class) {
+			continue
+		}
+		capability.Enabled = false
+		capability.SupportedOnDevice = false
+		deliveries[class] = capability
+	}
+	request.ClientPlaybackContext.Deliveries = deliveries
+	return request
+}
+
+// videoTranscodeExecutableV3 mirrors planVideoTranscodeV3's terminal
+// preconditions: it reports whether a validated video transcode of this
+// source could actually run for this client and configuration.
+func videoTranscodeExecutableV3(input PlannerInputV3, source SourceDescriptorV3) bool {
+	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) || !input.Settings.TranscodeEnabled {
+		return false
+	}
+	if is4KSourceV3(input.EffectiveFile, source) && !input.Settings.Allow4KTranscode {
+		return false
+	}
+	if hdrTranscodeUnavailableV3(input, source) {
+		return false
+	}
+	registry := input.hlsVideoRegistry()
+	if registry == nil || !registry.Available(TransformationAudioToAACV3) {
+		return false
+	}
+	_, videoOK := selectTargetVideoCodecV3(input, registry)
+	return videoOK
+}
+
 func recipeFromSourceV3(source SourceDescriptorV3) EffectiveRecipeV3 {
 	return EffectiveRecipeV3{VideoCodec: source.VideoCodec, AudioCodec: source.AudioCodec, Width: intPointerV3(source.Width), Height: intPointerV3(source.Height), FrameRate: floatPointerV3(source.FrameRate), BitrateKbps: intPointerV3(source.BitrateKbps), DynamicRange: source.DynamicRange, AudioChannels: intPointerV3(source.AudioChannels), AudioLayout: source.AudioLayout}
 }
@@ -1530,6 +3299,49 @@ func selectedTracksForPlanV3(file *models.MediaFile, audioIndex int, subtitle Su
 	return selected
 }
 
+// audioInventoryV3 builds the plan's audio inventory at its canonical selection
+// ordinals. The raw container stream index is preserved on each entry (it is
+// what the serve path and the ffmpeg mapping use), while track_id and
+// selection_index name the value a client must echo to select the track; they
+// always agree with selected_tracks.audio and the audio_track_index request
+// field. The input slice is never mutated; the catalog keeps its own tracks.
+// AudioInventoryV3 builds the authoritative per-track audio inventory for file.
+func AudioInventoryV3(file *models.MediaFile) []AudioInventoryItemV3 {
+	return audioInventoryV3(file)
+}
+
+func audioInventoryV3(file *models.MediaFile) []AudioInventoryItemV3 {
+	if file == nil || len(file.AudioTracks) == 0 {
+		// Return an empty, non-nil slice: audio_tracks has no omitempty on
+		// PlaybackInventoryV3, so a nil slice would serialize as null and a
+		// client could not tell an enumerated-empty release from a source the
+		// server never probed. The realtime push already normalized nil to [],
+		// and the inventory endpoint must match that shape.
+		return []AudioInventoryItemV3{}
+	}
+	items := make([]AudioInventoryItemV3, len(file.AudioTracks))
+	for i, track := range file.AudioTracks {
+		items[i] = AudioInventoryItemV3{
+			Index:          track.Index,
+			Title:          track.Title,
+			EmbeddedTitle:  track.EmbeddedTitle,
+			Language:       track.Language,
+			Languages:      track.Languages,
+			Codec:          track.Codec,
+			Profile:        track.Profile,
+			Layout:         track.Layout,
+			Channels:       track.Channels,
+			Bitrate:        track.Bitrate,
+			SampleRate:     track.SampleRate,
+			BitDepth:       track.BitDepth,
+			Default:        track.Default,
+			TrackID:        TrackIDV3(file.ID, "audio", i),
+			SelectionIndex: i,
+		}
+	}
+	return items
+}
+
 // audioSelectionUsesContainerDefaultV3 reports whether an untouched source
 // stream can realize the selected audio track without client-side selection.
 // Clients that explicitly claim client_selected_audio_track_v1 on
@@ -1538,25 +3350,159 @@ func audioSelectionUsesContainerDefaultV3(file *models.MediaFile, audioIndex int
 	if file == nil || len(file.AudioTracks) == 0 {
 		return true
 	}
-	return playedAudioIndexV3(file, audioIndex) == playedAudioIndexV3(file, -1)
-}
-
-// playedAudioIndexV3 is the audio ordinal a plan selecting audioIndex plays:
-// that track when the file has it, otherwise the container default (the first
-// default-flagged track, else the first). It is -1 for a file without audio.
-func playedAudioIndexV3(file *models.MediaFile, audioIndex int) int {
-	if file == nil || len(file.AudioTracks) == 0 {
-		return -1
-	}
-	if audioIndex >= 0 && audioIndex < len(file.AudioTracks) {
-		return audioIndex
-	}
+	defaultIndex := 0
 	for index, track := range file.AudioTracks {
 		if track.Default {
-			return index
+			defaultIndex = index
+			break
 		}
 	}
-	return 0
+	if audioIndex < 0 || audioIndex >= len(file.AudioTracks) {
+		audioIndex = defaultIndex
+	}
+	return audioIndex == defaultIndex
+}
+
+// effectiveVirtualURIV3 exposes the substituted virtual candidate URI on the
+// plan. A neutral catalog row (virtual://movie/ttNNNN with no result=) is
+// replaced by a probed candidate during planning; the plan's effective file ID
+// already points at that candidate, but clients that key their version menu on
+// the requested row need the URI too so a first play adopts the working
+// version. It returns "" when the effective file is not a virtual candidate.
+func effectiveVirtualURIV3(input PlannerInputV3) string {
+	if input.EffectiveFile != nil && strings.HasPrefix(input.EffectiveFile.FilePath, "virtual://") {
+		return input.EffectiveFile.FilePath
+	}
+	return ""
+}
+
+// virtualSourceRevisionPrefix domain-separates the revision hash so it can
+// never collide with another hash of the same candidate identity.
+const virtualSourceRevisionPrefix = "silo.virtual-source-revision.v2\x00"
+
+// virtualSourceRevisionV3 returns an opaque, non-secret revision of the
+// resolved virtual source candidate. It names the media generation: the
+// `?result=` candidate pick plus the track-evidence generation that describes
+// the bytes behind it (probe stamp, version, and a canonical fingerprint of
+// every audio/subtitle/video track — never a provider URL, token, header, or
+// refresh timestamp). Re-planning the same candidate with unchanged evidence
+// yields the same revision; resolving a different candidate — or repairing the
+// inventory under the same candidate id — yields a different one. Clients key
+// source-change recovery on it, so a corrected inventory re-arms exactly like
+// a rotation while a signed-URL renewal alone stays silent.
+// It returns "" when the effective file is not a virtual candidate or carries
+// no candidate identity (for example a neutral requested row that was planned
+// without a substitution).
+func virtualSourceRevisionV3(input PlannerInputV3) string {
+	candidateIdentity := effectiveVirtualCandidateIdentityV3(input.EffectiveFile)
+	if candidateIdentity == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(virtualSourceRevisionPrefix + candidateIdentity + "\x00" + virtualSourceEvidenceGenerationV3(input.EffectiveFile)))
+	return hex.EncodeToString(sum[:12])
+}
+
+// virtualSourceEvidenceGenerationV3 folds the effective file's track-evidence
+// generation into the source revision. A rematch adoption clears the probe
+// stamp and rewrites the declared track inventory under the same `?result=`
+// id (see adoptRematchedVirtualResolution), so the candidate identity alone
+// cannot tell a corrected inventory from a stale one. The generation carries
+// only stable, provider-neutral evidence: the probe timestamp (unix seconds,
+// so sub-second DB rounding cannot flap the hash), the probe schema version,
+// and a canonical fingerprint of every track that moves the plan — audio
+// codec/layout/languages, subtitle language/codec/codec-equivalence/flags,
+// video codec/profile/range/bit-depth/dimensions. Signed-URL renewals, refresh
+// timestamps, and provider credentials are deliberately excluded.
+func virtualSourceEvidenceGenerationV3(file *models.MediaFile) string {
+	if file == nil {
+		return ""
+	}
+	var b strings.Builder
+	if file.ProbeUpdatedAt != nil && !file.ProbeUpdatedAt.IsZero() {
+		b.WriteString(strconv.FormatInt(file.ProbeUpdatedAt.UTC().Unix(), 10))
+	}
+	b.WriteString("\x00")
+	b.WriteString(strconv.Itoa(file.ProbeVersion))
+	b.WriteString("\x00")
+	for _, vt := range file.VideoTracks {
+		b.WriteString(strings.ToLower(strings.TrimSpace(vt.Codec)))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(vt.Profile)))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(vt.VideoRange)))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(vt.VideoRangeType)))
+		b.WriteString("\x00")
+		b.WriteString(strconv.Itoa(vt.BitDepth))
+		b.WriteString("\x00")
+		b.WriteString(strconv.Itoa(vt.Width))
+		b.WriteString("x")
+		b.WriteString(strconv.Itoa(vt.Height))
+		b.WriteString("\x00")
+	}
+	for _, at := range file.AudioTracks {
+		b.WriteString(strings.ToLower(strings.TrimSpace(at.Codec)))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(at.Layout)))
+		b.WriteString("\x00")
+		b.WriteString(strconv.Itoa(at.Channels))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(at.Language)))
+		b.WriteString("\x00")
+		langs := append([]string(nil), at.Languages...)
+		sort.Strings(langs)
+		b.WriteString(strings.ToLower(strings.TrimSpace(strings.Join(langs, ","))))
+		b.WriteString("\x00")
+		b.WriteString(strconv.Itoa(at.Index))
+		b.WriteString("\x00")
+	}
+	for _, st := range file.SubtitleTracks {
+		b.WriteString(strings.ToLower(strings.TrimSpace(st.Language)))
+		b.WriteString("\x00")
+		b.WriteString(normalizeCodecV3(st.Codec))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(st.Title)))
+		b.WriteString("\x00")
+		b.WriteString(strings.ToLower(strings.TrimSpace(st.EmbeddedTitle)))
+		b.WriteString("\x00")
+		b.WriteString(path.Base(strings.TrimSpace(st.FileName)))
+		b.WriteString("\x00")
+		b.WriteString(strconv.FormatBool(st.Forced))
+		b.WriteString("\x00")
+		b.WriteString(strconv.FormatBool(st.HearingImpaired))
+		b.WriteString("\x00")
+		b.WriteString(strconv.Itoa(st.Index))
+		b.WriteString("\x00")
+	}
+	for _, es := range file.ExternalSubtitles {
+		b.WriteString(strings.ToLower(strings.TrimSpace(es.Language)))
+		b.WriteString("\x00")
+		b.WriteString(normalizeCodecV3(es.Format))
+		b.WriteString("\x00")
+		b.WriteString(path.Base(strings.TrimSpace(es.Path)))
+		b.WriteString("\x00")
+		b.WriteString(strconv.FormatBool(es.Forced))
+		b.WriteString("\x00")
+		b.WriteString(strconv.FormatBool(es.HearingImpaired))
+		b.WriteString("\x00")
+	}
+	return b.String()
+}
+
+// effectiveVirtualCandidateIdentityV3 extracts the provider-neutral candidate
+// fingerprint from a virtual effective file. The fingerprint is the resolver's
+// `?result=` pick, which is itself an opaque hash of the candidate's stable
+// stream fields (see virtuallibrary/stream.CandidateVariantID). A row without a
+// pick has no identity to distinguish one candidate from another.
+func effectiveVirtualCandidateIdentityV3(file *models.MediaFile) string {
+	if file == nil || !strings.HasPrefix(strings.TrimSpace(file.FilePath), "virtual://") {
+		return ""
+	}
+	parsed, err := url.Parse(file.FilePath)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Query().Get("result"))
 }
 
 func finalizePlanIdentityV3(plan *PlanV3, attemptID string, outputContextID string) {
@@ -1579,12 +3525,43 @@ func planAttemptedV3(plan PlanV3, outputContextID string, attempted []string) bo
 func terminalPlannerResultV3(reason, message string, retryable bool) PlannerResultV3 {
 	return PlannerResultV3{Terminal: &TerminalV3{Reason: reason, Message: message, Retryable: retryable}, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
 }
+
+// terminalPlannerResultV3WithDetail is terminalPlannerResultV3 with a
+// diagnostic detail line naming the probe fields that blocked the route.
+func terminalPlannerResultV3WithDetail(reason, message, detail string, retryable bool) PlannerResultV3 {
+	return PlannerResultV3{Terminal: &TerminalV3{Reason: reason, Message: message, Retryable: retryable, Detail: detail}, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
+}
+
 func subtitlePolicyNameV3(f SubtitleFidelityV3) string {
 	if f == SubtitleFidelityPreserveV3 {
 		return "require_authored_fidelity"
 	}
 	return "allow_simplified_rendering"
 }
+
+// subtitleInventoryVerifiedV3 reports whether the effective source's track
+// inventory has positive probe evidence. The resolver's own provenance wins
+// when present; without it (a local source, or an older caller) the row's probe
+// stamp decides, matching the stamp-derived InventoryStatus published beside it.
+func subtitleInventoryVerifiedV3(file *models.MediaFile, provenance string) bool {
+	switch provenance {
+	case InventoryProvenanceVerifiedV3:
+		return true
+	case InventoryProvenanceDeclaredV3, InventoryProvenancePendingV3, InventoryProvenanceFailedV3:
+		return false
+	}
+	return file != nil && file.ProbeUpdatedAt != nil
+}
+
+// Inventory provenance values. They mirror the handler-side ProbeProvenance
+// vocabulary; the planner reads only the published string.
+const (
+	InventoryProvenanceVerifiedV3 = "verified"
+	InventoryProvenanceDeclaredV3 = "declared"
+	InventoryProvenancePendingV3  = "pending"
+	InventoryProvenanceFailedV3   = "failed"
+)
+
 func floatOrZeroV3(v *float64) float64 {
 	if v == nil {
 		return 0
@@ -1615,6 +3592,9 @@ func resolutionHeightV3(v string) int {
 	value, _ := strconv.Atoi(strings.TrimSuffix(strings.ToLower(v), "p"))
 	if strings.EqualFold(v, "4k") {
 		return 2160
+	}
+	if _, h, ok := parseWxHResolution(v); ok {
+		return h
 	}
 	return value
 }
@@ -1657,6 +3637,19 @@ func capLadderClassV3(capKbps int) int {
 func StreamBudgetKbpsV3(kbps int) int {
 	return int(float64(kbps) * 0.8)
 }
+func ladderHeightForBandwidthV3(kbps int) int {
+	switch {
+	case kbps >= 20_000:
+		return 2160
+	case kbps >= 8_000:
+		return 1080
+	case kbps >= 4_000:
+		return 720
+	default:
+		return 480
+	}
+}
+
 func minPositiveV3(a, b int) int {
 	if a <= 0 {
 		return b
@@ -1665,6 +3658,42 @@ func minPositiveV3(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// CappedRungHeightV3 returns an explicit rung height after a bandwidth cap is
+// applied exactly as ResolveQualityPolicyV3 applies it to a fixed rung: a rung
+// that would preserve the source is lowered only when the source bitrate
+// exceeds the cap, and a lower (transcode) rung is lowered only when its own
+// ladder bitrate exceeds the cap. It returns the adjusted height and whether
+// the cap constrained the rung.
+//
+// The virtual candidate picker shares this derivation so a native
+// source-preserving stream under the cap is never displaced by a lower rung,
+// while a stream whose bitrate exceeds the cap still falls to the cap's rung.
+func CappedRungHeightV3(rungHeight, sourceHeight, sourceBitrateKbps, capKbps int) (int, bool) {
+	targetHeight := rungHeight
+	if sourceHeight > 0 && targetHeight > sourceHeight {
+		targetHeight = sourceHeight
+	}
+	if capKbps <= 0 {
+		return targetHeight, false
+	}
+	wouldPreserve := sourceHeight > 0 && targetHeight >= sourceHeight
+	if (!wouldPreserve || sourceBitrateKbps <= capKbps) &&
+		(wouldPreserve || ladderBitrateKbpsV3(targetHeight) <= capKbps) {
+		return targetHeight, false
+	}
+	if capHeight := ladderHeightForBandwidthV3(int(float64(capKbps) * 0.8)); capHeight < targetHeight {
+		targetHeight = capHeight
+	}
+	return targetHeight, true
+}
+
+// ladderBitrateKbpsV3 retains the established bitrate for each plain
+// resolution preference. Explicit menu steps use ladderRungsV3 below.
+func ladderBitrateKbpsV3(height int) int {
+	bitrates := map[int]int{480: 1_500, 720: 2_000, 1080: 6_000, 2160: 20_000}
+	return bitrates[resolutionHeightV3(resolutionLabelV3(height))]
 }
 
 // ladderClassBitrateKbpsV3 is the encode bitrate automatic quality and the
@@ -1763,7 +3792,7 @@ func ladderRungForLabelV3(label string) (ladderRungV3, bool) {
 
 // sourceLadderHeightV3 classifies a source by the smallest class whose bounds
 // contain both dimensions, the scanner's buckets for a file's resolution label
-// (scanner.ResolutionLabel). Cropped and cinema-aspect encodes therefore land in
+// (scanner.mapResolution). Cropped and cinema-aspect encodes therefore land in
 // the class the catalog shows: 1918x872 is 1080p and 3840x1540 is 2160p. An 8K
 // source is 4320p, above every rung, so its 4K rungs scale down to 2160 lines.
 func sourceLadderHeightV3(source SourceDescriptorV3) int {
@@ -1802,6 +3831,15 @@ func ladderRungPublishableV3(rung ladderRungV3, source SourceDescriptorV3) bool 
 	return source.BitrateKbps > 0 && rung.BitrateKbps < source.BitrateKbps
 }
 
+func SortedTransformationNamesV3(values []TransformationV3) []string {
+	result := make([]string, 0, len(values))
+	for _, v := range values {
+		result = append(result, v.Name)
+	}
+	sort.Strings(result)
+	return result
+}
+
 func deliveryAvailableV3(request StartRequestV3, deliveryClass string) bool {
 	capability, ok := request.ClientPlaybackContext.Deliveries[deliveryClass]
 	if !ok {
@@ -1820,23 +3858,44 @@ func cloneRemuxPlanCandidateV3(plan PlanV3) PlanV3 {
 	return plan
 }
 
+// deliveryAudioCodecSupportedV3 is the single scoped-audio rule shared by the
+// pre-plan claim check and the post-recipe delivery check, so both agree on
+// exactly which codec a delivery accepts for a given claim.
+//
+// A delivery that declares no audio lists at all keeps the caller's legacy
+// fallback, because older clients use an absent list to mean "unspecified."
+// When it does declare lists, they are authoritative subsets of the top-level
+// device capabilities — with one deliberate exception for passthrough. A
+// validated passthrough claim is a property of the sink (proven by exact
+// evidence, a matching entry, and the layout-aware feature), not of the
+// delivery: a delivery that declares decode-only lists says nothing about
+// passthrough, so its empty passthrough list must not revoke the validated
+// claim. Re-reading that silence as "no passthrough" forced an E-AC-3 sink
+// that the server had just validated into an unnecessary E-AC-3 to AAC
+// conversion on the remux route. When the delivery does declare passthrough
+// codecs, they stay authoritative.
+func deliveryAudioCodecSupportedV3(capability DeliveryCapabilityV3, codec string, claim AudioClaimsV3, fallback bool) bool {
+	hasAudioConstraints := len(capability.AudioDecodeCodecs) > 0 || len(capability.AudioPassthroughCodecs) > 0
+	if !hasAudioConstraints {
+		return fallback
+	}
+	if claim.Passthrough {
+		if len(capability.AudioPassthroughCodecs) == 0 {
+			return true
+		}
+		return containsFoldV3(capability.AudioPassthroughCodecs, codec)
+	}
+	return containsFoldV3(capability.AudioDecodeCodecs, codec)
+}
+
 // deliverySupportsAudioClaimV3 narrows a device-wide audio claim to the active
 // delivery when the client supplies scoped decode or passthrough lists.
-// Only legacy clients use two empty lists to mean "unspecified."
 func deliverySupportsAudioClaimV3(request StartRequestV3, deliveryClass, codec string, claim AudioClaimsV3, fallback bool) bool {
 	capability, ok := request.ClientPlaybackContext.Deliveries[deliveryClass]
 	if !ok || !capability.Enabled || !capability.SupportedOnDevice {
 		return false
 	}
-	if len(capability.AudioDecodeCodecs) == 0 && len(capability.AudioPassthroughCodecs) == 0 &&
-		!HasFeatureV3(capability.Features, FeatureExplicitCodecListsV3) {
-		return fallback
-	}
-	supportedCodecs := capability.AudioDecodeCodecs
-	if claim.Passthrough {
-		supportedCodecs = capability.AudioPassthroughCodecs
-	}
-	return containsFoldV3(supportedCodecs, codec)
+	return deliveryAudioCodecSupportedV3(capability, codec, claim, fallback)
 }
 
 // deliveryExceedsMaxChannelsV3 reports whether an audio stream in codec with
@@ -1888,9 +3947,73 @@ func audioRemuxFitsServerCapV3(input PlannerInputV3, file *models.MediaFile, aac
 	return totalBitrateKbps+aacKbps <= optionalValueV3(input.Request.BandwidthCapKbps)
 }
 
+// RouteDowngradeUnverifiedContainerV3 is the planner attribution for a direct
+// route declined because the client's container claim was a boolean statement
+// the server cannot verify. See directPlayContainerTrustedV3.
+const RouteDowngradeUnverifiedContainerV3 = "unverified_container"
+
+// opaqueDirectPlayContainerV3 reports whether container carries a stream
+// arrangement a boolean capability statement cannot validate. Matroska is the
+// case that matters: one mkv file can carry H.264/HEVC/AV1 video, any audio
+// codec, and arbitrary track layouts, so "the client lists mkv" says nothing
+// about whether its player can render the particular bytes. Container types
+// with a narrow, fixed stream shape (mp4/mov/m4v) and formats a platform
+// genuinely probes (webm in browsers) are not in this set.
+func opaqueDirectPlayContainerV3(container string) bool {
+	switch strings.ToLower(strings.TrimSpace(container)) {
+	case containerMKVV3, containerMatroskaV3:
+		return true
+	default:
+		return false
+	}
+}
+
+// directPlayContainerTrustedV3 reports whether the client's evidence is strong
+// enough to ship an opaque container as original bytes.
+//
+// A declared block is a boolean statement (web MediaSource.isTypeSupported)
+// that the server cannot verify and cannot update in a client it cannot ship:
+// an older first-party build or a third-party native client still lists mkv,
+// the direct stream is what reaches the device, and the player stalls. Those
+// clients get a packaged route (codec-copy MP4 remux, or a transcode whose
+// output the server produces and can therefore guarantee) instead.
+//
+// Probed evidence keeps direct play. exact (Android MediaCodecList) and
+// platform_attested (Apple's VideoToolbox plus pinned software stack) are
+// decoder attestations, not boolean container claims, so the ExoPlayer-class
+// clients that really do play Matroska are untouched. The known Apple
+// AVPlayer mis-advertisement is corrected earlier by
+// appleAVPlayerMKVContainerFallback, which strips mkv from the effective
+// container list for that client regardless of its evidence tier.
+func directPlayContainerTrustedV3(container string, request StartRequestV3) bool {
+	if !opaqueDirectPlayContainerV3(container) {
+		return true
+	}
+	switch request.Capabilities.VideoEvidence {
+	case EvidenceExactV3, EvidencePlatformAttestedV3:
+		return true
+	default:
+		return false
+	}
+}
+
+func trySelectDeliverablePlanV3(request StartRequestV3, deliveryClass string, plan PlanV3, attempted []string, routeExcluded *bool) bool {
+	if !deliverySupportsPlanV3(request, deliveryClass, plan) {
+		return false
+	}
+	if planAttemptedV3(plan, request.ClientPlaybackContext.Output.OutputContextID, attempted) {
+		if routeExcluded != nil {
+			*routeExcluded = true
+		}
+		return false
+	}
+	return true
+}
+
 // deliverySupportsPlanV3 applies the capability limits scoped to the delivery
-// class after a concrete recipe has been built. Older clients may advertise
-// only class availability, leaving the codec lists unspecified.
+// class after a concrete recipe has been built. Empty lists preserve clients
+// that only advertise class availability; non-empty lists are authoritative
+// subsets of the top-level device capabilities.
 func deliverySupportsPlanV3(request StartRequestV3, deliveryClass string, plan PlanV3) bool {
 	capability, ok := request.ClientPlaybackContext.Deliveries[deliveryClass]
 	if !ok || !capability.Enabled || !capability.SupportedOnDevice {
@@ -1899,34 +4022,24 @@ func deliverySupportsPlanV3(request StartRequestV3, deliveryClass string, plan P
 	if len(capability.Containers) > 0 && !containsFoldV3(capability.Containers, plan.Stream.Container) {
 		return false
 	}
-	explicit := HasFeatureV3(capability.Features, FeatureExplicitCodecListsV3)
-	video := strings.TrimSpace(plan.EffectiveRecipe.VideoCodec)
-	if video != "" && (explicit || len(capability.VideoCodecs) > 0) && !containsFoldV3(capability.VideoCodecs, video) {
+	if codec := strings.TrimSpace(plan.EffectiveRecipe.VideoCodec); codec != "" && len(capability.VideoCodecs) > 0 && !containsFoldV3(capability.VideoCodecs, codec) {
 		return false
 	}
-	// A video copy keeps the source depth even when the audio changes.
-	// The H.264 transcode always produces 8-bit video.
-	if video == transcodeCodecH264 && plan.Delivery != DeliveryTranscodeHLSV3 && plan.Source.BitDepth != 8 &&
-		webPlaybackV3(request) && HasFeatureV3(capability.Features, FeatureH2648BitOnlyV3) {
-		return false
-	}
-	// The web player probes native HDR10 only for HEVC Main 10. A codec its
-	// presenter handles is played that way instead. For any other codec the
-	// native copy is the only route that keeps HDR.
-	if explicit && plan.Claims.Video.HDR10 && video != transcodeCodecHEVC && webPlaybackV3(request) &&
-		clientManagesOriginalDynamicRangeV3(plan.Source, request) {
-		return false
-	}
-	if codec := strings.TrimSpace(plan.EffectiveRecipe.AudioCodec); codec != "" &&
-		!deliverySupportsAudioClaimV3(request, deliveryClass, codec, plan.Claims.Audio, true) {
-		return false
+	if codec := strings.TrimSpace(plan.EffectiveRecipe.AudioCodec); codec != "" {
+		// A delivery that declares no audio lists is permissive here: the
+		// classic behavior skips the check entirely. fallback=true preserves
+		// that, while the scoped codec rule is shared with the pre-plan claim
+		// check so the two cannot drift.
+		if !deliveryAudioCodecSupportedV3(capability, codec, plan.Claims.Audio, true) {
+			return false
+		}
 	}
 	if plan.EffectiveRecipe.AudioChannels != nil && deliveryExceedsMaxChannelsV3(request, deliveryClass, plan.EffectiveRecipe.AudioCodec, *plan.EffectiveRecipe.AudioChannels) {
 		return false
 	}
 	clientManagedOriginalRange := deliveryClass == DeliveryClassOriginalHTTPV3 &&
-		plan.DecisionReason == decisionReasonClientManagedDynamicRangeV3 && len(plan.Transformations) == 0 &&
-		clientManagesOriginalDynamicRangeV3(plan.Source, request)
+		len(plan.Transformations) == 0 &&
+		deliveryManagesOriginalDynamicRangeV3(capability, plan.Source)
 	if capability.HDRDetails != nil && !hdrDetailsSupportPlanV3(*capability.HDRDetails, plan) && !clientManagedOriginalRange {
 		return false
 	}

@@ -8,7 +8,7 @@ import type {
   OverlayPreset,
   OverlayShadow,
   RenderableOverlay,
-  type OverlayId,
+  OverlayId,
 } from "@/lib/overlays";
 
 import {

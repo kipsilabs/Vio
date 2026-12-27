@@ -1,7 +1,6 @@
 package userstore
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"regexp"
@@ -89,6 +88,26 @@ type DeviceSettingEntry struct {
 	Key            string
 	Value          string
 	UpdatedAt      string
+}
+
+// DeviceCapabilityProfile is the normalized, server-side capability set for
+// one (profile, device). It mirrors the ad-hoc X-Device-* capability headers
+// the prewarm path already consumes, so ranking has a single shape whether the
+// profile came from a Jellyfin handshake, a native capability report, or an
+// admin override.
+type DeviceCapabilityProfile struct {
+	ProfileID      string
+	DeviceID       string
+	CodecsVideo    []string
+	CodecsAudio    []string
+	Containers     []string
+	MaxResolution  string
+	HDR            bool
+	DolbyVision    bool
+	Source         string // client | admin | seed
+	Fingerprint    string
+	UpdatedAt      string
+	LastReportedAt string
 }
 
 // DeviceEntry is a durable app/device identity observed for one profile
@@ -585,15 +604,6 @@ type AudioPreference struct {
 	AudioLanguage   string               `json:"audio_language"`
 	TrackSignature  *AudioTrackSignature `json:"track_signature,omitempty"`
 	UpdatedAt       string               `json:"updated_at"`
-}
-
-// AudioPreferenceBatchReader reads, in one round trip, the profile's stored
-// audio preferences for several series (or movies), each identical to what
-// GetAudioPreference returns for it. Ids with no stored preference are absent.
-// ok is false when the backing store cannot answer, and the caller reads each
-// preference instead; a wrapper forwards the backing store's answer.
-type AudioPreferenceBatchReader interface { //nolint:iface // implemented by pgstore, asserted by the catalog detail batch
-	ListAudioPreferences(ctx context.Context, profileID string, seriesIDs []string) (prefs map[string]*AudioPreference, ok bool, err error)
 }
 
 // SeriesPlaybackPreference stores per-series file version traits.

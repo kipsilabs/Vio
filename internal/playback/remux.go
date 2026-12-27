@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +23,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
-	"github.com/Silo-Server/silo-server/internal/mediacontainer"
-	"github.com/Silo-Server/silo-server/internal/playback/keyframes"
 	"github.com/Silo-Server/silo-server/internal/processmetrics"
 
 	"github.com/Silo-Server/silo-server/internal/procgroup"
@@ -56,24 +53,6 @@ var (
 // open-GOP leading pictures that reference frames the copy never sent. The
 // escaped comma is part of one FFmpeg argument.
 const ResumeLeadingPictureDropBitstreamFilter = `noise=drop=lt(pts\,startpts)*not(key)`
-
-// primedResumeLeadingPictureDropBitstreamFilter is the drop for a primed copy
-// (see remuxIDRPrimer). It keeps the first packet, the primer IDR, and drops
-// everything else until the seek's keyframe, which the concat list places
-// remuxIDRPrimerSeconds (0.001) after it; register 0 marks that keyframe as
-// seen and register 1 holds its pts. From there it drops the keyframe's
-// leading pictures as ResumeLeadingPictureDropBitstreamFilter does. The concat
-// outpoint is checked against DTS, so frames that follow the IDR in decode
-// order, a keyframe among them, still pass it; matching the seek's keyframe by
-// time rather than by keyframe count drops them all. The 3 ms window absorbs a
-// time base too coarse to hold the 1 ms offset (a 1/500 MP4 track rounds it to
-// zero) and stays clear of the next frame at up to 240 fps.
-const primedResumeLeadingPictureDropBitstreamFilter = `noise=drop=if(gt(n\,0)*key*lte(abs((pts-startpts)*tb-0.001)\,0.003)\,st(0\,1)+st(1\,pts));gt(n\,0)*(not(ld(0))+not(key)*lt(pts\,ld(1)))`
-
-// remuxIDRPrimerSeconds is the primer's span in the concat list, and the
-// offset primedResumeLeadingPictureDropBitstreamFilter finds the seek's
-// keyframe at.
-const remuxIDRPrimerSeconds = 0.001
 
 // ffmpegBinary returns the path to the ffmpeg binary.
 // Resolved once at first call, then cached for the process lifetime.
@@ -135,47 +114,28 @@ func MacOSFFmpegPaths() []string {
 // advertised at planning time is guaranteed present in the binary that later
 // runs.
 func ResolveFFmpegPath(configured string) string {
-	return resolveFFmpegPath(configured, exec.LookPath, ffmpegBinary, func(stored, used string) {
-		warnFFmpegFallback(slog.Default(), &ffmpegFallbackWarned, stored, used)
-	})
+	return resolveFFmpegPath(configured, exec.LookPath, ffmpegBinary)
 }
 
 func resolveFFmpegPath(
 	configured string,
 	lookPath func(string) (string, error),
 	discover func() string,
-	fellBack func(stored, used string),
 ) string {
 	configured = strings.TrimSpace(configured)
 	if configured == "" {
 		return discover()
 	}
-	// An image upgrade or a different node may lack the stored default.
-	// Keep explicit custom paths so a configuration error stays visible.
+	// Older and container-oriented settings use Silo's or Jellyfin's default
+	// install path. Treat those conventional defaults as discovery only when
+	// absent on this host so upgrades and mixed macOS/Linux clusters switch
+	// cleanly; genuinely custom invalid paths must still fail loudly.
 	if configured == siloFFmpegPath || configured == jellyfinFFmpegPath {
-		// Only a missing file falls back: one that exists but cannot run is
-		// kept, so its failure is reported rather than hidden.
-		if _, err := lookPath(configured); errors.Is(err, fs.ErrNotExist) {
-			used := discover()
-			fellBack(configured, used)
-			return used
+		if _, err := lookPath(configured); err != nil {
+			return discover()
 		}
 	}
 	return configured
-}
-
-// ffmpegFallbackWarned latches warnFFmpegFallback per stored and used path.
-var ffmpegFallbackWarned sync.Map
-
-// warnFFmpegFallback says once per process and pair of paths that the stored
-// FFmpeg path is not installed and which binary runs instead: the resolver
-// runs on every playback start.
-func warnFFmpegFallback(logger *slog.Logger, warned *sync.Map, stored, used string) {
-	if _, seen := warned.LoadOrStore(stored+"\x00"+used, struct{}{}); seen {
-		return
-	}
-	logger.Warn("Using the discovered FFmpeg because the configured default is missing",
-		"stored", stored, "using", used)
 }
 
 // supportsDoviRPUFilter reports whether the given FFmpeg binary can run
@@ -227,7 +187,7 @@ func supportsLeadingPictureDropFilter(bin string) bool {
 
 // remuxDVProfile neutralizes a Dolby Vision profile the local ffmpeg cannot
 // handle. Profile 7 is the only profile that triggers an RPU strip in
-// the remux arguments; when the strip is unavailable — the dovi_rpu filter is
+// buildRemuxArgs; when the strip is unavailable — the dovi_rpu filter is
 // missing, or this source's RPU cannot be parsed — the remux must still start
 // (an unknown bitstream filter aborts ffmpeg immediately, and a filter that
 // rejects every packet hangs the session), so fall back to the pre-strip
@@ -248,61 +208,42 @@ type RemuxSession struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	outputPipe io.ReadCloser
-	stderr     *remuxStderr
 	closeOnce  sync.Once
 	closeErr   error
-	// contextEnded records that the session's context ended before it was
-	// reaped: the request went away or Abort withdrew the stream.
-	contextEnded bool
+	stderr     *remuxStderrTail
 }
 
-// ffmpegDemuxErrorLine starts the line FFmpeg logs when reading its input
-// fails with anything other than end of file: a disk that drops out, an I/O
-// error, a network source that closes early. FFmpeg then finishes the output
-// as though the input had ended there and exits 0, so this line is the only
-// sign that the output stops short of the source. FFmpeg 7.1.4 (the
-// jellyfin-ffmpeg build) and 9.0.2 both behave this way.
-const ffmpegDemuxErrorLine = "Error during demuxing"
+// remuxStderrLimit bounds the captured FFmpeg stderr. A remux logs at
+// -loglevel error, so a start failure fits in a few hundred bytes; the cap
+// only keeps a pathological process from growing the buffer.
+const remuxStderrLimit = 4 << 10
 
-// remuxStderrTailBytes bounds the FFmpeg diagnostics a remux keeps for its
-// failure log. -loglevel error keeps them short; the bound only matters for a
-// damaged source that logs an error per packet.
-const remuxStderrTailBytes = 4 << 10
-
-// remuxStderr keeps the end of FFmpeg's diagnostics and notes whether the
-// demuxer stopped on an error. exec copies stderr on its own goroutine, and
-// Wait returns only after that copy finishes.
-type remuxStderr struct {
-	mu         sync.Mutex
-	tail       []byte
-	demuxError bool
+// remuxStderrTail keeps the last remuxStderrLimit bytes FFmpeg wrote to
+// stderr. Without it a remux that produced no output reports only EOF: the
+// transport sees a closed pipe, never the reason FFmpeg refused the input.
+type remuxStderrTail struct {
+	mu  sync.Mutex
+	buf []byte
 }
 
-func (e *remuxStderr) Write(p []byte) (int, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	// Search from just before the new bytes so a line split across writes
-	// is still found.
-	from := max(len(e.tail)-len(ffmpegDemuxErrorLine)+1, 0)
-	e.tail = append(e.tail, p...)
-	if !e.demuxError && bytes.Contains(e.tail[from:], []byte(ffmpegDemuxErrorLine)) {
-		e.demuxError = true
-	}
-	if excess := len(e.tail) - remuxStderrTailBytes; excess > 0 {
-		e.tail = append(e.tail[:0], e.tail[excess:]...)
+func (t *remuxStderrTail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > remuxStderrLimit {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-remuxStderrLimit:]...)
 	}
 	return len(p), nil
 }
 
-func (e *remuxStderr) snapshot() (tail string, demuxError bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return strings.TrimSpace(string(e.tail)), e.demuxError
+func (t *remuxStderrTail) String() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.buf))
 }
-
-// errRemuxSourceEndedEarly reports an FFmpeg run whose demuxer failed, so its
-// output ends before the source does, even when FFmpeg exits 0.
-var errRemuxSourceEndedEarly = errors.New("ffmpeg stopped reading the source on a demux error")
 
 // RemuxDVMode makes Profile 7 handling an explicit byte-level recipe choice.
 // The empty/legacy mode exists only for pre-v3 callers and old stream tokens.
@@ -315,179 +256,45 @@ const (
 	RemuxDVRejectP7V3     RemuxDVMode = "reject_profile_7"
 )
 
-// remuxIDRPrimer puts the source's first frame ahead of a seeked HEVC copy.
-// The copy starts on the keyframe before the seek, and in an open-GOP encode
-// that is a CRA; macOS Firefox shows nothing from a stream that does not
-// start on an IDR. The first frame of most encodes is an IDR, and it shares
-// the parameter sets of the rest of the file, so the decoder starts on it and
-// then takes the CRA as an ordinary keyframe.
-//
-// shortcut: the primer holds the screen for 1 ms and shifts the stream that
-// much behind the plan's origin, under a frame, so the timeline ignores it.
-type remuxIDRPrimer struct {
-	// fileURL names the source in the concat list.
-	fileURL string
-	// firstPTS and anchorPTS are the Matroska cue times of the first
-	// keyframe and of the one the copy starts on, the raw timestamps the
-	// concat demuxer seeks by. anchorSeconds is the plan's origin: that
-	// keyframe relative to the source start.
-	firstPTS, anchorPTS, anchorSeconds float64
+// buildRemuxArgs constructs the ffmpeg argument list for a remux operation.
+// The args perform codec copy (-c copy) into the target container format,
+// using fragmented output for streaming (frag_keyframe+delay_moov+default_base_moof) and
+// pipe:1 for stdout output.
+// When transcodeAudio is true, video is copied but audio is transcoded to
+// stereo AAC (handles cases like DTS/TrueHD that browsers cannot decode).
+// dvProfile is the file's Dolby Vision profile (0 = none). Profile 7 remuxes
+// run DV7ToHDR10BitstreamFilter: the video map drops a separate
+// enhancement-layer track, but a single-track source interleaves it as NAL
+// unit type 63, and its RPUs would dangle either way. The result is a clean
+// HDR10 base layer (the Apple-parity fallback for devices without a P7
+// decoder). Profile 8 RPUs stay: the base layer is self-contained and DV
+// clients can render it.
+func buildRemuxArgs(filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, tagSampleEntry, audioOnly bool) []string {
+	return buildRemuxArgsWithAudioV3(filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, tagSampleEntry, audioOnly, 0, 0, 0)
 }
 
-const (
-	// remuxIDRPrimerBudget bounds how long a remux start waits for the
-	// primer lookup. A warm lookup is a few small reads; a cold one also
-	// reads the file's Cues, and keeps running past the budget, and past
-	// its caller, for up to remuxIDRPrimerLookupTimeout to cache them for
-	// the next start.
-	remuxIDRPrimerBudget        = 300 * time.Millisecond
-	remuxIDRPrimerLookupTimeout = 10 * time.Second
-	// maxRemuxIDRPrimerLookups bounds the lookups in flight. When storage
-	// stalls they all wait on it, and later starts skip the primer at once
-	// rather than queue.
-	maxRemuxIDRPrimerLookups = 8
-	// remuxIDRPrimerOriginTolerance is how far the plan's origin may sit from
-	// its keyframe's cue time. The origin counts from the source's start
-	// time and the cue from zero; in a file whose first keyframe is at
-	// remuxIDRPrimerMaxFirstKeyframe or earlier they differ by a few
-	// milliseconds. A file that starts later could put a cue a whole GOP
-	// away within the tolerance, so it gets no primer.
-	remuxIDRPrimerOriginTolerance  = 0.03
-	remuxIDRPrimerMaxFirstKeyframe = 0.1
-)
-
-var remuxIDRPrimerLookups = make(chan struct{}, maxRemuxIDRPrimerLookups)
-
-// lookupRemuxIDRPrimer finds the primer for a copy starting at the plan's
-// origin; tests replace it.
-var lookupRemuxIDRPrimer = findRemuxIDRPrimer
-
-// resolveRemuxIDRPrimer returns the primer for a copy whose plan starts it
-// on the keyframe at origin, or nil so the remux serves the plain seeked
-// copy. It runs no FFmpeg and waits at most remuxIDRPrimerBudget.
-func resolveRemuxIDRPrimer(ctx context.Context, filePath string, origin float64) *remuxIDRPrimer {
-	if ctx.Err() != nil {
-		return nil
-	}
-	select {
-	case remuxIDRPrimerLookups <- struct{}{}:
-	default:
-		return nil
-	}
-	lookup := lookupRemuxIDRPrimer
-	// A seek ends the stream that asked; the lookup carries on so the next
-	// start finds the index cached.
-	lookupCtx, cancelLookup := context.WithTimeout(context.WithoutCancel(ctx), remuxIDRPrimerLookupTimeout)
-	result := make(chan *remuxIDRPrimer, 1)
-	go func() {
-		defer cancelLookup()
-		defer func() { <-remuxIDRPrimerLookups }()
-		result <- lookup(lookupCtx, filePath, origin)
-	}()
-	budget := time.NewTimer(remuxIDRPrimerBudget)
-	defer budget.Stop()
-	select {
-	case primer := <-result:
-		return primer
-	case <-budget.C:
-		slog.WarnContext(ctx, "remux IDR primer lookup exceeded its budget; serving the seeked copy without it", "budget", remuxIDRPrimerBudget)
-		return nil
-	case <-ctx.Done():
-		return nil
-	}
-}
-
-// findRemuxIDRPrimer reads a primer from the source's Matroska Cues
-// (keyframes.Load, cached per file version) and the headers of two keyframe
-// blocks: the first keyframe must be an IDR, and the one at the plan's origin
-// must not be. A source without usable Cues, such as any MP4 or MPEG-TS
-// file, gets no primer, and neither does a relayed input (a transcode node
-// reading through the core): the concat list would name it outside the
-// restrictions fspath.CommandContext gives it, so fspath.FFConcatFileURL
-// refuses it before any read.
-func findRemuxIDRPrimer(ctx context.Context, filePath string, origin float64) *remuxIDRPrimer {
-	fileURL, err := fspath.FFConcatFileURL(filePath)
-	if err != nil {
-		return nil
-	}
-	idx, err := keyframes.Load(ctx, filePath)
-	if err != nil || len(idx.Keyframes) < 2 || idx.Keyframes[0] > remuxIDRPrimerMaxFirstKeyframe {
-		return nil
-	}
-	cues := idx.Keyframes
-	k := sort.SearchFloat64s(cues, origin)
-	if k == len(cues) || (k > 0 && origin-cues[k-1] < cues[k]-origin) {
-		k--
-	}
-	if k == 0 {
-		return nil // the copy starts on the first keyframe, the IDR itself
-	}
-	// The origin must name one cue unmistakably.
-	near := func(j int, within float64) bool { return j >= 0 && j < len(cues) && math.Abs(cues[j]-origin) <= within }
-	tolerance := remuxIDRPrimerOriginTolerance
-	if !near(k, tolerance) || near(k-1, 2*tolerance) || near(k+1, 2*tolerance) {
-		return nil
-	}
-	if firstIDR, err := idx.HEVCKeyframeIsIDR(ctx, 0); err != nil || !firstIDR {
-		return nil
-	}
-	if anchorIDR, err := idx.HEVCKeyframeIsIDR(ctx, k); err != nil || anchorIDR {
-		return nil
-	}
-	return &remuxIDRPrimer{fileURL: fileURL, firstPTS: cues[0], anchorPTS: cues[k], anchorSeconds: origin}
-}
-
-// concatList is the ffconcat script for the primed video: the source's first
-// frame, then the source from the seek's keyframe. The outpoint still lets
-// more than one frame through; primedResumeLeadingPictureDropBitstreamFilter
-// keeps only the first. Inpoints round up to the microsecond the demuxer
-// parses, so they never fall just before the keyframe they name.
-func (p *remuxIDRPrimer) concatList() string {
-	format := func(seconds float64) string { return strconv.FormatFloat(math.Ceil(seconds*1e6)/1e6, 'f', 6, 64) }
-	entryOpts := mediacontainer.LocalConcatEntryOptions()
-	return "ffconcat version 1.0\n" +
-		"file " + p.fileURL + "\n" + entryOpts + "inpoint " + format(p.firstPTS) + "\noutpoint " + format(p.firstPTS+remuxIDRPrimerSeconds) + "\n" +
-		"file " + p.fileURL + "\n" + entryOpts + "inpoint " + format(p.anchorPTS) + "\n"
-}
-
-// RemuxStreamOriginQueryParam is the query parameter a seeked progressive
-// remux URL carries when its plan asked for the resume leading-picture drop:
-// the plan's stream origin in seconds (RemuxServeOptions.StreamOriginSeconds).
-const RemuxStreamOriginQueryParam = "origin"
-
-// RemuxStreamOrigin returns the stream origin a progressive remux URL
-// carries, or nil when it has none or it isn't a finite, non-negative number.
-func RemuxStreamOrigin(query url.Values) *float64 {
-	origin, err := strconv.ParseFloat(query.Get(RemuxStreamOriginQueryParam), 64)
-	if err != nil || origin < 0 || math.IsInf(origin, 0) || math.IsNaN(origin) {
-		return nil
-	}
-	return &origin
+func buildRemuxArgsWithAudioV3(filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, tagSampleEntry, audioOnly bool, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps int) []string {
+	return buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, tagSampleEntry, audioOnly, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps, false, "")
 }
 
 // buildRemuxArgsWithLeadingPictureDropV3 adds the resume leading-picture drop
 // to the video bitstream filters. It applies only to a seeked copy with video:
 // a start at zero begins on the stream's first keyframe and has no leading
-// pictures to drop. copyAudioCodec is the codec of the source audio track a
-// copy remux carries over. A non-nil primer takes the video from the concat
-// list remuxIDRPrimer.concatList writes to stdin; audio keeps the seeked
-// input.
-func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, tagSampleEntry, audioOnly bool, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps int, dropLeadingPictures bool, copyAudioCodec string, primer *remuxIDRPrimer) []string {
+// pictures to drop. copyAudioCodec is the copied audio codec that needs ADTS
+// framing converted for MP4, as answered by CopiedAudioADTSCodec; empty means
+// this copy needs no audio bitstream filter.
+func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, tagSampleEntry, audioOnly bool, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps int, dropLeadingPictures bool, copyAudioCodec string) []string {
 	args := []string{
 		"-nostdin",
 		"-hide_banner",
 		"-loglevel", "error",
+		// Cap the input probe to speed up startup on large MKV containers
+		// (defaults scan up to 5 seconds / several MB). Mirrors the transcode
+		// pipeline, which has run these caps in production without issue.
+		"-fflags", "+genpts+fastseek",
+		"-analyzeduration", "3000000",
+		"-probesize", "5000000",
 	}
-	// Cap the input probe where the container allows it (mirrors transcode).
-	analyzeDuration, probeSize := inputProbeBudget(filePath, false)
-	inputFlags := []string{"-fflags", "+genpts+fastseek", "-analyzeduration", analyzeDuration, "-probesize", probeSize}
-	audioInput := 0
-	if primer != nil {
-		args = append(args, inputFlags...)
-		args = append(args, ffmpegProtocolWhitelistArg, "file,pipe", ffmpegFormatWhitelistArg, ffmpegConcatDemuxer, "-f", ffmpegConcatDemuxer, "-safe", "0", "-i", "pipe:0")
-		audioInput = 1
-	}
-	args = append(args, inputFlags...)
 
 	// Add seek if requested (before input for fast seek).
 	if seekSeconds > 0 {
@@ -501,18 +308,7 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 			args = append(args, "-noaccurate_seek")
 		}
 	}
-	if primer != nil {
-		// The concat video starts its clock at the keyframe; this seek starts
-		// at the requested position, which lies past it.
-		args = append(args, "-itsoffset", strconv.FormatFloat(seekSeconds-primer.anchorSeconds, 'f', 6, 64))
-	}
-	if transcodeAudio {
-		args = append(args, "-threads", "1")
-	}
 
-	if !fspath.IsRelayed(filePath) {
-		args = append(args, localMediaInputRestrictions()...)
-	}
 	args = append(args, "-i", filePath)
 
 	// Strip metadata/chapters and skip subtitle/data streams — the remux
@@ -530,16 +326,15 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 		videoMap += "?"
 	}
 	args = append(args, "-map", videoMap)
-	if audioTrackIndex < 0 {
-		audioTrackIndex = 0
+	if audioTrackIndex >= 0 {
+		args = append(args, "-map", fmt.Sprintf("0:a:%d?", audioTrackIndex))
+	} else {
+		args = append(args, "-map", "0:a:0?")
 	}
-	args = append(args, "-map", fmt.Sprintf("%d:a:%d?", audioInput, audioTrackIndex))
 	args = append(args, "-sn", "-dn")
 
 	videoBitstreamFilters := make([]string, 0, 2)
-	if primer != nil {
-		videoBitstreamFilters = append(videoBitstreamFilters, primedResumeLeadingPictureDropBitstreamFilter)
-	} else if dropLeadingPictures && seekSeconds > 0 && !audioOnly {
+	if dropLeadingPictures && seekSeconds > 0 && !audioOnly {
 		videoBitstreamFilters = append(videoBitstreamFilters, ResumeLeadingPictureDropBitstreamFilter)
 	}
 	if dvProfile == 7 {
@@ -585,34 +380,46 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 			"-c:a", "aac",
 			"-ac", strconv.Itoa(channels),
 			"-b:a", strconv.Itoa(bitrateKbps)+"k",
-			"-aac_coder", "fast",
 		)
 		args = appendAACEncodeFilterArgs(args, sourceAudioChannels, "aac", targetAudioChannels, channels)
 	} else {
 		args = append(args, "-c", "copy")
-		args = appendCopiedAACToMP4Args(args, copyAudioCodec)
+		if strings.EqualFold(strings.TrimSpace(copyAudioCodec), "aac") {
+			// AAC in MPEG-TS (and raw .aac) is ADTS-framed; MP4 needs the
+			// ADTS headers stripped into a config record. FFmpeg normally
+			// inserts this filter on its own, but not under delay_moov: the
+			// muxer rejects the first ADTS packet ("Malformed AAC bitstream")
+			// and the response ends after the header. The filter passes
+			// already-raw AAC from MKV/MP4 through unchanged, but it refuses
+			// any other codec, so the caller passes a codec only when the
+			// source container really frames that track as ADTS (see
+			// CopiedAudioADTSCodec).
+			args = append(args, "-bsf:a", "aac_adtstoasc")
+		}
 	}
 
-	fragDuration := "500000"
-	if audioOnly { // no GOP to wait for; 2 s keeps a long book in fewer fragments
-		fragDuration = "2000000"
-	}
 	args = append(args,
 		"-avoid_negative_ts", "make_zero",
 		"-f", outputFormat,
 		// delay_moov lets the MP4 muxer inspect the first audio packet before
 		// writing codec configuration. empty_moov fails immediately for copied
 		// E-AC-3/Atmos tracks because their frame size is not known at header time.
-		// Using -frag_duration (500ms) instead of frag_keyframe flushes moov and
-		// the first playable fragment (which starts on the initial keyframe) in
-		// ~100ms rather than buffering an entire 4-10s source GOP. Consumers read
-		// from byte 0, so a fragment may start between keyframes.
-		"-movflags", "delay_moov+default_base_moof",
-		"-frag_duration", fragDuration,
+		"-movflags", "frag_keyframe+delay_moov+default_base_moof",
+		"pipe:1",
 	)
-	args = append(args, "pipe:1")
 
 	return args
+}
+
+// StartRemux starts an ffmpeg process that copies codecs to a new container.
+// When transcodeAudio is false the command is:
+//
+//	ffmpeg -i {input} -c copy -f {format} -movflags frag_keyframe+delay_moov+default_base_moof pipe:1
+//
+// When transcodeAudio is true video is copied but audio is transcoded to AAC.
+// The caller must call Close() when done to clean up resources.
+func StartRemux(ctx context.Context, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int) (*RemuxSession, error) {
+	return StartRemuxWithDVMode(ctx, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, RemuxDVLegacyAutoV3, "")
 }
 
 // StartRemuxWithDVMode starts a remux with explicit Dolby Vision behavior.
@@ -620,10 +427,10 @@ func buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat string, seekS
 // v3 callers must pass the configured playback path so the strip capability
 // promised by the planner's probe holds for the binary that actually runs.
 func StartRemuxWithDVMode(ctx context.Context, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, mode RemuxDVMode, ffmpegPath string) (*RemuxSession, error) {
-	return startRemuxWithOptions(ctx, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, mode, ffmpegPath, false, 0, 0, 0, false, "", nil)
+	return startRemuxWithOptions(ctx, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, mode, ffmpegPath, false, 0, 0, 0, false, "")
 }
 
-func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, mode RemuxDVMode, ffmpegPath string, audioOnly bool, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps int, dropLeadingPictures bool, copyAudioCodec string, streamOrigin *float64) (*RemuxSession, error) {
+func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, mode RemuxDVMode, ffmpegPath string, audioOnly bool, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps int, dropLeadingPictures bool, copyAudioCodec string) (*RemuxSession, error) {
 	ctx, cancel := context.WithCancel(ctx)
 
 	bin := ResolveFFmpegPath(ffmpegPath)
@@ -636,7 +443,7 @@ func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, s
 	case RemuxDVStripToHDR10V3:
 		if dvProfile != 7 && dvProfile != 8 {
 			cancel()
-			return nil, fmt.Errorf("Dolby Vision HDR10 strip requires profile 7 or 8")
+			return nil, fmt.Errorf("Dolby Vision HDR10 strip requires profile 7 or 8") //nolint:staticcheck // Dolby Vision is a proper product name.
 		}
 		if !supportsDoviRPUFilter(bin) {
 			cancel()
@@ -653,7 +460,7 @@ func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, s
 			cancel()
 			return nil, fmt.Errorf("this source's Dolby Vision RPU cannot be stripped to HDR10")
 		}
-		// The remux arguments use profile 7 as the explicit strip sentinel; the
+		// buildRemuxArgs uses profile 7 as the explicit strip sentinel; the
 		// filter is equally required for a compatible profile 8 base layer.
 		// The explicit recipe also labels the output hvc1: the web HDR10
 		// probe collects evidence for that sample entry, and the plan must
@@ -666,7 +473,7 @@ func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, s
 			// cannot be preserved: the EL is dropped and its RPUs would
 			// dangle. Callers must strip to HDR10 or transcode instead.
 			cancel()
-			return nil, fmt.Errorf("Dolby Vision profile 7 cannot be preserved in a progressive remux")
+			return nil, fmt.Errorf("Dolby Vision profile 7 cannot be preserved in a progressive remux") //nolint:staticcheck // Dolby Vision is a proper product name.
 		}
 		tagSampleEntry = true
 	case RemuxDVRejectP7V3:
@@ -682,25 +489,16 @@ func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, s
 	// expression serves the plain copy rather than failing the route. Only
 	// probe when the filter would actually run.
 	dropLeadingPictures = dropLeadingPictures && seekSeconds > 0 && !audioOnly && supportsLeadingPictureDropFilter(bin)
-	var primer *remuxIDRPrimer
-	// The copy starts on a keyframe at or before the seek; an origin past
-	// it isn't the plan's.
-	if dropLeadingPictures && streamOrigin != nil && *streamOrigin <= seekSeconds {
-		primer = resolveRemuxIDRPrimer(ctx, filePath, *streamOrigin)
-	}
-	args := buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, effectiveProfile, tagSampleEntry, audioOnly, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps, dropLeadingPictures, copyAudioCodec, primer)
+	args := buildRemuxArgsWithLeadingPictureDropV3(filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, effectiveProfile, tagSampleEntry, audioOnly, sourceAudioChannels, targetAudioChannels, targetAudioBitrateKbps, dropLeadingPictures, copyAudioCodec)
 	cmd := fspath.CommandContext(ctx, bin, args...)
-	if primer != nil {
-		cmd.Stdin = strings.NewReader(primer.concatList())
-	}
-	stderr := &remuxStderr{}
-	cmd.Stderr = stderr
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
+	stderrTail := &remuxStderrTail{}
+	cmd.Stderr = stderrTail
 
 	if err := cmd.Start(); err != nil {
 		processmetrics.Record(processmetrics.Remux, nil, err, ctx.Err())
@@ -713,7 +511,7 @@ func startRemuxWithOptions(ctx context.Context, filePath, outputFormat string, s
 		ctx:        ctx,
 		cancel:     cancel,
 		outputPipe: stdout,
-		stderr:     stderr,
+		stderr:     stderrTail,
 	}, nil
 }
 
@@ -722,13 +520,6 @@ func (s *RemuxSession) Read(p []byte) (int, error) {
 	return s.outputPipe.Read(p)
 }
 
-// Abort kills the ffmpeg process without draining or reaping it.
-//
-// It exists for callers that are not the owner of the session: killing ffmpeg
-// closes the output pipe, which is what unblocks a copy loop parked in Read, and
-// the owner's deferred Close then does the draining and the wait. Close itself
-// cannot be used for that — it reads the pipe and calls cmd.Wait, neither of
-// which may run concurrently with the owner's Read.
 func (s *RemuxSession) Abort() {
 	if s == nil || s.cancel == nil {
 		return
@@ -739,75 +530,212 @@ func (s *RemuxSession) Abort() {
 // Close stops the ffmpeg process and cleans up all resources.
 // It is safe to call Close multiple times.
 func (s *RemuxSession) Close() error {
-	return s.close(true)
+	s.closeOnce.Do(func() {
+		contextErr := s.ctx.Err()
+		s.cancel()
+		// The owner drains and waits exactly once, including repeated Close.
+		_, _ = io.Copy(io.Discard, s.outputPipe)
+		s.closeErr = s.cmd.Wait()
+		// Cleanup cancellation must not relabel an already completed FFmpeg
+		// failure. A process killed by this Close has a signal exit instead.
+		if contextErr == nil && s.closeErr != nil && s.cmd.ProcessState != nil && !s.cmd.ProcessState.Exited() {
+			contextErr = context.Canceled
+		}
+		processmetrics.Record(processmetrics.Remux, s.cmd.ProcessState, s.closeErr, contextErr)
+	})
+	return s.closeErr
 }
 
-// finishOutput reaps an FFmpeg whose output stopped with readErr and reports
-// whether that output ends before the source does: reading it failed with
-// anything other than EOF, FFmpeg exited non-zero or was killed, or it logged
-// a demux error and then exited 0. It does not cancel first, so an exit
-// status is FFmpeg's own and not this cleanup's. A session whose context
-// ended first, because the request went away or Abort withdrew the stream,
-// reports nil: that end was the caller's choice.
-func (s *RemuxSession) finishOutput(readErr error) error {
-	err := s.close(false)
-	if s.contextEnded {
+// errRemuxNoOutput marks an ffmpeg remux that exited, or whose output pipe
+// failed, before producing a single media byte. The concrete read error is
+// wrapped alongside it so the cause stays diagnosable while callers get a
+// stable identity to match.
+var errRemuxNoOutput = errors.New("remux produced no output")
+
+// ErrRemuxRecipeFault reports a remux that FFmpeg refused because of an argument
+// this server built — a bitstream filter that does not accept the mapped stream
+// ("Codec 'eac3' ... is not supported by the bitstream filter 'aac_adtstoasc'").
+// It says nothing about the source bytes, so a caller must not treat it as the
+// release failing: indicting the candidate rotates away from a healthy release
+// and the verdict the client ends up with is about a file it never faulted.
+var ErrRemuxRecipeFault = errors.New("remux recipe fault")
+
+// remuxByteRange is the byte range a progressive remux answer honors.
+//
+// A generated stream has no seekable file behind it: its body starts at the
+// media position the plan anchored, and there is no byte offset that maps back
+// to a media position. So the only range the answer can honor is a prefix,
+// `bytes=0-N` (the shape a probe or a ranged download of a live-like body
+// uses), which is answered by ending the response after N+1 bytes.
+//
+// A range that starts past zero is not an error: it is a client resuming its
+// own read of a body whose shape it believes is byte-addressable — Chromium
+// does exactly that on a seek, and on an interrupted read. The answer is the
+// whole stream from the generation's start (the pre-range behavior), so the
+// client re-reads from the origin and keeps playing. It must never be a fatal
+// status: a 416 here closes the player instead of costing it a seek.
+//
+// The remux output length is unknown until it has been generated, so no range
+// is unsatisfiable against a known total and 416 is never this transport's
+// answer; a seekable file keeps it through http.ServeContent (see
+// ServeDirectPlay and the v2 delivery contract).
+type remuxByteRange struct {
+	// prefix is true when the answer must stop after length bytes.
+	prefix bool
+	length int64
+}
+
+// parseRemuxByteRange reads the single byte range a progressive remux can
+// honor. Everything it cannot answer as a prefix — a start offset, a suffix
+// range, a multi-range set, an unparseable or absent header — is answered with
+// the whole stream from the generation's start.
+func parseRemuxByteRange(header string) remuxByteRange {
+	spec, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
+	if !ok {
+		return remuxByteRange{}
+	}
+	if strings.Contains(spec, ",") {
+		return remuxByteRange{}
+	}
+	firstText, lastText, found := strings.Cut(strings.TrimSpace(spec), "-")
+	if !found {
+		return remuxByteRange{}
+	}
+	firstText, lastText = strings.TrimSpace(firstText), strings.TrimSpace(lastText)
+	// A suffix range ("-N") addresses the end of a body whose length is not
+	// known until it is generated, so it has no prefix to answer.
+	if firstText == "" {
+		return remuxByteRange{}
+	}
+	first, err := strconv.ParseInt(firstText, 10, 64)
+	if err != nil || first != 0 {
+		// A start offset names a byte position the generation has no media
+		// position for; the stream restarts from the plan's anchor instead.
+		return remuxByteRange{}
+	}
+	if lastText == "" {
+		// `bytes=0-` is the whole stream.
+		return remuxByteRange{}
+	}
+	last, err := strconv.ParseInt(lastText, 10, 64)
+	if err != nil || last < first {
+		return remuxByteRange{}
+	}
+	return remuxByteRange{prefix: true, length: last - first + 1}
+}
+
+// remuxRecipeFault classifies FFmpeg's own rejection of the arguments we built.
+// An empty answer means the failure is not attributable to the recipe.
+func remuxRecipeFault(stderr string) error {
+	if !strings.Contains(stderr, "is not supported by the bitstream filter") {
 		return nil
 	}
-	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return fmt.Errorf("reading ffmpeg remux output: %w", readErr)
-	}
-	// ErrWaitDelay means FFmpeg exited 0 but something it started still held
-	// a pipe: the output is complete.
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return fmt.Errorf("ffmpeg remux failed: %w", err)
-	}
-	if s.stderr != nil {
-		if _, demuxError := s.stderr.snapshot(); demuxError {
-			return errRemuxSourceEndedEarly
+	return fmt.Errorf("%w: ffmpeg rejected a bitstream filter: %s", ErrRemuxRecipeFault, strings.TrimSpace(stderr))
+}
+
+// remuxInputRefusalCause names one permanent input refusal FFmpeg prints when it
+// cannot open or identify the source at all, with the words a viewer-facing
+// sentence uses for it.
+type remuxInputRefusalCause struct {
+	needle   string
+	sentence string
+}
+
+// remuxInputRefusalCauses are the stderr fragments that mean the input will
+// never produce a byte, however long the transport waits: the scheme is not
+// buildable, the provider answered an error status, the file is absent or
+// unreadable, or the bytes are not media at all.
+//
+// Only permanent refusals belong here. A transient read error, a slow connect or
+// an aborted read is exactly the case the slow-source extension exists for, so
+// listing one would turn a play that would have delivered into an abort.
+var remuxInputRefusalCauses = []remuxInputRefusalCause{
+	{needle: "Protocol not found", sentence: "the input protocol is not available"},
+	{needle: "Invalid data found when processing input", sentence: "the source is not a readable media file"},
+	{needle: "Server returned 4", sentence: "the source server refused the request"},
+	{needle: "Server returned 5", sentence: "the source server failed the request"},
+	{needle: "HTTP error 4", sentence: "the source server refused the request"},
+	{needle: "HTTP error 5", sentence: "the source server failed the request"},
+	{needle: "No such file or directory", sentence: "the source file is missing"},
+	{needle: "Permission denied", sentence: "the source file is not readable"},
+	{needle: "moov atom not found", sentence: "the source container is truncated"},
+	{needle: "could not find codec parameters", sentence: "the source has no readable stream parameters"},
+	{needle: "does not contain any stream", sentence: "the source contains no playable stream"},
+	{needle: "matches no streams", sentence: "the source contains none of the requested streams"},
+}
+
+// remuxInputRefusal reports whether FFmpeg's own stderr names a permanent reason
+// the input cannot be read, so the first-output watchdog can indict the delivery
+// from evidence instead of from elapsed time. A nil result means "no cause named
+// yet", which is what buys a silent process its one extension.
+func remuxInputRefusal(stderr string) error {
+	for _, cause := range remuxInputRefusalCauses {
+		if strings.Contains(stderr, cause.needle) {
+			return errors.New(cause.sentence)
 		}
 	}
 	return nil
 }
 
-// stderrTail returns the end of FFmpeg's diagnostics for a failure log.
-func (s *RemuxSession) stderrTail() string {
-	if s.stderr == nil {
-		return ""
+// Kind values for remuxInputKind.
+const (
+	remuxInputVirtual = "virtual"
+	remuxInputRemote  = "remote"
+	remuxInputLocal   = "local"
+)
+
+// remuxInputKind names the shape of the input a remux was handed, which is the
+// first thing to check when ffmpeg produced no output: an unresolved
+// "virtual://" identity is not a protocol ffmpeg can open.
+func remuxInputKind(filePath string) string {
+	lower := strings.ToLower(strings.TrimSpace(filePath))
+	switch {
+	case strings.HasPrefix(lower, "virtual://"):
+		return remuxInputVirtual
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+		return remuxInputRemote
+	default:
+		return remuxInputLocal
 	}
-	tail, _ := s.stderr.snapshot()
-	return tail
 }
 
-func (s *RemuxSession) close(cancelFirst bool) error {
-	s.closeOnce.Do(func() {
-		contextErr := s.ctx.Err()
-		if cancelFirst {
-			s.cancel()
+// logRemuxNoOutput records why a remux produced no media byte. FFmpeg's own
+// stderr is the only place the reason appears; without it the failure reads as
+// a bare EOF and a broken argument, an unsupported input scheme, and a dead
+// provider are indistinguishable.
+//
+// A client that walked away ends the request context, and the owner answers it
+// by aborting the remux; the closed pipe that produces is our own teardown, not
+// the encoder's or the source's verdict. Those are recorded at debug so a
+// normal cancel does not read as an encoder failure (every production instance
+// of this warning was a client cancel that had already delivered media) while a
+// remux that produced nothing with the request still live keeps the warning.
+func logRemuxNoOutput(ctx context.Context, filePath string, session *RemuxSession) {
+	attrs := []any{logKeyComponent, logValuePlayback, "input_kind", remuxInputKind(filePath)}
+	if session != nil {
+		if tail := session.stderr.String(); tail != "" {
+			attrs = append(attrs, "ffmpeg_stderr", tail)
 		}
-		// The owner drains and waits exactly once, including repeated Close.
-		_, _ = io.Copy(io.Discard, s.outputPipe)
-		s.closeErr = s.cmd.Wait()
-		if !cancelFirst && contextErr == nil {
-			// The request went away, or Abort fired, while FFmpeg was reaped.
-			contextErr = s.ctx.Err()
-		}
-		s.contextEnded = contextErr != nil
-		s.cancel()
-		// Cleanup cancellation must not relabel an already completed FFmpeg
-		// failure. A process killed by this Close has a signal exit instead.
-		if cancelFirst && contextErr == nil && s.closeErr != nil && s.cmd.ProcessState != nil && !s.cmd.ProcessState.Exited() {
-			contextErr = context.Canceled
-		}
-		metricsErr := s.closeErr
-		if metricsErr == nil && contextErr == nil && s.stderr != nil {
-			if _, demuxError := s.stderr.snapshot(); demuxError {
-				metricsErr = errRemuxSourceEndedEarly
-			}
-		}
-		processmetrics.Record(processmetrics.Remux, s.cmd.ProcessState, metricsErr, contextErr)
-	})
-	return s.closeErr
+	}
+	if ctx != nil && ctx.Err() != nil {
+		attrs = append(attrs, "reason", "client_canceled")
+		slog.DebugContext(ctx, "remux produced no output before the request ended", attrs...)
+		return
+	}
+	slog.WarnContext(ctx, "remux produced no output", attrs...)
+}
+
+// writeStartError records a remux failure that happened before any media byte
+// reached the client. When deferToCaller is set the failure is left
+// uncommitted so a byte handler that can still fail over to a sibling candidate
+// owns the final status: committing a 4xx/5xx here locks a v2 response writer
+// into its rejected state and discards the retry's body. Callers that cannot
+// fail over keep the historical text error.
+func writeStartError(w http.ResponseWriter, deferToCaller bool, message string, status int) {
+	if deferToCaller {
+		return
+	}
+	http.Error(w, message, status)
 }
 
 // containerMIME maps output format names to MIME types for HTTP responses.
@@ -847,9 +775,61 @@ func copiedAudioIsAAC(copyAudioCodec string) bool {
 	return strings.EqualFold(strings.TrimSpace(copyAudioCodec), "aac")
 }
 
+// CopiedAudioADTSCodec answers which copied audio codec a remux must move from
+// ADTS framing into MP4, or "" when this copy needs no audio bitstream filter.
+//
+// Only AAC is ever ADTS-framed, and only in containers that carry it that way:
+// MPEG-TS and raw ADTS (and a container the row does not name, which keeps the
+// historical answer for older tokens). Matroska, MP4 and WebM store the
+// AudioSpecificConfig, so their AAC frames need no filter and are copied
+// unmoved. A codec string alone is not enough evidence: a copied E-AC-3,
+// TrueHD or DTS track is refused by aac_adtstoasc ("Codec 'eac3' ... is not
+// supported by the bitstream filter"), and production reached that with a
+// row whose copy codec was mislabeled AAC. Any other codec therefore never
+// gets the filter, and neither does an AAC copy whose container cannot frame
+// it as ADTS.
+func CopiedAudioADTSCodec(codec, container string) string {
+	if !copiedAudioIsAAC(codec) {
+		return ""
+	}
+	switch normalizeContainerV3(container) {
+	case "", containerMPEGTSV3, containerM2TSV3, containerRawAACV3, containerADTSV3:
+		return audioCodecAACV3
+	}
+	return ""
+}
+
+// Container spellings that carry AAC as ADTS. normalizeContainerV3 answers "ts"
+// for mpegts; the others are the raw-ADTS names a catalog row or an older token
+// can still carry.
+const (
+	containerMPEGTSV3 = "ts"
+	containerM2TSV3   = "m2ts"
+	containerRawAACV3 = "aac"
+	containerADTSV3   = "adts"
+)
+
 // RemuxServeOptions carries the optional serving concerns that not every
 // caller sets, keeping the positional argument list from growing further.
+// RemuxStreamOriginQueryParam is the query parameter a seeked progressive
+// remux URL carries when its plan asked for the resume leading-picture drop:
+// the plan's stream origin in seconds (RemuxServeOptions.StreamOriginSeconds).
+const RemuxStreamOriginQueryParam = "origin"
+
+// RemuxStreamOrigin returns the stream origin a progressive remux URL
+// carries, or nil when it has none or it isn't a finite, non-negative number.
+func RemuxStreamOrigin(query url.Values) *float64 {
+	origin, err := strconv.ParseFloat(query.Get(RemuxStreamOriginQueryParam), 64)
+	if err != nil || origin < 0 || math.IsInf(origin, 0) || math.IsNaN(origin) {
+		return nil
+	}
+	return &origin
+}
+
 type RemuxServeOptions struct {
+	// StreamOriginSeconds is the plan's stream origin from the URL; see
+	// RemuxStreamOrigin. Nil serves the plain copy.
+	StreamOriginSeconds *float64
 	// DVMode is the explicitly declared Dolby Vision recipe. The zero value
 	// decodes as the legacy auto behavior, matching old stream tokens.
 	DVMode RemuxDVMode
@@ -867,28 +847,78 @@ type RemuxServeOptions struct {
 	SourceAudioChannels    int
 	TargetAudioChannels    int
 	TargetAudioBitrateKbps int
-	// CopyAudioCodec is the codec of the source audio track the remux copies;
-	// a copied AAC track gets aac_adtstoasc. Empty (older tokens) keeps the
-	// plain copy. It is ignored when audio is transcoded.
+	// CopyAudioCodec is the copied audio codec that needs ADTS framing moved
+	// into MP4, as answered by CopiedAudioADTSCodec. A copied AAC track gets
+	// aac_adtstoasc; every other codec, and AAC that the container already
+	// frames with a config record, keeps the plain copy. Empty (older tokens)
+	// keeps the plain copy. It is ignored when audio is transcoded.
 	CopyAudioCodec string
 	// DropResumeLeadingPictures removes open-GOP leading pictures from a
 	// seeked video copy when this executor's FFmpeg supports it. It is a
 	// best-effort client workaround frozen into the session, so an executor
 	// without the filter, or one that predates the field, serves the plain copy.
 	DropResumeLeadingPictures bool
-	// StreamOriginSeconds is the plan's stream origin, from the URL's
-	// RemuxStreamOriginQueryParam: the keyframe the seeked copy starts on,
-	// relative to the source start. With DropResumeLeadingPictures, a
-	// Matroska HEVC copy that starts on a CRA there is led with the source's
-	// first frame (see remuxIDRPrimer). Nil serves the plain copy.
-	StreamOriginSeconds *float64
 	// Abort ends the response early when it is closed. A progressive remux is
 	// one long response, so without it the only thing that can stop the stream
 	// is the client itself — a server-initiated session stop cannot withdraw a
 	// route the client is still being fed. Callers that serve a session pass
 	// SessionManager.WatchTransportStop's channel.
 	Abort <-chan struct{}
+	// DeferStartError returns a failure that happened before FFmpeg produced
+	// any media byte to the caller without writing a response, so a byte
+	// handler that can still fail over to a sibling candidate owns the final
+	// status. Committing a 4xx/5xx here is what locked a v2 response writer
+	// into its rejected state and discarded the retry's successful body. The
+	// zero value preserves the historical behavior for callers that cannot
+	// fail over, such as the proxy and transcode node relays. It has no effect
+	// once streaming has begun: a mid-stream failure never reaches this path
+	// and still ends the response normally.
+	DeferStartError bool
+	// TimingStart is when the serving request arrived, used only for the
+	// per-seek timing log. Zero omits the handler-setup segment.
+	TimingStart time.Time
+	// FirstOutputTimeout bounds how long the transport waits for FFmpeg's first
+	// media byte. Zero selects remuxFirstOutputTimeout. A relay or provider that
+	// accepts the connection but never produces bytes (a dead candidate) would
+	// otherwise park the response until the client stops the session (39s was
+	// observed in production). On timeout the process is closed and the call
+	// returns errRemuxNoOutput, so the caller can rotate or fail fast.
+	FirstOutputTimeout time.Duration
+	// FirstOutputMinBytes is the smallest first-output prefix committed before
+	// the response headers. Zero preserves the historical single-read behavior:
+	// the first positive read commits. A virtual progressive remux sets this so
+	// a provider that trickles but never reaches a playable prefix fails before
+	// the response and can rotate.
+	FirstOutputMinBytes int
 }
+
+// remuxFirstOutputTimeout is the default first-media-byte budget for a remux.
+// A healthy remote source produces a byte within a few hundred milliseconds;
+// this is deliberately loose enough for a slow provider open yet far below the
+// time a client will wait before giving up.
+var remuxFirstOutputTimeout = 15 * time.Second
+
+// RemuxFirstMediaPrefixBytes is the first-output prefix a virtual progressive
+// remux should require before committing its response. A provider that opens
+// the connection and then trickles a few bytes satisfies a one-read watchdog
+// but never gives the player a playable fragment; requiring this prefix inside
+// the same first-output window turns that trickle into the retryable no-output
+// failure the caller can rotate on.
+const RemuxFirstMediaPrefixBytes = 256 * 1024
+
+// remuxFirstOutputSlowSourceGrace is the one extension a silent but still-live
+// remux earns before it is indicted, so the whole first-output window is
+// remuxFirstOutputTimeout + this grace (25 s by default).
+//
+// The evidence for it is the production measurement: cold AltMount providers
+// produced their first byte at 15-20 s, and the 15 s watchdog aborted ten of
+// those plays in one window — plays that then delivered on the retry. Waiting is
+// only ever spent on a process that has named no failure (see
+// remuxInputRefusal) and is still running, and the total stays under the client's
+// 60 s transport startup guard and its 45 s per-attempt replan budget, so a
+// genuinely dead candidate still answers a retryable failure well before the
+// viewer gives up.
+var remuxFirstOutputSlowSourceGrace = 10 * time.Second
 
 // RemuxContentType returns the override required for an audio-only fMP4.
 func RemuxContentType(audioOnly bool) string {
@@ -896,6 +926,62 @@ func RemuxContentType(audioOnly bool) string {
 		return AudioOnlyRemuxMIMEV3
 	}
 	return ""
+}
+
+// logRemuxSeekTiming emits one structured line per progressive remux seek so a
+// client-side time-to-first-byte can be attributed to handler setup, FFmpeg
+// spawn, and FFmpeg's own first output. It is deliberately silent for seek 0
+// (an ordinary start) to keep the log to the user-visible seek path.
+// logKeyComponent names the slog attribute every playback log line carries.
+const logKeyComponent = "component"
+
+// logValuePlayback is the component value for playback log lines, shared so
+// repeated slog attribute lists do not duplicate the string literal.
+const logValuePlayback = "playback"
+
+func logRemuxSeekTiming(ctx context.Context, seekSeconds float64, filePath, outputFormat string, timingStart, spawnStart, spawnDone, firstByte time.Time) {
+	if seekSeconds <= 0 {
+		return
+	}
+	attrs := []any{
+		logKeyComponent, "playback",
+		"seek_seconds", seekSeconds,
+		"output_format", outputFormat,
+		"remote_input", isRemoteRemuxInput(filePath),
+		"spawn_ms", spawnDone.Sub(spawnStart).Milliseconds(),
+	}
+	if !timingStart.IsZero() {
+		attrs = append(attrs, "handler_ms", spawnStart.Sub(timingStart).Milliseconds())
+	}
+	if !firstByte.IsZero() {
+		attrs = append(attrs,
+			"first_byte_ms", firstByte.Sub(spawnDone).Milliseconds(),
+			"total_ms", firstByte.Sub(spawnStart).Milliseconds())
+		if !timingStart.IsZero() {
+			attrs = append(attrs, "request_to_first_byte_ms", firstByte.Sub(timingStart).Milliseconds())
+		}
+	}
+	slog.InfoContext(ctx, "progressive remux seek started", attrs...)
+}
+
+func isRemoteRemuxInput(filePath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filePath))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "virtual://")
+}
+
+// ServeRemux streams a remuxed file to the HTTP response.
+// It starts an ffmpeg remux session and copies the output directly to the
+// response writer. The response is streamed (chunked transfer) since the
+// total size is not known in advance.
+// When transcodeAudio is true, audio is transcoded to AAC while video is copied.
+func ServeRemux(w http.ResponseWriter, r *http.Request, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int) error {
+	return ServeRemuxWithOptions(w, r, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, RemuxServeOptions{})
+}
+
+// ServeRemuxWithDVMode streams an explicitly declared Dolby Vision recipe.
+// ffmpegPath selects the binary to execute (empty = process-global discovery).
+func ServeRemuxWithDVMode(w http.ResponseWriter, r *http.Request, filePath, outputFormat string, seekSeconds float64, transcodeAudio bool, audioTrackIndex int, dvProfile int, mode RemuxDVMode, ffmpegPath string) error {
+	return ServeRemuxWithOptions(w, r, filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, RemuxServeOptions{DVMode: mode, FFmpegPath: ffmpegPath})
 }
 
 // ServeRemuxWithOptions is the full remux transport, taking its optional
@@ -908,14 +994,17 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 	w = streamWriter
 	// Check file exists before starting ffmpeg to return a proper 404.
 	// Headers must be written before streaming begins, so we can't detect
-	// ffmpeg errors after WriteHeader(200) has been sent.
-	if _, err := fspath.Stat(filePath); err != nil {
-		if os.IsNotExist(err) {
-			http.Error(w, "file not found", http.StatusNotFound)
-			return err
+	// ffmpeg errors after WriteHeader(200) has been sent. Remote inputs
+	// (resolved provider URLs and the loopback relay) are opened by FFmpeg
+	// directly; os.Stat on an HTTP URL would incorrectly return ENOENT and
+	// break every virtual remux.
+	if !isRemoteRemuxInput(filePath) {
+		if _, err := fspath.Stat(filePath); err != nil {
+			if os.IsNotExist(err) {
+				http.Error(w, "file not found", http.StatusNotFound)
+				return err
+			}
 		}
-		http.Error(w, "failed to access file", http.StatusInternalServerError)
-		return err
 	}
 
 	contentType := opts.ContentType
@@ -924,7 +1013,15 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 	}
 	setStreamHeaders := func() {
 		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Transfer-Encoding", "chunked")
 	}
+	// A generated stream can answer a prefix range and nothing else: `bytes=0-N`
+	// ends the response after N+1 bytes, and every other range (a start offset,
+	// a suffix, a multi-range set) gets the whole stream from the generation's
+	// start. It is never a fatal status: a browser resumes its own read of the
+	// body with a byte offset, and refusing that closes the player instead of
+	// costing it a seek (see remuxByteRange).
+	byteRange := parseRemuxByteRange(r.Header.Get("Range"))
 	// net/http discards a HEAD response's body, so a remux started for one
 	// would run ffmpeg over the whole file for nothing. Answer with the
 	// headers a GET sends instead.
@@ -934,12 +1031,12 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 		return nil
 	}
 
-	session, err := startRemuxWithOptions(r.Context(), filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, mode, ffmpegPath, opts.AudioOnly, opts.SourceAudioChannels, opts.TargetAudioChannels, opts.TargetAudioBitrateKbps, opts.DropResumeLeadingPictures, opts.CopyAudioCodec, opts.StreamOriginSeconds)
+	session, err := startRemuxWithOptions(r.Context(), filePath, outputFormat, seekSeconds, transcodeAudio, audioTrackIndex, dvProfile, mode, ffmpegPath, opts.AudioOnly, opts.SourceAudioChannels, opts.TargetAudioChannels, opts.TargetAudioBitrateKbps, opts.DropResumeLeadingPictures, opts.CopyAudioCodec)
 	if err != nil {
-		http.Error(w, "failed to start remux", http.StatusInternalServerError)
+		writeStartError(w, opts.DeferStartError, "failed to start remux", http.StatusBadGateway)
 		return err
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	if opts.Abort != nil {
 		// Deferred after session.Close, so it runs before it: the watcher is
@@ -961,50 +1058,180 @@ func ServeRemuxWithOptions(w http.ResponseWriter, r *http.Request, filePath, out
 		}()
 	}
 
+	buf := make([]byte, 32*1024)
+	firstTimeout := opts.FirstOutputTimeout
+	if firstTimeout <= 0 {
+		firstTimeout = remuxFirstOutputTimeout
+	}
+	type firstRead struct {
+		data []byte
+		err  error
+	}
+	minFirstBytes := opts.FirstOutputMinBytes
+	readResult := make(chan firstRead, 1)
+	go func() {
+		var data []byte
+		for {
+			n, err := session.Read(buf)
+			if n > 0 {
+				data = append(data, buf[:n]...)
+			}
+			if err != nil || n == 0 {
+				readResult <- firstRead{data: data, err: err}
+				return
+			}
+			if minFirstBytes <= 0 || len(data) >= minFirstBytes {
+				readResult <- firstRead{data: data}
+				return
+			}
+		}
+	}()
+	var first []byte
+	var readErr error
+	// The first-output window has two phases so the watchdog can tell a slow
+	// provider from a dead one. Phase one is the ordinary budget: a healthy
+	// remote source answers in a few hundred milliseconds, so nothing that is
+	// still silent at the budget and has not named a cause is being fast. Phase
+	// two is one bounded extension for that case, because a cold provider that
+	// takes 15-20 s to open is slowness, not a verdict — aborting it killed plays
+	// that would have delivered (ten occurrences in one production window, one
+	// of which the client then reported as a non-retryable audio-codec failure).
+	// A process that already named a permanent input refusal is indicted at the
+	// ordinary budget: waiting cannot change "Protocol not found".
+	window := firstTimeout
+	extended := false
+	for {
+		timer := time.NewTimer(window)
+		select {
+		case result := <-readResult:
+			timer.Stop()
+			first, readErr = result.data, result.err
+		case <-timer.C:
+			if !extended && remuxInputRefusal(session.stderr.String()) == nil {
+				extended = true
+				window = remuxFirstOutputSlowSourceGrace
+				slog.InfoContext(r.Context(), "remux first output still pending; extending the window for a live source",
+					logKeyComponent, logValuePlayback,
+					"input_kind", remuxInputKind(filePath),
+					"first_output_timeout", firstTimeout,
+					"extension", remuxFirstOutputSlowSourceGrace,
+				)
+				continue
+			}
+			session.Abort()
+			// Reap before logging: Close is what waits for FFmpeg and for its
+			// stderr to be copied, and the deferred Close would otherwise run
+			// after the diagnostic line was written.
+			_ = session.Close()
+			logRemuxNoOutput(r.Context(), filePath, session)
+			if fault := remuxRecipeFault(session.stderr.String()); fault != nil {
+				writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+				return fault
+			}
+			if refusal := remuxInputRefusal(session.stderr.String()); refusal != nil {
+				writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+				return fmt.Errorf("%w: %s: %w", errRemuxNoOutput, refusal.Error(), io.EOF)
+			}
+			budget := firstTimeout
+			if extended {
+				budget = firstTimeout + remuxFirstOutputSlowSourceGrace
+			}
+			err := fmt.Errorf("%w: first output timeout after %s: %w", errRemuxNoOutput, budget, io.EOF)
+			writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+			return err
+		}
+		break
+	}
+	if len(first) == 0 {
+		if readErr == nil {
+			readErr = io.EOF
+		}
+		_ = session.Close()
+		logRemuxNoOutput(r.Context(), filePath, session)
+		if fault := remuxRecipeFault(session.stderr.String()); fault != nil {
+			writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+			return fault
+		}
+		err := fmt.Errorf("%w: %w", errRemuxNoOutput, readErr)
+		writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+		return err
+	}
+	if readErr != nil && !errors.Is(readErr, io.EOF) && minFirstBytes > 0 && len(first) < minFirstBytes {
+		// The source produced a partial prefix and then failed or stalled
+		// before a playable fragment. Commit nothing; the handler can still
+		// rotate to a sibling because no response has been written.
+		_ = session.Close()
+		logRemuxNoOutput(r.Context(), filePath, session)
+		if fault := remuxRecipeFault(session.stderr.String()); fault != nil {
+			writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+			return fault
+		}
+		err := fmt.Errorf("%w: first output ended after %d of %d bytes: %w", errRemuxNoOutput, len(first), minFirstBytes, readErr)
+		writeStartError(w, opts.DeferStartError, "failed to remux", http.StatusBadGateway)
+		return err
+	}
 	setStreamHeaders()
-	w.WriteHeader(http.StatusOK)
+	// A prefix range is answered as a partial response of exactly the bytes it
+	// asked for. The complete length is unknown (the body is generated), so the
+	// Content-Range carries `*`, and the response ends when the byte count is
+	// met — a client that asked for a prefix must not receive the whole title.
+	rangeRemaining := int64(-1)
+	if byteRange.prefix {
+		rangeRemaining = byteRange.length
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/*", byteRange.length-1))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	if rangeRemaining >= 0 && int64(len(first)) > rangeRemaining {
+		first = first[:rangeRemaining]
+	}
+	if rangeRemaining >= 0 {
+		rangeRemaining -= int64(len(first))
+	}
+	if _, writeErr := w.Write(first); writeErr != nil {
+		return nil
+	}
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	if rangeRemaining == 0 {
+		return nil
+	}
 
-	// Stream ffmpeg output to the HTTP response.
-	buf := make([]byte, 32*1024) // 32 KB buffer
+	// Stream subsequent ffmpeg output to the HTTP response.
 	for {
 		n, readErr := session.Read(buf)
 		if n > 0 {
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+			chunk := buf[:n]
+			if rangeRemaining >= 0 && int64(len(chunk)) > rangeRemaining {
+				chunk = chunk[:rangeRemaining]
+			}
+			if _, writeErr := w.Write(chunk); writeErr != nil {
 				return nil // Client disconnected.
+			}
+			if rangeRemaining >= 0 {
+				rangeRemaining -= int64(len(chunk))
 			}
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
+			if rangeRemaining == 0 {
+				return nil // The requested prefix is complete.
+			}
 		}
 		if readErr != nil {
-			finishRemuxResponse(r, filePath, session, streamWriter, readErr)
-			return nil
+			return nil // EOF or error — done streaming.
 		}
 	}
 }
 
-// finishRemuxResponse ends a progressive remux whose FFmpeg output stopped
-// with readErr. A complete output ends the response normally. An output that stops
-// short of the source, such as a disk that stopped returning data mid-title,
-// must not: a clean end of a chunked response tells the player it has
-// reached the end of the title, which marks it watched and starts the next
-// one. Aborting the response instead leaves the stream visibly broken, so
-// the player stalls and then reports a network error that its reconnect
-// handling owns.
-func finishRemuxResponse(r *http.Request, filePath string, session *RemuxSession, streamWriter *httpstream.RollingDeadlineWriter, readErr error) {
-	err := session.finishOutput(readErr)
-	if err == nil || r.Context().Err() != nil {
-		return
+//nolint:unused // Retained for compatibility with dormant integration paths.
+func isLoopbackRelayInput(filePath string) bool {
+	parsed, err := url.Parse(filePath)
+	if err != nil || parsed.Scheme != "http" || parsed.User != nil {
+		return false
 	}
-	slog.WarnContext(r.Context(), "progressive remux ended before the end of its source; aborting the response",
-		"component", "playback",
-		"path", filePath,
-		"bytes_written", streamWriter.BytesWritten(),
-		"error", err,
-		"ffmpeg_stderr", session.stderrTail(),
-	)
-	// The status and some of the body are already on the wire, so the only
-	// way left to report the failure is to break the response: net/http then
-	// omits the final chunk on HTTP/1.1 and resets the stream on HTTP/2.
-	panic(http.ErrAbortHandler)
+	address := net.ParseIP(parsed.Hostname())
+	return address != nil && address.IsLoopback()
 }

@@ -1822,6 +1822,8 @@ export interface ImportMDBListCollectionRequest {
   sort_config?: CollectionSortConfig;
 }
 
+export type ImportTMDBListCollectionRequest = ImportMDBListCollectionRequest;
+
 export interface ImportTMDBCollectionRequest {
   library_id?: number;
   library_ids?: number[];

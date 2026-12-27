@@ -79,12 +79,10 @@ func (e *QueryExecutor) anchoredSeek(ctx context.Context, plan previewPagePlan, 
 
 // canAnchorSeek reports whether a seek should use anchors: the executor has an
 // anchor cache, the target lies past the first anchor (an OFFSET that short is
-// already cheap), the plan's leading sort term bounds an index scan, without
-// which a walk from an anchor would scan from the first row anyway, and the plan
-// sorts by title. Anchors stay on title order because docs/catalog-api.md
-// documents their drift only there.
+// already cheap), and the plan's leading sort term bounds an index scan, without
+// which a walk from an anchor would scan from the first row anyway.
 func (e *QueryExecutor) canAnchorSeek(plan previewPagePlan, target int) bool {
-	return e.SeekAnchors != nil && target >= seekAnchorStride && len(plan.cursorTerms) > 0 && plan.cursorTerms[0].notNull && plan.titleOrder
+	return e.SeekAnchors != nil && target >= seekAnchorStride && len(plan.cursorTerms) > 0 && plan.cursorTerms[0].notNull
 }
 
 // seekAnchorSQL numbers the plan's rows in its own order and keeps the sort

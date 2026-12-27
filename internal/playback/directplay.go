@@ -2,10 +2,8 @@ package playback
 
 import (
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -38,7 +36,7 @@ var mediaMIMETypes = mimeTypesByExtension(map[string]string{
 	mimeVideoMP4V3:       ".mp4 .m4v .f4v",
 	mimeVideoMatroska:    ".mkv",
 	mimeVideoWebM:        ".webm",
-	"video/x-msvideo":    ".avi .divx",
+	mimeVideoMSVideoV3:   ".avi .divx",
 	"video/quicktime":    ".mov",
 	"video/3gpp":         ".3gp",
 	"video/3gpp2":        ".3g2",
@@ -86,33 +84,31 @@ func MediaMIMETypes() []string {
 	return slices.Compact(types)
 }
 
-// directStreamOutcomeRevoked is the outcome of a direct stream that
-// DirectPlayOptions.Abort ended: the server withdrew it, the client neither
-// left nor stalled.
-const directStreamOutcomeRevoked httpstream.StreamOutcome = "revoked"
-
-// DirectPlayOptions adjusts ServeDirectPlayWithOptions.
-type DirectPlayOptions struct {
-	// Abort ends the response early when it is closed. A direct-play response
-	// can be one request for the rest of the file, so an entry check cannot
-	// stop it once it has started: a revocation has to break the write
-	// itself. Callers that serve a playback session pass OpenStreams.Watch's
-	// channel.
-	Abort <-chan struct{}
+// MimeFromContainer maps probed container names when a source identity has no
+// filename extension (for example a provider-neutral virtual URI).
+func MimeFromContainer(container string) string {
+	normalized := strings.ToLower(strings.TrimSpace(strings.Split(container, ",")[0]))
+	switch normalized {
+	case "mp4", "mov", "m4v", "m4a":
+		return "video/mp4"
+	case "matroska", "mkv":
+		return "video/x-matroska"
+	case "webm":
+		return "video/webm"
+	case "mpegts", "mpeg-ts", "ts":
+		return "video/mp2t"
+	case "avi":
+		return mimeVideoMSVideoV3
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // ServeDirectPlay serves a media file with HTTP byte-range support.
 // Uses http.ServeContent for proper range handling, which supports
 // Range requests, conditional requests (including If-Match, If-Range, and
-// If-None-Match), and Content-Type detection. A file whose entity tag cannot be
-// computed is served without an ETag.
+// If-None-Match), and Content-Type detection.
 func ServeDirectPlay(w http.ResponseWriter, r *http.Request, filePath string) error {
-	return ServeDirectPlayWithOptions(w, r, filePath, DirectPlayOptions{})
-}
-
-// ServeDirectPlayWithOptions is ServeDirectPlay with the given options.
-func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath string, opts DirectPlayOptions) error {
-	// Media bodies routinely take longer than the server's absolute
 	// WriteTimeout; roll the write deadline with progress instead.
 	streamWriter := httpstream.NewRollingDeadlineWriter(w)
 	w = streamWriter
@@ -125,7 +121,7 @@ func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	stat, err := f.Stat()
 	if err != nil {
@@ -138,16 +134,7 @@ func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath
 	}
 
 	w.Header().Del("ETag")
-	etag, err := DirectPlayEntityTag(f, stat)
-	if err != nil {
-		// A file whose ends cannot be sampled still plays: only the validator
-		// is lost. The structured log never carries the media path.
-		cause := err
-		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-			cause = pathErr.Err
-		}
-		slog.WarnContext(r.Context(), "direct stream entity tag failed", "component", "playback", "error", cause)
-	}
+	etag := DirectPlayEntityTag(f, stat)
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 	}
@@ -160,18 +147,8 @@ func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath
 	hadIfRange := len(r.Header.Values("If-Range")) > 0
 	ifRangeResult := directStreamIfRangeResult(r, etag, stat.ModTime())
 	directStreamActive.Inc()
-	// The declared length is then left unmet, so the client sees a broken
-	// response and not the end of the file.
-	stopAbort := OnAbort(opts.Abort, func() { _ = streamWriter.Abort() })
-	// Also on a panic out of ServeContent: the abort must not reach a
-	// connection this response has left.
-	defer stopAbort()
 	http.ServeContent(w, r, stat.Name(), stat.ModTime(), f)
-	revoked := stopAbort()
 	outcome := streamWriter.Outcome(r.Context())
-	if revoked {
-		outcome = directStreamOutcomeRevoked
-	}
 	status := streamWriter.StatusCode()
 	bytesSent := streamWriter.BytesWritten()
 	rangeStart := directStreamRangeStart(status, w.Header().Get("Content-Range"))
@@ -200,8 +177,6 @@ func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath
 	return nil
 }
 
-// directPlayResponseWriter adds the file size to a 416 and counts the body into
-// silo_direct_stream_bytes_sent_total as it is sent.
 type directPlayResponseWriter struct {
 	*httpstream.RollingDeadlineWriter
 	size int64

@@ -24,19 +24,12 @@ type videoFactsV3 struct {
 	audioOK, originalAudioOK, noAudioTrack             bool
 	audioClaims                                        AudioClaimsV3
 	stripProgressive, stripHLS                         bool
-	stripDeferred                                      bool
 	clientDV81, clientHDR10, serverDV81                bool
 	base                                               PlanV3
 	// mustAdapt means no route that copies the video can work.
 	mustAdapt, remuxActive, transcodeStage, subtitleForced bool
-	// sourceFailsOnClient means a strict web decoder would fail this
-	// copy-unsafe source both as is and copied, so neither is offered.
-	sourceFailsOnClient bool
-	// evidenceInsufficient means the client's evidence tier, not a known
-	// decode gap, kept the video off copy routes.
-	evidenceInsufficient bool
-	transcodeReason      string
-	remuxAudio           remuxAudioFactsV3
+	transcodeReason                                        string
+	remuxAudio                                             remuxAudioFactsV3
 }
 
 // remuxAudioFactsV3 is the one audio decision of each copy-remux delivery.
@@ -65,9 +58,7 @@ func (p *candidatePlannerV3) planVideo() PlannerResultV3 {
 	if p.video.transcodeStage {
 		exhausted = exhaustedV3()
 	}
-	result := p.selectCandidateV3(p.videoCandidates(), p.enterVideoRoute, p.evaluateVideo, exhausted)
-	result.AdaptationReasons = p.videoAdaptationReasonsV3(result)
-	return result
+	return p.selectCandidateV3(p.videoCandidates(), p.enterVideoRoute, p.evaluateVideo, exhausted)
 }
 
 // videoFacts fills p.video, or refuses when no candidate could exist. The
@@ -75,10 +66,10 @@ func (p *candidatePlannerV3) planVideo() PlannerResultV3 {
 func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	in, file, source, f := p.input, p.file, p.source, &p.video
 	request := in.Request
-	policy := func(class string) SubtitlePolicyResultV3 {
-		return ResolveSubtitlePolicyV3(file, request, in.Settings.transcodes(), class, in.AdditionalSubtitles, in.AudioTrackIndex, in.SubtitleTrackFacts)
-	}
-	f.subtitle, f.remuxSubtitle, f.hlsSubtitle = policy(DeliveryClassOriginalHTTPV3), policy(DeliveryClassProgressiveV3), policy(DeliveryClassHLSV3)
+	// The shared resolver owns the unchanged-degrade reuse: an out-of-range pick
+	// answered on a previous plan must not log or re-resolve again.
+	subtitleInventory := BuildSubtitleInventoryV3(file, in.AdditionalSubtitles)
+	f.subtitle, f.remuxSubtitle, f.hlsSubtitle = resolvePlanSubtitlePoliciesV3(in, file, subtitleInventory)
 	if f.subtitle.Terminal != nil && f.remuxSubtitle.Terminal != nil && f.hlsSubtitle.Terminal != nil {
 		return &PlannerResultV3{Terminal: f.subtitle.Terminal, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
 	}
@@ -101,7 +92,7 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	if quirk, ok := high10DecodeOverrideV3(source, request); !videoOK && ok {
 		videoOK, f.high10 = true, quirk
 	}
-	f.videoOK, f.evidenceInsufficient = videoOK, evidenceInsufficient
+	f.videoOK = videoOK
 	rangeOK, videoClaims := outputRangeEligibleV3(source, request)
 	f.rangeOK = rangeOK
 	f.clientManagedRange = clientManagesOriginalDynamicRangeV3(source, request)
@@ -117,16 +108,25 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	stripUnsupported := p.dolbyVisionFacts()
 	// Name the real cause, a source whose Dolby Vision metadata cannot be
 	// removed, when nothing else can play it and no tone-map encode can run.
-	// With transcoding off, the transcode gate names the cause instead
-	// (transcoding_disabled), and another version may still play.
-	if stripUnsupported && in.Settings.transcodes() && !f.originalRangeOK() && !f.serverDV81 && !f.clientDV81 && !f.clientHDR10 &&
+	if stripUnsupported && !f.originalRangeOK() && !f.serverDV81 && !f.clientDV81 && !f.clientHDR10 &&
 		(!resolveToneMapRecipeV3(in, source, nil).ok || !encodeCanRunV3(in, source)) {
 		return refusalV3(terminalPlannerResultV3(TerminalDVConversionUnsupportedV3,
 			"This source's Dolby Vision metadata cannot be removed cleanly, and this device cannot play the source as it is.", false))
 	}
 	p.videoBase(videoClaims, passthrough, stripUnsupported)
 	if !routeVideoMetadataCompleteV3(source) {
-		return refusalV3(terminalPlannerResultV3("source_metadata_incomplete", "The source is missing video metadata required for a validated playback route.", true))
+		// The versions check's playability pass cannot probe this row, and the
+		// declared facts can already prove the HDR terminal: no source-preserving
+		// route exists for this client's output and no HDR transcode recipe is
+		// installed. The start path keeps the retryable refusal so its probe can
+		// still heal the row.
+		if in.DeclaredFactsOnly && declaredHDRTerminalV3(in, source, f.rangeOK, f.clientManagedRange, f.dvBase != nil,
+			f.stripProgressive || f.stripHLS, f.serverDV81, f.clientDV81, f.clientHDR10) {
+			return refusalV3(hdrTranscodeUnsupportedTerminalV3(resolveToneMapRecipeV3(in, source, nil)))
+		}
+		return refusalV3(terminalPlannerResultV3WithDetail("source_metadata_incomplete",
+			"The source is missing video metadata required for a validated playback route.",
+			routeVideoMetadataGapsDetailV3(source), true))
 	}
 	if !videoOK && evidenceInsufficient {
 		f.base.DegradationWarnings = append(f.base.DegradationWarnings, DegradationWarningV3{Code: EvidenceInsufficientForDirectV3, Message: "The client's capability evidence tier cannot validate this stream for a direct route; an adapted route is used instead."})
@@ -137,64 +137,28 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 
 // dolbyVisionFacts settles which Dolby Vision conversions are open. Each
 // delivery asks its own executor pool, and the RPU probe runs only once one
-// of them offers the strip. When the client can already play the original
-// file's dynamic range, strip probing is deferred until a copy-remux route is
-// actually entered so direct plays never pay for an FFmpeg bitstream probe.
-// It reports a strip the source itself cannot take.
+// of them offers the strip. It reports a strip the source itself cannot take.
 func (p *candidatePlannerV3) dolbyVisionFacts() bool {
 	in, source, f := p.input, p.source, &p.video
 	request := in.Request
 	hlsOK := deliveryAvailableV3(request, DeliveryClassHLSV3)
-	f.clientDV81 = canClientTransformDV7ToDV81V3(source, request)
-	f.serverDV81 = hlsOK && canServerConvertDV7ToDV81V3(source, p.file, request, in.hlsRemuxRegistry)
-	f.clientHDR10 = canClientTransformDV7ToHDR10V3(source, request)
-	stripEligible := source.DynamicRange == DynamicRangeDolbyVisionV3 && clientSupportsHDR10V3(request, source) &&
-		(source.DVProfile == 7 || source.DVProfile == 8 && source.DVBLCompatID == 1)
-	if !stripEligible {
-		return false
-	}
-	if f.originalRangeOK() || f.clientDV81 || f.clientHDR10 {
-		f.stripDeferred = deliveryAvailableV3(request, DeliveryClassProgressiveV3) || hlsOK
-		return false
-	}
-	return p.probeDVStripCapabilities()
-}
-
-func (p *candidatePlannerV3) probeDVStripCapabilities() bool {
-	in, source, f := p.input, p.source, &p.video
-	request := in.Request
-	if deliveryAvailableV3(request, DeliveryClassProgressiveV3) {
-		f.stripProgressive = canStripDolbyVisionToHDR10V3(source, request, in.progressiveRemuxRegistry())
-	}
-	if deliveryAvailableV3(request, DeliveryClassHLSV3) {
-		f.stripHLS = canStripDolbyVisionToHDR10V3(source, request, in.hlsRemuxRegistry())
+	if source.DynamicRange == DynamicRangeDolbyVisionV3 && clientSupportsHDR10V3(request, source) &&
+		(source.DVProfile == 7 || source.DVProfile == 8 && source.DVBLCompatID == 1) {
+		if deliveryAvailableV3(request, DeliveryClassProgressiveV3) {
+			f.stripProgressive = canStripDolbyVisionToHDR10V3(source, request, in.progressiveRemuxRegistry())
+		}
+		if hlsOK {
+			f.stripHLS = canStripDolbyVisionToHDR10V3(source, request, in.hlsRemuxRegistry())
+		}
 	}
 	stripUnsupported := (f.stripProgressive || f.stripHLS) && !in.dvRPUStrippable()
 	if stripUnsupported {
 		f.stripProgressive, f.stripHLS = false, false
 	}
+	f.clientDV81 = canClientTransformDV7ToDV81V3(source, request)
+	f.serverDV81 = hlsOK && canServerConvertDV7ToDV81V3(source, p.file, request, in.hlsRemuxRegistry)
+	f.clientHDR10 = canClientTransformDV7ToHDR10V3(source, request)
 	return stripUnsupported
-}
-
-func (p *candidatePlannerV3) resolveDeferredDVStrip() {
-	f := &p.video
-	if !f.stripDeferred {
-		return
-	}
-	f.stripDeferred = false
-	if !f.remuxActive {
-		return
-	}
-	if p.probeDVStripCapabilities() {
-		f.base.DegradationWarnings = append(f.base.DegradationWarnings, DegradationWarningV3{Code: "dolby_vision_strip_unsupported_by_source", Message: "This source's Dolby Vision metadata cannot be removed cleanly, so the validated HDR10 route is unavailable for it."})
-	}
-	remuxRangeOK := f.rangeOK && p.source.DVProfile != 7 || f.serverDV81
-	f.remuxActive = !f.mustAdapt && !f.sourceFailsOnClient && (remuxRangeOK || f.stripProgressive || f.stripHLS) &&
-		(f.remuxSubtitleOK || f.hlsSubtitleOK)
-	if !f.remuxActive {
-		anySubtitle := f.originalSubtitleOK || f.remuxSubtitleOK || f.hlsSubtitleOK
-		p.transcodeStageFacts(f.evidenceInsufficient, anySubtitle)
-	}
 }
 
 func (p *candidatePlannerV3) videoBase(videoClaims VideoClaimsV3, passthrough, stripUnsupported bool) {
@@ -225,18 +189,13 @@ func (p *candidatePlannerV3) videoBase(videoClaims VideoClaimsV3, passthrough, s
 }
 
 // routeFacts decides which routes get candidates. An automatic quality
-// reduction from a bandwidth estimate or device limit that only an encode could
-// deliver, when no encode can run and no lower version serves it, is dropped
-// with a warning so the source plays. An explicit bandwidth cap is not dropped.
+// reduction that only an encode could deliver, when no encode can run and no
+// lower version serves it, is dropped with a warning so the source plays.
 func (p *candidatePlannerV3) routeFacts(evidenceInsufficient bool) {
 	in, source, f := p.input, p.source, &p.video
 	anySubtitle := f.originalSubtitleOK || f.remuxSubtitleOK || f.hlsSubtitleOK
-	// The lower version serves the 4K version's reductions, not its own: when
-	// the lower version cannot be encoded either, its reduction is dropped
-	// like any other version's.
-	lowerVersionServes := is4KSourceV3(in.EffectiveFile, source) && lowerVersionServesQualitiesV3(in)
-	if in.ServerBitrateCapKbps == 0 && f.quality.RequiresTranscode && !f.quality.ExplicitRung && !f.quality.SourceExceedsCap && anySubtitle && f.videoOK &&
-		f.anyCopyRange() && !encodeCanRunV3(in, source) && !lowerVersionServes {
+	if in.ServerBitrateCapKbps == 0 && f.quality.RequiresTranscode && !f.quality.ExplicitRung && anySubtitle && f.videoOK &&
+		f.anyCopyRange() && !encodeCanRunV3(in, source) && !lowerVersionServesQualitiesV3(in) {
 		warnings := append(f.quality.Warnings, DegradationWarningV3{Code: "quality_reduction_unavailable", Message: "Reduced-quality transcoding is unavailable for this source; it is delivered at original quality."})
 		f.quality = originalQualityResultV3(source)
 		f.quality.Warnings = warnings
@@ -245,8 +204,7 @@ func (p *candidatePlannerV3) routeFacts(evidenceInsufficient bool) {
 	f.mustAdapt = f.quality.RequiresTranscode || !f.videoOK || !f.anyCopyRange() || !anySubtitle
 	// A remux maps only the base layer, so Profile 7 is never copied as is.
 	remuxRangeOK := f.rangeOK && source.DVProfile != 7 || f.serverDV81
-	f.sourceFailsOnClient = source.VideoCopyUnsafe && strictParameterSetWebV3(in.Request)
-	f.remuxActive = !f.mustAdapt && !f.sourceFailsOnClient && (remuxRangeOK || f.stripProgressive || f.stripHLS || f.stripDeferred) &&
+	f.remuxActive = !f.mustAdapt && !source.VideoCopyUnsafe && (remuxRangeOK || f.stripProgressive || f.stripHLS) &&
 		(f.remuxSubtitleOK || f.hlsSubtitleOK)
 	if f.remuxActive {
 		p.remuxAudioFacts()
@@ -293,20 +251,29 @@ func (p *candidatePlannerV3) remuxAudioFacts() {
 	a.progressiveConverts = a.progressiveCodecConverts || a.progressiveChannelLimited
 	// A codec the client decodes but MP4 cannot carry keeps its surround, as
 	// many channels as a ceiling allows.
-	a.progressiveAACChannels = aacOutputChannelsV3(request, DeliveryClassProgressiveV3, source.AudioChannels,
+	a.progressiveAACChannels = aacOutputChannelsForPlanV3(p.input, DeliveryClassProgressiveV3, source.AudioChannels,
 		a.progressiveChannelLimited || progressiveDecodes && !progressiveFitsMP4)
 	a.hlsCodecConverts = !hlsCodecOK || a.firefoxAAC != nil
 	a.hlsTranscode = a.hlsCodecConverts || a.hlsChannelLimited
 	a.hlsQuirk, _ = hlsEAC3AudioCorrectionV3(source, request)
 	a.hlsQuirkConverts = a.hlsQuirk != nil && !a.hlsCodecConverts
 	a.hlsConverts = a.hlsTranscode || a.hlsQuirk != nil
+	if p.input.AudioShapeRetry && source.AudioChannels > 2 {
+		// The client's audio output failed on the surround recipe this delivery
+		// built. Rebuild the same delivery's audio as stereo AAC: keep the video
+		// route identical, force the conversion, and re-key the plan so the
+		// attempted surround recipe does not block it.
+		a.progressiveConverts = true
+		a.hlsTranscode = true
+		a.hlsConverts = true
+	}
 	switch {
 	case a.hlsQuirkConverts:
-		a.hlsAACChannels = aacOutputChannelsV3(request, DeliveryClassHLSV3, source.AudioChannels, false)
+		a.hlsAACChannels = aacOutputChannelsForPlanV3(p.input, DeliveryClassHLSV3, source.AudioChannels, false)
 	case a.hlsTranscode:
 		// Non-native codecs keep their surround, as many channels as a
 		// ceiling allows.
-		a.hlsAACChannels = aacOutputChannelsV3(request, DeliveryClassHLSV3, source.AudioChannels, a.hlsChannelLimited || !hlsNativeAudioCodecV3(source.AudioCodec))
+		a.hlsAACChannels = aacOutputChannelsForPlanV3(p.input, DeliveryClassHLSV3, source.AudioChannels, a.hlsChannelLimited || !hlsNativeAudioCodecV3(source.AudioCodec))
 	}
 }
 
@@ -354,7 +321,7 @@ func (p *candidatePlannerV3) videoCandidates() []candidateV3 {
 	}
 	sidecar := []candidateSubtitleV3{candidateSidecarV3}
 	hls := []candidateSubtitleV3{candidateOnDemandRenditionsV3, candidatePipelineRenditionV3, candidateSidecarV3}
-	if !f.mustAdapt && !f.sourceFailsOnClient && f.quality.PreservesSource && f.videoOK && f.audioOK && f.originalAudioOK && f.originalSubtitleOK &&
+	if !f.mustAdapt && f.quality.PreservesSource && f.videoOK && f.audioOK && f.originalAudioOK && f.originalSubtitleOK &&
 		containsFoldV3(request.Capabilities.Containers, source.Container) && deliveryAvailableV3(request, DeliveryClassOriginalHTTPV3) {
 		original := func(video candidateVideoV3, ok bool) {
 			add(candidateV3{route: candidateOriginalV3, video: video}, ok, sidecar...)
@@ -370,9 +337,8 @@ func (p *candidatePlannerV3) videoCandidates() []candidateV3 {
 		// original delivery does not accept that range.
 		original(candidateClientManagedV3, f.clientManagedRange && f.dvBase == nil)
 	}
-	add(candidateV3{route: candidateSurroundBitstreamV3, video: candidateCopyV3, audio: candidateAudioConvertV3, delivery: candidateHLSV3}, len(p.surroundBitstreamCodecs()) > 0, sidecar...)
 	if f.remuxActive {
-		strip := f.stripProgressive || f.stripHLS || f.stripDeferred
+		strip := f.stripProgressive || f.stripHLS
 		a := &f.remuxAudio
 		for video, ok := range map[candidateVideoV3]bool{
 			candidateServerDV81V3:  f.serverDV81,
@@ -393,9 +359,6 @@ func (p *candidatePlannerV3) videoCandidates() []candidateV3 {
 
 // enterVideoRoute holds the refusals that end planning between routes.
 func (p *candidatePlannerV3) enterVideoRoute(route candidateRouteV3) *PlannerResultV3 {
-	if route == candidateRemuxV3 {
-		p.resolveDeferredDVStrip()
-	}
 	a := &p.video.remuxAudio
 	switch {
 	case !p.video.remuxActive:
@@ -404,7 +367,8 @@ func (p *candidatePlannerV3) enterVideoRoute(route candidateRouteV3) *PlannerRes
 		// neither pool offers AAC, the missing toolchain is the refusal, even
 		// though an encode might run.
 		if a.progressiveCodecConverts && a.hlsCodecConverts && !p.progressiveAACOK() &&
-			(!deliveryAvailableV3(p.input.Request, DeliveryClassHLSV3) || !p.input.hlsRemuxRegistry().Available(TransformationAudioToAACV3)) {
+			(!deliveryAvailableV3(p.input.Request, DeliveryClassHLSV3) || !p.input.hlsRemuxRegistry().Available(TransformationAudioToAACV3)) &&
+			(deliveryAvailableV3(p.input.Request, DeliveryClassProgressiveV3) || deliveryAvailableV3(p.input.Request, DeliveryClassHLSV3)) {
 			return refusalV3(terminalPlannerResultV3(TerminalAudioConversionUnsupportedV3, "The required validated AAC conversion toolchain is unavailable.", true))
 		}
 	case route == candidateTranscodeV3 && p.hlsAACMissing != "":
@@ -421,8 +385,6 @@ func (p *candidatePlannerV3) progressiveAACOK() bool {
 
 func (p *candidatePlannerV3) evaluateVideo(c candidateV3) (*PlannerResultV3, *PlannerResultV3) {
 	switch {
-	case c.route == candidateSurroundBitstreamV3:
-		return p.surroundBitstreamCandidate(), nil
 	case c.route == candidateTranscodeV3:
 		return p.transcodeCandidate(c)
 	case c.delivery == candidateOriginalHTTPV3:

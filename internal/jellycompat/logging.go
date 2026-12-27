@@ -92,39 +92,36 @@ func requestLoggerMiddleware(next http.Handler) http.Handler {
 		start := time.Now()
 		ww := &statusResponseWriter{ResponseWriter: w}
 
-		httpstream.Serve(next, ww, r, func(aborted bool) {
-			routePattern := ""
-			if routeCtx := chi.RouteContext(r.Context()); routeCtx != nil {
-				routePattern = routeCtx.RoutePattern()
-			}
+		next.ServeHTTP(ww, r)
 
-			//nolint:goconst // slog keys, spelled out like every other request log line
-			attrs := []any{
-				"component", "jellycompat",
-				"request_id", middleware.GetReqID(r.Context()),
-				"method", r.Method,
-				"path", redactHLSPlaySessionID(r.URL.Path),
-				"original_path", redactHLSPlaySessionID(firstNonEmpty(originalPathFromContext(r.Context()), r.URL.Path)),
-				"query", logredact.SanitizeQuery(r.URL.RawQuery),
-				"route", routePattern,
-				"status", statusOrDefault(ww.status),
-				"duration_ms", time.Since(start).Milliseconds(),
-				"remote_addr", r.RemoteAddr,
-				"user_agent", r.UserAgent(),
-				"content_length", r.ContentLength,
-				"auth_kind", authKind(r),
-			}
-			attrs = append(attrs, db.LogAttrs()...)
-			// The path and query no longer name the play, so this is what ties a
-			// request to the other log lines about it.
-			if id := firstNonEmpty(newCaseInsensitiveQuery(r.URL.Query()).Get("PlaySessionId"), chi.URLParam(r, "playlistId")); id != "" {
-				attrs = append(attrs, "play_session_id", playSessionFingerprint(id))
-			}
-			if aborted {
-				attrs = append(attrs, "outcome", "aborted")
-			}
-			slog.InfoContext(r.Context(), "jellycompat request", attrs...)
-		})
+		routePattern := ""
+		if routeCtx := chi.RouteContext(r.Context()); routeCtx != nil {
+			routePattern = routeCtx.RoutePattern()
+		}
+
+		//nolint:goconst // slog keys, spelled out like every other request log line
+		attrs := []any{
+			"component", "jellycompat",
+			"request_id", middleware.GetReqID(r.Context()),
+			"method", r.Method,
+			"path", redactHLSPlaySessionID(r.URL.Path),
+			"original_path", redactHLSPlaySessionID(firstNonEmpty(originalPathFromContext(r.Context()), r.URL.Path)),
+			"query", logredact.SanitizeQuery(r.URL.RawQuery),
+			"route", routePattern,
+			"status", statusOrDefault(ww.status),
+			"duration_ms", time.Since(start).Milliseconds(),
+			"remote_addr", r.RemoteAddr,
+			"user_agent", r.UserAgent(),
+			"content_length", r.ContentLength,
+			"auth_kind", authKind(r),
+		}
+		attrs = append(attrs, db.LogAttrs()...)
+		// The path and query no longer name the play, so this is what ties a
+		// request to the other log lines about it.
+		if id := firstNonEmpty(newCaseInsensitiveQuery(r.URL.Query()).Get("PlaySessionId"), chi.URLParam(r, "playlistId")); id != "" {
+			attrs = append(attrs, "play_session_id", playSessionFingerprint(id))
+		}
+		slog.InfoContext(r.Context(), "jellycompat request", attrs...)
 	})
 }
 
@@ -403,6 +400,10 @@ func displayContentType(ct string) string {
 	return ct
 }
 
+// compatAPIKeyAuthLabel is the request log's name for a token that arrived as
+// a query parameter, whichever of Jellyfin's two spellings carried it.
+const compatAPIKeyAuthLabel = "api_key"
+
 func authKind(r *http.Request) string {
 	for _, headerName := range []string{"Authorization", "X-Emby-Authorization"} {
 		header := strings.TrimSpace(r.Header.Get(headerName))
@@ -421,10 +422,10 @@ func authKind(r *http.Request) string {
 		return "x-emby-token"
 	case strings.TrimSpace(r.Header.Get("X-Mediabrowser-Token")) != "":
 		return "x-mediabrowser-token"
-	case strings.TrimSpace(newCaseInsensitiveQuery(r.URL.Query()).Get("ApiKey")) != "":
-		return "api_key"
-	case strings.TrimSpace(newCaseInsensitiveQuery(r.URL.Query()).Get("api_key")) != "":
-		return "api_key"
+	case strings.TrimSpace(newCaseInsensitiveQuery(r.URL.Query()).Get(compatAPIKeyParam)) != "":
+		return compatAPIKeyAuthLabel
+	case strings.TrimSpace(newCaseInsensitiveQuery(r.URL.Query()).Get(compatLegacyAPIKeyParam)) != "":
+		return compatAPIKeyAuthLabel
 	default:
 		return "none"
 	}

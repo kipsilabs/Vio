@@ -188,14 +188,35 @@ func (t *TranscodeThrottler) checkInterval() time.Duration {
 // CheckOnce performs a single throttle check. Exported for testing.
 func (t *TranscodeThrottler) CheckOnce() {
 	progress := t.session.SegmentProgress(time.Now())
-	if progress.ProducedHead < progress.StartSegmentNumber {
+	// Measure the forward buffer against media the CURRENT generation actually
+	// produced, not against every segment the shared output directory holds. On
+	// a restart that keeps an identical recipe's segments, ProducedHead includes
+	// the retained window ahead of the replacement process; pausing on it would
+	// stop a stable play before the new process wrote anything, and the manifest
+	// would never refresh, deadlocking the stream until the user seeks. The
+	// per-segment mtime fence (see SegmentProgress.ProducedHeadCurrentGeneration)
+	// is generation-aware even when the manifest's own mtime looks fresh.
+	head := progress.ProducedHead
+	if !progress.GenerationStartedAt.IsZero() {
+		head = progress.ProducedHeadCurrentGeneration
+	}
+	if head < progress.StartSegmentNumber {
+		// This generation has produced nothing yet. Resume if an earlier check
+		// paused on a prior generation's output, then wait for real progress.
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.paused {
+			log.Printf("playback: throttler resuming ffmpeg (produced output predates current generation)")
+			t.sendResume()
+			t.paused = false
+		}
 		return
 	}
 
 	if progress.SegmentDuration <= 0 {
 		progress.SegmentDuration = t.segmentDuration
 	}
-	gap := t.session.secondsAhead(progress)
+	gap := t.session.secondsAhead(progress, head)
 	threshold := float64(t.thresholdSeconds)
 
 	t.mu.Lock()
@@ -207,22 +228,6 @@ func (t *TranscodeThrottler) CheckOnce() {
 	case <-t.stopCh:
 		return
 	default:
-	}
-
-	// Never pause on output the current ffmpeg process did not produce. A
-	// manifest left behind by an earlier generation in the same output
-	// directory reports that generation's head, which after a restart at an
-	// earlier position looks like an enormous buffer. Pausing on it stops the
-	// new process before it writes its first segment, so the manifest never
-	// refreshes and the gap never shrinks: the stream deadlocks until the user
-	// seeks. Resume instead if a previous check already paused on stale output.
-	if progressPredatesGeneration(progress) {
-		if t.paused {
-			log.Printf("playback: throttler resuming ffmpeg (produced output predates current generation)")
-			t.sendResume()
-			t.paused = false
-		}
-		return
 	}
 
 	if gap >= threshold && !t.paused {
@@ -241,8 +246,8 @@ func (t *TranscodeThrottler) CheckOnce() {
 // ones are cut at the source's keyframes, so they count for the duration the
 // playlist gives them, up to maxCountedSegmentSeconds. A copy is never ahead of
 // a segment a request is waiting for.
-func (s *TranscodeSession) secondsAhead(progress SegmentProgress) float64 {
-	first, head := max(progress.LastRequestedSegment, s.awaitedCopySegment(time.Now()))+1, progress.ProducedHead
+func (s *TranscodeSession) secondsAhead(progress SegmentProgress, head int) float64 {
+	first := max(progress.LastRequestedSegment, s.awaitedCopySegment(time.Now())) + 1
 	nominal := float64(progress.SegmentDuration)
 	ahead := 0.0
 	count := func(duration float64) {
@@ -251,23 +256,45 @@ func (s *TranscodeSession) secondsAhead(progress SegmentProgress) float64 {
 		}
 		ahead += min(duration, maxCountedSegmentSeconds)
 	}
-	switch {
-	case s.copyGroups != nil:
+	if s.copyPlan != nil {
 		durations := s.copyPlan.durations
 		for n := max(first, 0); n <= min(head, len(durations)-1); n++ {
 			count(durations[n])
 		}
-	case progress.copySegments != nil:
+		return ahead
+	}
+	if progress.copySegments != nil {
 		// The newest entries are last, so this walks only the lead.
 		for i := len(progress.copySegments) - 1; i >= 0 && progress.copySegments[i].number >= first; i-- {
 			if progress.copySegments[i].number <= head {
 				count(progress.copySegments[i].duration)
 			}
 		}
-	default:
-		ahead = float64(head-progress.LastRequestedSegment) * nominal
+		return ahead
 	}
-	return ahead
+	return float64(head-progress.LastRequestedSegment) * nominal
+}
+
+// awaitSegment counts a request as waiting for media segment segNum, or lets
+// it go when the returned function runs.
+func (s *TranscodeSession) awaitSegment(segNum int) func() {
+	if s == nil || segNum < 0 {
+		return func() {}
+	}
+	s.mu.Lock()
+	if s.segmentWaiters == nil {
+		s.segmentWaiters = make(map[int]int)
+	}
+	s.segmentWaiters[segNum]++
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.segmentWaiters[segNum]--
+		if s.segmentWaiters[segNum] <= 0 {
+			delete(s.segmentWaiters, segNum)
+		}
+		s.mu.Unlock()
+	}
 }
 
 // awaitedCopySegment returns the highest segment the player of a copy is
@@ -311,7 +338,7 @@ func progressPredatesGeneration(progress SegmentProgress) bool {
 	if progress.GenerationStartedAt.IsZero() || !progress.HasManifest {
 		return false
 	}
-	return progress.ManifestModTime.Before(progress.GenerationStartedAt)
+	return progress.ProducedHeadCurrentGeneration < progress.StartSegmentNumber
 }
 
 func (t *TranscodeThrottler) sendPause() {

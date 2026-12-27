@@ -66,7 +66,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, dir stri
 	if err != nil {
 		return err
 	}
-	defer provider.Close()
+	defer func() { _ = provider.Close() }()
 
 	if err := applyMigrationsLogged(ctx, provider, slog.Default(), migrationHeartbeatInterval); err != nil {
 		return err
@@ -145,7 +145,7 @@ func MigrationStatuses(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, dir 
 	if err != nil {
 		return nil, err
 	}
-	defer provider.Close()
+	defer func() { _ = provider.Close() }()
 
 	gooseStatuses, err := provider.Status(ctx)
 	if err != nil {
@@ -194,8 +194,7 @@ func newGooseProvider(sqlDB *sql.DB, migrationFS fs.FS, locker lock.SessionLocke
 		// lang.CompatibleTag, and the sidecar subtitle name backfill applies
 		// the scanner's naming.SidecarSubtitleTags. None of these can be
 		// expressed in SQL without duplicating those rules. The invalid index rebuild, the
-		// push attempt key scope, the snapshot scope path indexes and the media
-		// item count and playback reference indexes decide per index
+		// push attempt key scope and the snapshot scope path indexes decide per index
 		// whether to drop and build it concurrently, which SQL cannot do outside a
 		// transaction.
 		goose.WithGoMigrations(goMigs...),
@@ -220,7 +219,6 @@ func goMigrations() []*goose.Migration {
 		snapshotScopePathIndexesMigration(),
 		mediaIndexTrimMigration(),
 		mediaItemCountIndexMigration(),
-		playbackReferenceIndexesMigration(),
 	}
 }
 
@@ -370,7 +368,7 @@ func verifyLegacyVersions(ctx context.Context, conn *sql.Conn) error {
 	if err != nil {
 		return fmt.Errorf("verifying legacy schema_versions rows: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var missing []int
 	for rows.Next() {

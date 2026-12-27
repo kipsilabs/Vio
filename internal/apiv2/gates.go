@@ -28,15 +28,6 @@ import (
 // the claims of a valid login session (AttachSession) and never refuses.
 const metaAttachSession = "silo.attach_session"
 
-// metaOptionalViewerScope marks a public operation that also attaches the
-// session and then resolves its viewer scope when it can
-// (ViewerAccessMiddleware.ResolveIfPresent): a session's profile proof is
-// read, and a missing or unproven one never refuses the request.
-const metaOptionalViewerScope = "silo.optional_viewer_scope"
-
-// gateViewerAccess names the viewer access gate when the wiring lacks it.
-const gateViewerAccess = "viewer access"
-
 // Legacy v1 error codes the gates translate that have no v2 problem type of
 // their own (the others reuse the matching ProblemType's ID).
 const (
@@ -54,38 +45,21 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 		op := ctx.Operation()
 		class, _ := op.Metadata[metaClass].(Class)
 		permission, _ := op.Metadata[metaPermission].(string)
-		libraryScoped, _ := op.Metadata[metaLibraryScoped].(bool)
 		demoRestricted, _ := op.Metadata[metaDemoRestricted].(bool)
 		profileOptional, _ := op.Metadata[metaProfileOptional].(bool)
 		household, _ := op.Metadata[metaHouseholdGate].(bool)
 		bucket, _ := op.Metadata[metaRateLimitBucket].(string)
-		origins, _ := op.Metadata[metaOriginDecisions].(OriginDecisions)
-		mediaDelivery := streamReferenceOperations[op.OperationID]
-		chain, missing := buildGateChain(deps, class, permission, origins, libraryScoped, demoRestricted, profileOptional, household, bucket, mediaDelivery)
+		chain, missing := gateChain(deps, class, permission, demoRestricted, profileOptional, household, bucket)
 		if op.OperationID == notificationApplePushDisplayOperation {
-			chain, missing = notificationDisplayGateChain(deps, origins)
+			chain, missing = notificationDisplayGateChain(deps)
 		}
 		if link, _ := op.Metadata[metaDirectDownloadLink].(bool); link && missing == "" {
 			chain = directDownloadGateChain(deps, chain)
 		}
-		if mediaDelivery && missing == "" {
-			chain = streamReferenceGateChain(deps, chain)
-		}
 		if attach, _ := op.Metadata[metaAttachSession].(bool); attach && class == ClassPublic && deps.Auth != nil {
 			chain = append(chain, deps.Auth.AttachSession)
-			if scoped, _ := op.Metadata[metaOptionalViewerScope].(bool); scoped {
-				if deps.ViewerAccess == nil {
-					missing = gateViewerAccess
-				} else {
-					chain = append(chain, deps.ViewerAccess.ResolveIfPresent)
-				}
-			}
 		}
 		r, w := humachi.Unwrap(ctx)
-		if sameOrigin, _ := op.Metadata[metaSameOrigin].(bool); sameOrigin && fetchedCrossSite(r) {
-			writeProblem(w, r, NewProblem(TypePermissionDenied, "A page on another origin cannot make this request."))
-			return
-		}
 		if missing != "" {
 			// A gate the class needs is not wired. Fail closed with a typed
 			// problem rather than serving the operation ungated.
@@ -97,10 +71,8 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 	}
 }
 
-// buildGateChain is the ordered gate list for a class. The order is the v1
-// router's authenticated group (internal/api/router.go): auth, then the
-// origin gate (what a session another app's key opened may do, from the
-// operation's OriginDecisions; it has no v1 counterpart), then the demo
+// gateChain is the ordered gate list for a class. The order is the v1
+// router's authenticated group (internal/api/router.go): auth, then the demo
 // guard, then the rate limiter, then viewer access, then the class gate. Demo
 // mode denies before the limiter so a refused request never spends
 // rate-limit budget, exactly as on v1. Viewer access runs for every class v1
@@ -112,7 +84,7 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 // request without X-Profile-Id on a household with a limited profile is
 // refused before any permission gate or handler sees it. The second result
 // names the first gate the wiring lacks.
-func buildGateChain(deps Dependencies, class Class, permission string, origins OriginDecisions, libraryScoped, demoRestricted, profileOptional, household bool, bucket string, mediaDelivery bool) ([]func(http.Handler) http.Handler, string) {
+func gateChain(deps Dependencies, class Class, permission string, demoRestricted, profileOptional, household bool, bucket string) ([]func(http.Handler) http.Handler, string) {
 	if class == ClassPublic {
 		// A public operation with a named budget runs the per-endpoint
 		// limiter and nothing else; a missing limiter leaves it unlimited,
@@ -125,7 +97,7 @@ func buildGateChain(deps Dependencies, class Class, permission string, origins O
 	if deps.Auth == nil {
 		return nil, "auth"
 	}
-	chain := []func(http.Handler) http.Handler{deps.Auth.RequireAuth, originGate(origins)}
+	chain := []func(http.Handler) http.Handler{deps.Auth.RequireAuth}
 	if demoRestricted {
 		chain = append(chain, demoGate(deps.DemoSettings))
 	}
@@ -138,18 +110,14 @@ func buildGateChain(deps Dependencies, class Class, permission string, origins O
 		return chain, ""
 	}
 	if deps.ViewerAccess == nil {
-		return nil, gateViewerAccess
+		return nil, "viewer access"
 	}
 	if household && deps.HouseholdProfile == nil {
 		return nil, "household profile gate"
 	}
-	viewerAccessGate := deps.ViewerAccess.RequireViewerAccess
-	if mediaDelivery {
-		viewerAccessGate = deps.ViewerAccess.RequireMediaViewerAccess
-	}
 	switch class {
 	case ClassProfileScoped:
-		chain = append(chain, viewerAccessGate)
+		chain = append(chain, deps.ViewerAccess.RequireViewerAccess)
 		if !profileOptional {
 			chain = append(chain, apimw.RequireProfile)
 		} else if household {
@@ -159,16 +127,13 @@ func buildGateChain(deps Dependencies, class Class, permission string, origins O
 		if deps.ActingAdmin == nil {
 			return nil, "acting admin"
 		}
-		chain = append(chain, viewerAccessGate, apimw.RequireActingAdminWith(deps.ActingAdmin))
+		chain = append(chain, deps.ViewerAccess.RequireViewerAccess, apimw.RequireActingAdminWith(deps.ActingAdmin))
 	case ClassPermissionGated:
 		gate := deps.PermissionGates[permission]
-		if libraryScoped {
-			gate = deps.PermissionLibraryGates[permission]
-		}
 		if gate == nil {
 			return nil, "permission " + permission
 		}
-		chain = append(chain, viewerAccessGate)
+		chain = append(chain, deps.ViewerAccess.RequireViewerAccess)
 		if household {
 			chain = append(chain, deps.HouseholdProfile)
 		}
@@ -225,81 +190,32 @@ func runChain(ctx huma.Context, next func(huma.Context), chain []func(http.Handl
 
 // demoGate is the v2 demo-mode rule: with demo.enabled set, a non-admin may
 // not run an operation declared DemoRestricted. Read-only methods always
-// pass, as in v1. A nil settings reader means demo mode cannot be on. A
-// setting that can't be read refuses the non-admin's mutation as an internal
-// failure, not as a demo refusal: the server may not be a demo.
+// pass, as in v1. A nil settings reader means demo mode cannot be on.
 func demoGate(settings apimw.DemoSettingsReader) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
-				next.ServeHTTP(w, r)
-				return
-			}
-			restricted, err := demoRestricted(r.Context(), settings)
-			if err == nil && !restricted {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !demoRestricted(r.Context(), settings) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", mediaTypeJSON)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"internal_error","message":"An unexpected error occurred."}`))
-				return
-			}
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"demo_restricted","message":"This action is not available in demo mode."}`))
 		})
 	}
 }
 
-// demoMode reports whether the server runs as a public demo, whoever is
-// asking: every visitor shares one account there, so nothing that leaves a
-// lasting credential of a visitor's on it may run.
-// A setting that can't be read is an error, not "no": the callers close what
-// they guard.
-func demoMode(ctx context.Context, settings apimw.DemoSettingsReader) (bool, error) {
+// demoRestricted is shared by mutation admission and capability discovery.
+func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) bool {
 	if settings == nil {
-		return false, nil
+		return false
 	}
-	enabled, err := settings.Get(ctx, "demo.enabled")
-	if err != nil {
-		return false, err
+	enabled, _ := settings.Get(ctx, "demo.enabled")
+	if enabled != "true" { //nolint:goconst // settings literal, not a shared constant
+		return false
 	}
-	return enabled == "true", nil
-}
-
-// demoRestricted reports whether demo mode restricts the caller: demo mode
-// is on and the caller is not an administrator. It is shared by mutation
-// admission and capability discovery. An administrator is never restricted,
-// so the setting is not read for one. In production settings is the shared
-// demomode.Setting, which logs a failed read and answers the last value it
-// read; it returns an error only when this process has never read the
-// setting, and then callers refuse the mutation and answer capabilities
-// with the restricted value.
-func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) (bool, error) {
-	if claims := claimsFrom(ctx); claims != nil && claims.Role == models.RoleAdmin {
-		return false, nil
-	}
-	demo, err := demoMode(ctx, settings)
-	if err != nil {
-		return true, err
-	}
-	return demo, nil
-}
-
-// demoAllows is a capability's answer to "may the caller do this restricted
-// thing": false while demo mode restricts the caller, and false when the
-// setting can't be read, so a client hides an action the server would refuse.
-func demoAllows(ctx context.Context, settings apimw.DemoSettingsReader) bool {
-	restricted, err := demoRestricted(ctx, settings)
-	return err == nil && !restricted
-}
-
-// demoRestrictedProblem is demoGate's refusal, for an operation that demo
-// mode restricts only in part (deleteSession may still end the caller's own
-// session), so its handler decides.
-func demoRestrictedProblem() *Problem {
-	return NewProblem(TypePermissionDenied, "This action is not available in demo mode.")
+	claims := claimsFrom(ctx)
+	return claims == nil || claims.Role != models.RoleAdmin
 }
 
 // denialWriter buffers what a gate writes on denial. Nothing reaches the
@@ -334,7 +250,7 @@ func (d *denialWriter) Write(p []byte) (int, error) {
 // with the same meaning. It switches on the body's machine-readable `error`
 // code, and on the reason the gate recorded where one code covers denials v2
 // must tell apart (internal/api/middleware, Reason* constants, pinned by
-// TestGateDenialCodesThroughMiddleware). A human message is never parsed.
+// TestDenialCodesAreStable there). A human message is never parsed.
 // Retry-After is carried over on 429 and 503; the legacy X-RateLimit-* fields
 // are not part of v2 and are dropped.
 func (d *denialWriter) problem() *Problem {
@@ -355,7 +271,8 @@ func (d *denialWriter) problem() *Problem {
 	case apimw.CodePasswordChangeRequired:
 		// Clients route to the password change on this type rather than
 		// treating the refusal as a missing permission.
-		p = passwordChangeRequiredProblem()
+		p = NewProblem(TypePasswordChangeRequired,
+			"The account holds a temporary password; change it, then refresh the session.")
 	case legacyForbiddenCode, legacyDemoRestrictedCode:
 		p = NewProblem(TypePermissionDenied, safeDetail(legacy.Message, "The caller is not permitted to perform this operation."))
 	case TypeNotFound.ID:
@@ -381,10 +298,6 @@ func (d *denialWriter) problem() *Problem {
 		} else {
 			p = p.WithRetryAfter(apimw.CredentialCheckRetryAfterSeconds)
 		}
-	case apimw.CodePlaybackSessionEnded:
-		// A stream reference whose session was stopped: the same answer the
-		// delivery handlers give that session, not a sign-in problem.
-		p = NewProblem(TypePlaybackSessionEnded, "The playback session has ended.")
 	case legacyBadRequestCode:
 		p = badRequestProblem(d.reason)
 	case TypeInternalError.ID:
@@ -543,10 +456,6 @@ func mediaTypeGuard(ctx huma.Context, next func(huma.Context)) {
 		next(ctx)
 		return
 	}
-	if lacks, _ := op.Metadata[metaBodyNoMediaType].(bool); lacks && ct == "" {
-		next(ctx)
-		return
-	}
 	if blankOK, _ := op.Metadata[metaBlankBodyAbsent].(bool); blankOK && !op.RequestBody.Required {
 		blank, problem := readBlankBody(ctx, r, op)
 		if problem != nil {
@@ -701,11 +610,4 @@ func structuredMediaTypeOK(ct string) bool {
 		}
 	}
 	return true
-}
-
-// passwordChangeRequiredProblem is the 403 for a session that must change its
-// temporary password before anything else.
-func passwordChangeRequiredProblem() *Problem {
-	return NewProblem(TypePasswordChangeRequired,
-		"The account holds a temporary password; change it, then refresh the session.")
 }

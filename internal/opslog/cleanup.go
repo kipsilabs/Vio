@@ -168,6 +168,22 @@ func LoadRetentionPolicy(ctx context.Context, store SettingsStore) (RetentionPol
 	return policy, nil
 }
 
+func RunCleanup(ctx context.Context, pool *pgxpool.Pool, store SettingsStore, pm PartitionManager) {
+	CleanupOnce(ctx, pool, store, pm)
+
+	ticker := time.NewTicker(LoadCleanupInterval(ctx, store))
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			CleanupOnce(ctx, pool, store, pm)
+		}
+	}
+}
+
 // LoadCleanupInterval returns the configured operational log cleanup interval.
 func LoadCleanupInterval(ctx context.Context, store SettingsStore) time.Duration {
 	minutes := defaultCleanupInterval
@@ -596,12 +612,12 @@ func scopeFilterArgs(component, level string) (string, []any, int) {
 
 func parseInt(s string) int {
 	var v int
-	fmt.Sscanf(s, "%d", &v)
+	_, _ = fmt.Sscanf(s, "%d", &v)
 	return v
 }
 
 func parseInt64(s string) int64 {
 	var v int64
-	fmt.Sscanf(s, "%d", &v)
+	_, _ = fmt.Sscanf(s, "%d", &v)
 	return v
 }

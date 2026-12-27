@@ -4,15 +4,13 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	mediacatalog "github.com/Silo-Server/silo-server/internal/catalog"
 )
 
-// The ratings domain: the acting profile's ratings of catalog items. A rating
-// runs from 1 to 10, which clients show as five stars with half stars.
+// The ratings domain: the acting profile's star ratings of catalog items.
 
 // RatingListInput is the listRatings query.
 type RatingListInput struct {
@@ -28,7 +26,7 @@ type RatingItemInput struct {
 // RatingEntry is the profile's rating of one item.
 type RatingEntry struct {
 	ItemID  ID      `json:"item_id" doc:"The catalog item" example:"movie:heat-1995"`
-	Rating  int     `json:"rating" minimum:"1" maximum:"10" doc:"1 to 10; clients show it as five stars with half stars (7 is 3.5 stars)" example:"7"`
+	Rating  int     `json:"rating" doc:"Stars, 1 to 5" example:"4"`
 	RatedAt Instant `json:"rated_at" doc:"When the rating was last set" example:"2026-01-02T03:04:05.000Z"`
 }
 
@@ -37,30 +35,15 @@ type RatingEntryOutput struct {
 	Body RatingEntry
 }
 
-// RatingSet is the setRating body: the rating to record.
+// RatingSet is the setRating body: the stars to record.
 type RatingSet struct {
-	Rating int `json:"rating" minimum:"1" maximum:"10" doc:"1 to 10; clients show it as five stars with half stars (7 is 3.5 stars)" example:"7"`
+	Rating int `json:"rating" minimum:"1" maximum:"5" doc:"Stars, 1 to 5" example:"4"`
 }
 
 // RatingSetInput names the item and carries the rating to set.
 type RatingSetInput struct {
 	ItemID ID `path:"item_id" doc:"Catalog item identifier" example:"movie:heat-1995"`
 	Body   RatingSet
-}
-
-// RatingBatchSetItem pairs a catalog item ID with its 1..10 rating score.
-type RatingBatchSetItem struct {
-	ItemID ID  `json:"item_id" minLength:"1" doc:"Catalog item identifier" example:"movie:heat-1995"`
-	Rating int `json:"rating" minimum:"1" maximum:"10" doc:"1 to 10; clients show it as five stars with half stars (7 is 3.5 stars)" example:"7"`
-}
-
-// PatchRatingsInput atomically sets and/or removes up to 100 ratings for the
-// acting profile in one transaction.
-type PatchRatingsInput struct {
-	Body struct {
-		Set    []RatingBatchSetItem `json:"set,omitempty" maxItems:"100" doc:"Items to rate (score 1..10); combined with remove must be 1..100 unique IDs"`
-		Remove []ID                 `json:"remove,omitempty" maxItems:"100" doc:"Catalog item IDs whose ratings to remove; combined with set must be 1..100 unique IDs"`
-	}
 }
 
 // RatingCollection is the named envelope the contract carries.
@@ -82,7 +65,6 @@ func registerRatings(reg *Registry) {
 			"List the acting profile's ratings, most recently rated first; items the viewer may not see are omitted."),
 		Class:         ClassProfileScoped,
 		ServiceBacked: true,
-		Origins:       grantedProfileState,
 	}, func(ctx context.Context, in *RatingListInput) (*RatingCollectionOutput, error) {
 		return reg.listRatings(ctx, cursors, in)
 	})
@@ -91,20 +73,15 @@ func registerRatings(reg *Registry) {
 			"Answer the acting profile's rating of the item, or 404 when the profile has not rated it (or the viewer may not see it)."),
 		Class:         ClassProfileScoped,
 		ServiceBacked: true,
-		Origins:       grantedProfileState,
 	}, reg.getRating)
 	set := humaOp(http.MethodPut, Prefix+"/ratings/{item_id}", "setRating", "ratings",
 		"Set the acting profile's rating of the item, replacing any earlier rating; automatic retries repeat the rating timestamp and recommendation refresh.")
 	set.DefaultStatus = http.StatusNoContent
-	Register(reg, Operation{Operation: set, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable, Origins: grantedProfileState}, reg.setRating)
+	Register(reg, Operation{Operation: set, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable}, reg.setRating)
 	del := humaOp(http.MethodDelete, Prefix+"/ratings/{item_id}", "deleteRating", "ratings",
 		"Remove the acting profile's rating of the item; an absent rating succeeds, but automatic retries repeat the recommendation refresh.")
 	del.DefaultStatus = http.StatusNoContent
-	Register(reg, Operation{Operation: del, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable, Origins: grantedProfileState}, reg.deleteRating)
-	patch := humaOp(http.MethodPatch, Prefix+"/ratings", "patchRatings", "ratings",
-		"Atomically set and/or remove up to 100 ratings for the acting profile in one transaction. Setting an inaccessible or unknown item fails atomically with 404 before any write; absent removals succeed. Automatic retries repeat rating timestamps and recommendation refresh.")
-	patch.DefaultStatus = http.StatusNoContent
-	Register(reg, Operation{Operation: patch, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable, Origins: grantedProfileState}, reg.patchRatings)
+	Register(reg, Operation{Operation: del, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable}, reg.deleteRating)
 }
 
 // getRating answers the rating of an item the viewer may see; an item
@@ -126,7 +103,7 @@ func (reg *Registry) getRating(ctx context.Context, in *RatingItemInput) (*Ratin
 	if !found {
 		return nil, NewProblem(TypeNotFound, "The profile has not rated the item.")
 	}
-	return &RatingEntryOutput{Body: ratingEntry(r)}, nil
+	return &RatingEntryOutput{Body: RatingEntry{ItemID: ID(r.MediaItemID), Rating: r.Score, RatedAt: NewInstant(r.RatedAt)}}, nil
 }
 
 // setRating records the rating for an item the viewer may see, with the
@@ -198,7 +175,7 @@ func (reg *Registry) listRatings(ctx context.Context, cursors *Cursors, in *Rati
 	}
 	items := make([]RatingEntry, 0, len(ratings))
 	for _, r := range ratings {
-		items = append(items, ratingEntry(r))
+		items = append(items, RatingEntry{ItemID: ID(r.MediaItemID), Rating: r.Score, RatedAt: NewInstant(r.RatedAt)})
 	}
 	return &RatingCollectionOutput{Body: RatingCollection{Collection: Paginated(items, next)}}, nil
 }
@@ -229,90 +206,4 @@ func (reg *Registry) deleteRating(ctx context.Context, in *RatingItemInput) (*st
 		return nil, serviceProblem(err)
 	}
 	return nil, nil
-}
-
-func (reg *Registry) patchRatings(ctx context.Context, in *PatchRatingsInput) (*struct{}, error) {
-	if reg.deps.Ratings == nil {
-		return nil, unavailable("ratings")
-	}
-	userID, profileID, p := viewerIdentity(ctx)
-	if p != nil {
-		return nil, p
-	}
-	setEntries, removeIDs, valErr := validatePatchRatingsBody(in.Body.Set, in.Body.Remove)
-	if valErr != nil {
-		return nil, valErr
-	}
-	if err := reg.deps.Ratings.PatchRatings(ctx, userID, profileID, handlers.AccessFilterFromContext(ctx, ""), setEntries, removeIDs); err != nil {
-		return nil, serviceProblem(err)
-	}
-	return nil, nil
-}
-
-const (
-	ratingBatchErrEmptyID   = "Item ID must not be empty."
-	ratingBatchErrDupRemove = "Duplicate item ID in remove."
-)
-
-func validatePatchRatingsBody(set []RatingBatchSetItem, remove []ID) ([]mediacatalog.RatingBatchEntry, []string, *Problem) {
-	total := len(set) + len(remove)
-	if total == 0 {
-		return nil, nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").
-			WithErrors(ProblemError{Location: locationBody, Code: codeInvalid, Detail: "Provide at least one item in set or remove."})
-	}
-	if total > handlers.MaxRatingBatchItems {
-		return nil, nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").
-			WithErrors(ProblemError{Location: locationBody, Code: codeInvalid, Detail: "Combined set and remove items must not exceed 100."})
-	}
-
-	var errs []ProblemError
-	setSeen := make(map[string]struct{}, len(set))
-	setOut := make([]mediacatalog.RatingBatchEntry, 0, len(set))
-	for i, item := range set {
-		id := strings.TrimSpace(string(item.ItemID))
-		loc := "body.set[" + strconv.Itoa(i) + "]"
-		if id == "" {
-			errs = append(errs, ProblemError{Location: loc + ".item_id", Code: codeInvalid, Detail: ratingBatchErrEmptyID})
-			continue
-		}
-		if item.Rating < 1 || item.Rating > mediacatalog.MaxRatingScore {
-			errs = append(errs, ProblemError{Location: loc + ".rating", Code: codeInvalid, Detail: "Rating must be between 1 and 10."})
-			continue
-		}
-		if _, dup := setSeen[id]; dup {
-			errs = append(errs, ProblemError{Location: loc + ".item_id", Code: codeInvalid, Detail: "Duplicate item ID in set."})
-			continue
-		}
-		setSeen[id] = struct{}{}
-		setOut = append(setOut, mediacatalog.RatingBatchEntry{MediaItemID: id, Score: item.Rating})
-	}
-
-	removeSeen := make(map[string]struct{}, len(remove))
-	removeOut := make([]string, 0, len(remove))
-	for i, raw := range remove {
-		id := strings.TrimSpace(string(raw))
-		loc := "body.remove[" + strconv.Itoa(i) + "]"
-		if id == "" {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: ratingBatchErrEmptyID})
-			continue
-		}
-		if _, dup := removeSeen[id]; dup {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: ratingBatchErrDupRemove})
-			continue
-		}
-		if _, overlap := setSeen[id]; overlap {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: "Item ID cannot appear in both set and remove."})
-			continue
-		}
-		removeSeen[id] = struct{}{}
-		removeOut = append(removeOut, id)
-	}
-	if len(errs) > 0 {
-		return nil, nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").WithErrors(errs...)
-	}
-	return setOut, removeOut, nil
-}
-
-func ratingEntry(r mediacatalog.UserRating) RatingEntry {
-	return RatingEntry{ItemID: ID(r.MediaItemID), Rating: r.Score, RatedAt: NewInstant(r.RatedAt)}
 }

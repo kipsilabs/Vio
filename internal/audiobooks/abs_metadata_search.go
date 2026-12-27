@@ -8,101 +8,66 @@ import (
 	"github.com/Silo-Server/silo-server/internal/metadata"
 )
 
-// ABSMetadataSearch answers the Audiobookshelf search routes with the
-// metadata providers the audiobook enricher matches books with: every
-// search-capable provider in an audiobook library's chain, in chain order,
-// or the server's audiobook providers when there is no audiobook library.
-type ABSMetadataSearch struct {
-	Enricher *Enricher
+// ABSMetadataSearcher adapts Silo's metadata service to the ABS search
+// dialog: the audiobook provider chain names the providers, and a search runs
+// the chain and keeps the named provider's results.
+type ABSMetadataSearcher struct {
+	Service *metadata.MetadataService
 }
 
-var _ abs.MetadataSearcher = ABSMetadataSearch{}
+// NewABSMetadataSearcher wraps the metadata service for the ABS search routes.
+func NewABSMetadataSearcher(svc *metadata.MetadataService) *ABSMetadataSearcher {
+	return &ABSMetadataSearcher{Service: svc}
+}
 
-// searchProviders resolves the providers, each once.
-func (s ABSMetadataSearch) searchProviders(ctx context.Context) ([]metadata.SearchProvider, error) {
-	e := s.Enricher
-	if e == nil || e.pool == nil || (e.chainRepo == nil && e.resolveProviders == nil) {
-		return nil, nil
-	}
-	rows, err := e.pool.Query(ctx, `SELECT id FROM media_folders WHERE type IN ('audiobooks', 'audiobook') ORDER BY id`)
+// BookProviders lists the audiobook metadata providers, highest priority
+// first.
+func (m *ABSMetadataSearcher) BookProviders(ctx context.Context) ([]abs.MetadataProviderInfo, error) {
+	options, err := m.Service.ProviderOptions(ctx, audiobookItemType)
 	if err != nil {
-		return nil, fmt.Errorf("abs metadata search: list audiobook libraries: %w", err)
+		return nil, err
 	}
-	var folders []int
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("abs metadata search: scan library: %w", err)
-		}
-		folders = append(folders, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("abs metadata search: list audiobook libraries: %w", err)
-	}
-	if len(folders) == 0 {
-		folders = []int{0}
-	}
-	var out []metadata.SearchProvider
-	seen := map[string]bool{}
-	for _, folder := range folders {
-		chain, err := e.resolveChain(ctx, folder)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range chain {
-			sp, ok := p.(metadata.SearchProvider)
-			if !ok || seen[p.Slug()] {
-				continue
-			}
-			seen[p.Slug()] = true
-			out = append(out, sp)
-		}
+	out := make([]abs.MetadataProviderInfo, 0, len(options))
+	for _, option := range options {
+		out = append(out, abs.MetadataProviderInfo{Slug: option.Slug, Name: option.Name})
 	}
 	return out, nil
 }
 
-// BookProviders lists the providers by slug and name.
-func (s ABSMetadataSearch) BookProviders(ctx context.Context) ([]abs.MetadataProviderInfo, error) {
-	providers, err := s.searchProviders(ctx)
+// SearchBooks searches the audiobook chain and keeps the named provider's
+// results, so a provider value the dialog sends stays the same provider.
+func (m *ABSMetadataSearcher) SearchBooks(ctx context.Context, slug, title, author string) ([]abs.BookMatch, error) {
+	results, err := m.Service.SearchProviders(ctx, metadata.SearchQuery{
+		Title:       title,
+		Author:      author,
+		ContentType: audiobookItemType,
+	}, 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("abs metadata search: %w", err)
 	}
-	out := make([]abs.MetadataProviderInfo, 0, len(providers))
-	for _, p := range providers {
-		out = append(out, abs.MetadataProviderInfo{Slug: p.Slug(), Name: p.Name()})
-	}
-	return out, nil
-}
-
-// SearchBooks searches the provider with slug as the enricher does, by title
-// and author.
-func (s ABSMetadataSearch) SearchBooks(ctx context.Context, slug, title, author string) ([]abs.BookMatch, error) {
-	providers, err := s.searchProviders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range providers {
-		if p.Slug() != slug {
+	out := make([]abs.BookMatch, 0, len(results))
+	for _, result := range results {
+		if result.Provider != slug {
 			continue
 		}
-		results, err := p.Search(ctx, metadata.SearchQuery{Title: title, Author: author, ContentType: audiobookItemType})
-		if err != nil {
-			return nil, err
-		}
-		out := make([]abs.BookMatch, 0, len(results))
-		for _, r := range results {
-			out = append(out, abs.BookMatch{
-				Title:         r.Name,
-				PublishedYear: r.Year,
-				Description:   r.Overview,
-				Cover:         r.ImageURL,
-				ISBN:          r.ProviderIDs["isbn"],
-				ASIN:          r.ProviderIDs["asin"],
-			})
-		}
-		return out, nil
+		out = append(out, abs.BookMatch{
+			Title:         result.Name,
+			PublishedYear: result.Year,
+			Description:   result.Overview,
+			Cover:         result.ImageURL,
+			ISBN:          result.ProviderIDs["isbn"],
+			ASIN:          firstNonEmpty(result.ProviderIDs["asin"], result.ProviderIDs["audible"]),
+		})
 	}
-	return nil, nil
+	return out, nil
+}
+
+// firstNonEmpty returns the first value that is not blank.
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }

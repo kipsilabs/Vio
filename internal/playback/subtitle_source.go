@@ -3,6 +3,7 @@ package playback
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,14 @@ type EmbeddedSubtitleRef struct {
 	// when the scanner recorded none.
 	ContainerTrackID string
 	Codec            string
+	// Ordinal is the track's position among the file's subtitle tracks, the
+	// same 0:s:N ordinal the stream handler and the plan use. It resolves the
+	// container track through the source index when the catalog row predates
+	// ContainerTrackID (virtual releases probed without it).
+	Ordinal int
+	// Language is the catalog row's language for the track, used only to
+	// corroborate an ordinal match against the index.
+	Language string
 	// IndexOnly is models.SubtitleTrack.IndexOnly: the track can't be
 	// demuxed from the source, so a failed index read is the answer.
 	IndexOnly bool
@@ -48,6 +57,8 @@ func EmbeddedSubtitleRefFor(file *models.MediaFile, ordinal int) *EmbeddedSubtit
 		StreamIndex:      track.Index,
 		ContainerTrackID: track.ContainerTrackID,
 		Codec:            track.Codec,
+		Ordinal:          ordinal,
+		Language:         track.Language,
 		IndexOnly:        track.IndexOnly,
 	}
 }
@@ -81,21 +92,9 @@ type EmbeddedSubtitleSource interface {
 	KeepDemuxed(ctx context.Context, path string, ref EmbeddedSubtitleRef, demuxCopy DemuxCopy, srcSize int64, srcModTime time.Time) error
 }
 
-// ErrSubtitleReadsBusy means the node already admits as many whole-track
-// subtitle reads, or demuxes of source files for subtitles, as it allows. A
-// request can retry after SubtitleReadsRetryAfter seconds.
-var ErrSubtitleReadsBusy = errors.New("too many subtitle track reads")
-
-// SubtitleReadsRetryAfter is the Retry-After, in seconds, of a request
-// answered busy with ErrSubtitleReadsBusy.
-const SubtitleReadsRetryAfter = 5
-
-// subtitleDemuxSlots bounds the FFmpeg runs that read a source file for a
-// subtitle a request asked for, across every SubtitleCache in the process:
-// whole-track and window demuxes and jellycompat's batch extracts. Each one
-// reads as fast as the storage allows, so a few of them starve the playback
-// streams reading beside them. A run past the bound is refused with
-// ErrSubtitleReadsBusy, not queued, even when the response has already
+// The node admits at most subtitleDemuxSlots whole-track demuxes at once,
+// beside the streams reading beside them. A run past the bound is refused
+// with ErrSubtitleReadsBusy, not queued, even when the response has already
 // started (a fill's viewer finishing on its own, a WebVTT header sent ahead):
 // that response ends as a failed demux would. Warms run in their warm slots
 // instead, and AI translation in its job slots.
@@ -114,21 +113,14 @@ func admitDemux() (release func(), err error) {
 	}
 }
 
-// admitted runs extract in a demux slot when it reads the source file. A
-// conversion of packets reads none and runs as it is.
-func admitted(extract SUPExtractFunc) SUPExtractFunc {
-	return func(ctx context.Context, opts StreamExtractOpts) error {
-		if opts.Packets != nil {
-			return extract(ctx, opts)
-		}
-		release, err := admitDemux()
-		if err != nil {
-			return err
-		}
-		defer release()
-		return extract(ctx, opts)
-	}
-}
+// ErrSubtitleReadsBusy means the node already admits as many whole-track
+// subtitle reads as it allows. A request can retry after
+// SubtitleReadsRetryAfter seconds.
+var ErrSubtitleReadsBusy = errors.New("too many subtitle track reads")
+
+// SubtitleReadsRetryAfter is the Retry-After, in seconds, of a request
+// answered busy with ErrSubtitleReadsBusy.
+const SubtitleReadsRetryAfter = 5
 
 // DemuxCopy is a copy of a track that a demux of the whole source writes.
 type DemuxCopy struct {
@@ -171,41 +163,36 @@ const (
 	subtitleSpillBytes = 16 << 20
 	// keepDemuxedTimeout bounds keeping what a demux copied.
 	keepDemuxedTimeout = 2 * time.Minute
-	// subtitleWindowIndexWait is how long a window with a duration waits on
-	// the EmbeddedSubtitleSource before the source is demuxed instead,
-	// which streams cues as it goes. Where random reads are fast a window
-	// reads in under a second; where each one costs about a second (a FUSE
-	// mount of remote storage) a window takes minutes, and the web player
-	// gives up on one that sends nothing for 30 seconds.
-	subtitleWindowIndexWait = 10 * time.Second
 )
 
-// errSlowWindowRead is the cause of a window read that ran past
-// subtitleWindowIndexWait.
-var errSlowWindowRead = errors.New("subtitle window read took too long")
-
-// sourced wraps a whole-track extract a request runs so it reads the track
-// from the cache's EmbeddedSubtitleSource first, and demuxes the source,
-// keeping a copy, only when that can't. An extract whose options name no
-// track, or that already has packets, runs as it is. A demux runs in a demux
-// slot (admitDemux), held across demuxAndKeep's second run.
+// sourced wraps a whole-track extract so it reads the track from the
+// cache's EmbeddedSubtitleSource first, and demuxes the source, keeping a
+// copy, only when that can't. An extract whose options name no track, or
+// that already has packets, runs as it is.
 func (c *SubtitleCache) sourced(extract SUPExtractFunc) SUPExtractFunc {
-	return c.readSourced(extract, true)
-}
-
-// readSourced is sourced; a warm, which holds a warm slot, passes admit
-// false to demux without a demux slot.
-func (c *SubtitleCache) readSourced(extract SUPExtractFunc, admit bool) SUPExtractFunc {
-	demux := extract
-	if admit {
-		demux = admitted(extract)
-	}
-	if c == nil || c.source == nil {
-		return demux
+	if c == nil {
+		return extract
 	}
 	return func(ctx context.Context, opts StreamExtractOpts) error {
-		if opts.Embedded == nil || opts.Packets != nil {
-			return demux(ctx, opts)
+		// Sourcing is for whole-track extracts only. Windowed requests must
+		// retain the raw window extractor so the caller's source.Window path
+		// (and its source-timeline semantics) remains the first fallback.
+		// Extracted artifacts are already the single-track input and must not
+		// be routed back through the embedded source either.
+		if opts.Embedded == nil || opts.Packets != nil || opts.InputIsExtractedSup || opts.InputIsExtractedText != "" {
+			return extract(ctx, opts)
+		}
+		// Index-only tracks must never fall through to FFmpeg's source demux.
+		// This guard must run before checking the optional source: callers can
+		// still provide an index-only ref when no source implementation is set.
+		if opts.Embedded.IndexOnly {
+			return ErrSubtitleIndexOnly
+		}
+		if opts.windowIntent() {
+			return extract(ctx, opts)
+		}
+		if c.source == nil {
+			return extract(ctx, opts)
 		}
 		if _, format := streamExtractOutput(opts.SourceCodec, opts.TargetFormat); format == subtitleMuxerWebVTT {
 			keepalive := newPrefixKeepalive(opts.Writer, webVTTPrefix, keepaliveDelay, keepaliveInterval)
@@ -231,13 +218,6 @@ func (c *SubtitleCache) readSourced(extract SUPExtractFunc, admit bool) SUPExtra
 		if opts.Embedded.IndexOnly {
 			return fmt.Errorf("%w: %w", ErrSubtitleIndexOnly, err)
 		}
-		if admit {
-			release, busy := admitDemux()
-			if busy != nil {
-				return fmt.Errorf("%w; the track's own read failed: %w", busy, err)
-			}
-			defer release()
-		}
 		slog.InfoContext(ctx, "embedded subtitle track demuxed from the source", "component", "playback",
 			"file_id", opts.Embedded.MediaFileID, "stream_index", opts.Embedded.StreamIndex, "reason", err)
 		return c.demuxAndKeep(ctx, opts, extract)
@@ -245,42 +225,27 @@ func (c *SubtitleCache) readSourced(extract SUPExtractFunc, admit bool) SUPExtra
 }
 
 // window reads an explicit window of opts' track through the cache's
-// EmbeddedSubtitleSource. It returns nil when the source must be demuxed,
-// with the source's error, wrapped in errSlowWindowRead for a read that ran
-// past subtitleWindowIndexWait; none when the caller has gone.
-func (c *SubtitleCache) window(ctx context.Context, opts StreamExtractOpts) (*SubtitlePacketInput, error) {
+// EmbeddedSubtitleSource, or returns nil when the source must be demuxed.
+func (c *SubtitleCache) window(ctx context.Context, opts StreamExtractOpts) *SubtitlePacketInput {
 	if c == nil || c.source == nil || opts.Embedded == nil {
-		return nil, nil
+		return nil
 	}
 	from, to := embeddedsub.WholeFrom, embeddedsub.WholeTo
 	if opts.SeekSeconds > 0 {
 		from = secondsDuration(opts.SeekSeconds)
 	}
-	readCtx := ctx
 	if opts.DurationSeconds > 0 {
 		to = secondsDuration(opts.SeekSeconds + opts.DurationSeconds)
-		// A window open to the end reads the track whole, which has a wait
-		// of its own, and a track only the index can read has no demux to
-		// give way to.
-		if !opts.Embedded.IndexOnly {
-			var cancel context.CancelFunc
-			readCtx, cancel = context.WithTimeoutCause(ctx, subtitleWindowIndexWait, errSlowWindowRead)
-			defer cancel()
-		}
 	}
-	in, err := c.source.Window(readCtx, opts.InputPath, *opts.Embedded, from, to)
+	in, err := c.source.Window(ctx, opts.InputPath, *opts.Embedded, from, to)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil
+		if ctx.Err() == nil {
+			slog.DebugContext(ctx, "subtitle window demuxed from the source", "component", "playback",
+				"file_id", opts.Embedded.MediaFileID, "stream_index", opts.Embedded.StreamIndex, "reason", err)
 		}
-		if errors.Is(context.Cause(readCtx), errSlowWindowRead) {
-			err = fmt.Errorf("%w: %w", errSlowWindowRead, err)
-		}
-		slog.DebugContext(ctx, "subtitle window demuxed from the source", "component", "playback",
-			"file_id", opts.Embedded.MediaFileID, "stream_index", opts.Embedded.StreamIndex, "reason", err)
-		return nil, err
+		return nil
 	}
-	return in, nil
+	return in
 }
 
 func secondsDuration(s float64) time.Duration {
@@ -289,19 +254,33 @@ func secondsDuration(s float64) time.Duration {
 
 // serveWindowFromSource answers a window request from the cache's
 // EmbeddedSubtitleSource. It reports false, having written nothing, when
-// the caller should demux the source instead, with the reason the source
-// gave, if any (wrapping errSlowWindowRead for a read that took too long).
-func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, opts StreamExtractOpts, extract SUPExtractFunc) (bool, error) {
-	in, err := c.window(ctx, opts)
-	if in == nil {
-		return false, err
+// the caller should demux the source instead.
+func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, opts StreamExtractOpts, extract SUPExtractFunc, windowKey string) (bool, error) {
+	if h, ok := w.(interface{ Header() http.Header }); ok {
+		h.Header().Set("Cache-Control", "no-store")
 	}
-	wrote, err := convertPackets(ctx, w, opts, in, extract)
+	in := c.window(ctx, opts)
+	if in == nil {
+		return false, nil
+	}
+	target := w
+	var capture *subtitleWindowCapture
+	if windowKey != "" {
+		capture = &subtitleWindowCapture{dst: w, remaining: subtitleWindowResultMaxEntryBytes}
+		target = capture
+	}
+	wrote, err := convertPackets(ctx, target, opts, in, extract)
 	if err != nil && !wrote && ctx.Err() == nil {
 		slog.WarnContext(ctx, "converting a subtitle window failed; demuxing the source", "component", "playback",
 			"file_id", opts.Embedded.MediaFileID, "stream_index", opts.Embedded.StreamIndex, "error", err)
 		return false, nil
 	}
+	if err == nil && capture != nil {
+		// A repeated window (a seek back inside it, or a duplicate request)
+		// then answers from memory instead of reading the index again.
+		c.storeCompletedWindow(ctx, windowKey, opts, subtitleCacheFormat(opts.SourceCodec, opts.TargetFormat), capture)
+	}
+	recordSubtitleServeSourceFor(subtitleServeSourceExtract, IsPGS(opts.SourceCodec))
 	return true, err
 }
 
@@ -312,6 +291,13 @@ func (c *SubtitleCache) serveWindowFromSource(ctx context.Context, w io.Writer, 
 func convertPackets(ctx context.Context, w io.Writer, opts StreamExtractOpts, in *SubtitlePacketInput, extract SUPExtractFunc) (wrote bool, err error) {
 	sw := &spillWriter{w: w, limit: subtitleSpillBytes}
 	opts.Packets = in
+	// The packets are the input. StreamExtractSubtitle only switches to the
+	// stdin pipe when InputPath is empty, so leaving the source path here made
+	// every kept/index conversion demux the whole media span instead of the
+	// packets it had just read.
+	opts.InputPath = packetStreamInputPath
+	opts.InputIsExtractedSup = false
+	opts.InputIsExtractedText = ""
 	opts.Writer = sw
 	opts.KeepPath, opts.KeepFormat, opts.KeepOffset = "", "", 0
 	if err := extract(ctx, opts); err != nil {
@@ -338,6 +324,59 @@ func hasCue(format string, data []byte) bool {
 		return bytes.Contains(data, []byte("\nDialogue:")) //nolint:misspell // the ASS event keyword
 	}
 	return len(data) > 0
+}
+
+// subtitleWindowCacheable reports whether a finished window extraction is worth
+// keeping as the last-good copy. SUP needs a complete display set rather than
+// any byte (see supHasDisplaySet); the text formats reuse the cue probe above.
+func subtitleWindowCacheable(format string, data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	if format == subtitleFormatSUP {
+		return supHasDisplaySet(data)
+	}
+	return hasCue(format, data)
+}
+
+// PGS segment header: magic "PG", PTS, DTS, segment type, payload size.
+const supSegmentHeaderLen = 13
+
+// PGS segment types that open and close a display set.
+const (
+	supSegmentPCS = 0x16
+	supSegmentEND = 0x80
+)
+
+// supHasDisplaySet reports whether a .sup payload holds one complete display
+// set. A PGS stream is a sequence of segments, each a 13-byte header
+// (magic "PG", PTS, DTS, type, size) and a payload; a display set opens with a
+// PCS and closes with an END segment. An extraction cut at a window boundary or
+// killed mid-page ends inside a set: it has segments but no complete one, and a
+// decoder given it paints nothing. Storing such a slice as the last-good page
+// would answer every later request inside the range with bytes that never draw.
+func supHasDisplaySet(data []byte) bool {
+	open := false
+	for len(data) >= supSegmentHeaderLen {
+		if data[0] != 'P' || data[1] != 'G' {
+			return false
+		}
+		kind := data[10]
+		size := int(binary.BigEndian.Uint16(data[11:13]))
+		if len(data) < supSegmentHeaderLen+size {
+			return false
+		}
+		switch kind {
+		case supSegmentPCS:
+			open = true
+		case supSegmentEND:
+			if open {
+				return true
+			}
+		}
+		data = data[supSegmentHeaderLen+size:]
+	}
+	return false
 }
 
 // hasTimedText reports whether a WebVTT or SubRip document has a timing line
@@ -400,6 +439,92 @@ func (s *spillWriter) finish() error {
 		f.Flush()
 	}
 	return nil
+}
+
+// subtitleResponseHold holds a windowed response until its extract finishes, so a
+// slice that was cut short (the extract deadline, a canceled request) can be
+// dropped instead of committed. Once the held bytes pass the limit the response
+// streams and the hold stops protecting it, which bounds the memory one slice can
+// pin and keeps a pathologically large window from stalling behind a full buffer.
+//
+// It forwards Flush only after the response is committed, and it never writes a
+// header of its own: the caller sets the content type before the extract runs, and
+// the first real write commits the status.
+type subtitleResponseHold struct {
+	w         http.ResponseWriter
+	limit     int
+	buf       bytes.Buffer
+	committed bool
+}
+
+func newSubtitleResponseHold(w http.ResponseWriter, limit int) *subtitleResponseHold {
+	if limit < 0 {
+		limit = 0
+	}
+	return &subtitleResponseHold{w: w, limit: limit}
+}
+
+func (h *subtitleResponseHold) Write(p []byte) (int, error) {
+	if !h.committed && h.buf.Len()+len(p) <= h.limit {
+		return h.buf.Write(p)
+	}
+	if err := h.commit(); err != nil {
+		return 0, err
+	}
+	return h.w.Write(p)
+}
+
+// commit writes the held bytes, which commits the response status.
+func (h *subtitleResponseHold) commit() error {
+	if h.committed {
+		return nil
+	}
+	h.committed = true
+	if h.buf.Len() == 0 {
+		return nil
+	}
+	held := h.buf.Bytes()
+	h.buf = bytes.Buffer{}
+	_, err := h.w.Write(held)
+	return err
+}
+
+// finish commits what is held and flushes it.
+func (h *subtitleResponseHold) finish() error {
+	if err := h.commit(); err != nil {
+		return err
+	}
+	if f, ok := h.w.(http.Flusher); ok {
+		f.Flush()
+	}
+	return nil
+}
+
+// discard drops the held bytes without writing them. It is a no-op once the
+// response is committed, where nothing can be taken back.
+func (h *subtitleResponseHold) discard() {
+	if h.committed {
+		return
+	}
+	h.buf = bytes.Buffer{}
+}
+
+// delivered reports whether any byte reached the response, i.e. whether the
+// slice spilled past the hold and the status is already committed. A held slice
+// that never spilled was never delivered and can still be answered with an
+// error.
+func (h *subtitleResponseHold) delivered() bool {
+	return h != nil && h.committed
+}
+
+// Flush passes a flush on only once the response streams.
+func (h *subtitleResponseHold) Flush() {
+	if !h.committed {
+		return
+	}
+	if f, ok := h.w.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // demuxAndKeep runs today's demux of the whole source. When the source can
@@ -534,7 +659,7 @@ var errNoSourcedTrack = errors.New("embedded subtitle source can't read the trac
 // without blocking.
 func (c *SubtitleCache) WarmEmbeddedTextTracks(inputPath string, tracks []TextSubtitleTrack, ref func(ordinal int) *EmbeddedSubtitleRef, batch TextSubtitleBatchFunc, ffmpegPath string) {
 	if c == nil || c.source == nil || ref == nil {
-		c.WarmTextTracks(inputPath, tracks, batch)
+		c.WarmTextTracks(inputPath, tracks, batch, "")
 		return
 	}
 	select {
@@ -554,7 +679,9 @@ func (c *SubtitleCache) WarmEmbeddedTextTracks(inputPath string, tracks []TextSu
 			}
 		}
 		if fills := c.beginTextFills(inputPath, demux); len(fills) > 0 && batch != nil {
-			c.runTextWarm(inputPath, fills, batch)
+			if err := commitTextFills(ctx, inputPath, fills, batch); err != nil {
+				slog.WarnContext(ctx, "subtitle text warm failed", "component", "playback", "input", inputPath, "error", err)
+			}
 		} else {
 			discardTextFills(fills)
 		}

@@ -289,6 +289,15 @@ func applyMatroskaSubtitleTracks(ctx context.Context, filePath string, probe *Pr
 	if probe == nil || probe.Container != containerMKV || len(probe.SubtitleTracks) == 0 {
 		return
 	}
+	// A virtual source reaches the probe as its provider relay URL (or its
+	// canonical virtual:// URI). FFprobe reads it over HTTP, but this
+	// enrichment opens a local file, so the URL is not a path and there is
+	// nothing to read.
+	if !isLocalMatroskaTrackPath(filePath) {
+		slog.DebugContext(ctx, "scanner: Matroska track enrichment skipped for a remote source",
+			"component", "scanner", "reason", "remote_source")
+		return
+	}
 	tracks, _, err := readMatroskaTracks(ctx, filePath)
 	if err == nil {
 		err = mergeMatroskaSubtitleTracks(tracks, probe)
@@ -325,4 +334,18 @@ func mergeMatroskaSubtitleTracks(tracks []mediaprobe.MatroskaTrack, probe *Probe
 		}
 	}
 	return nil
+}
+
+// isLocalMatroskaTrackPath reports whether filePath names a file the local
+// opener in readMatroskaTracksFile can read. Virtual sources are probed over
+// HTTP through a provider relay URL, and their canonical URI is virtual://,
+// so neither can be passed to that opener.
+func isLocalMatroskaTrackPath(filePath string) bool {
+	path := strings.ToLower(strings.TrimSpace(filePath))
+	for _, scheme := range []string{"http://", "https://", "virtual://", "file://"} {
+		if strings.HasPrefix(path, scheme) {
+			return false
+		}
+	}
+	return true
 }

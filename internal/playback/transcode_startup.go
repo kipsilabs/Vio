@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
+
+// ffmpegFilterSetupFailure is FFmpeg's graph-configuration error line, shared
+// with the bitmap subtitle composite classifier.
+const ffmpegFilterSetupFailure = "Error reinitializing filters!"
 
 // TranscodeStartFunc launches one FFmpeg attempt. StartTranscode is the
 // production implementation; callers substitute their own seams.
@@ -18,8 +20,6 @@ type TranscodeStartFunc func(context.Context, TranscodeOpts) (*TranscodeSession,
 // TranscodeStartupRetry selects the single legacy retry a startup takes when
 // its automatic pipeline is not enabled and FFmpeg exits before its first
 // manifest. An enabled pipeline never takes it: its last stage is software.
-// When the hardware decoder rejected the source, every policy except
-// TranscodeStartupRetryNone walks NewSoftwareDecodeRetryPipeline instead.
 type TranscodeStartupRetry uint8
 
 const (
@@ -37,12 +37,15 @@ const (
 
 // TranscodeStartup configures StartReadyTranscode and StartReconstructTranscode.
 type TranscodeStartup struct {
-	// Timeout bounds each execution stage's wait for a manifest. Zero uses
+	// Timeout bounds each attempt's wait for its first manifest. Zero uses
 	// ManifestStartupTimeout.
 	Timeout time.Duration
-	// StageDeadline continues an existing manifest wait when the caller
-	// handled the first attempt. Later decode stages get a full Timeout.
-	StageDeadline time.Time
+	// Budget bounds the whole startup across every attempt, spawn included.
+	// Zero leaves the startup bounded only by each attempt's Timeout and the
+	// caller's context, which under hw_accel=auto can total one Timeout per
+	// execution path. Callers that must answer within a request-level deadline
+	// set it explicitly.
+	Budget time.Duration
 	// Start launches one attempt. Nil uses StartTranscode.
 	Start TranscodeStartFunc
 	// LegacyRetry applies only when the pipeline is not enabled.
@@ -60,11 +63,6 @@ type TranscodeStartupError struct {
 	WasRunning bool
 	// FailedDevice is the concrete device the final attempt ran on.
 	FailedDevice string
-	// HardwareRetryUsed prevents a caller from repeating a hardware stage
-	// that already ran its fallback. A separate software stage may remain.
-	HardwareRetryUsed bool
-	// RetryUnsafe means cleanup failed or the request budget expired.
-	RetryUnsafe bool
 }
 
 func (e *TranscodeStartupError) Error() string {
@@ -80,27 +78,14 @@ func (e *TranscodeStartupError) Unwrap() error { return e.Err }
 // the start fails; it is never duplicated by a second encoder. Every failed
 // attempt is closed, output directory included.
 func StartReadyTranscode(ctx context.Context, pipeline *AutoTranscodePipeline, startup TranscodeStartup) (*TranscodeSession, error) {
-	session, err := runTranscodeStartup(ctx, pipeline, startup, false)
-	// Never leave provisional GPU options behind after a failed spawn,
-	// timeout or cancellation. Callers can still inspect Current.
-	if pipeline != nil && pipeline.confirmHigh10 != nil {
-		if err != nil || session.Opts().SoftwareVideoDecode {
-			pipeline.useHigh10SoftwareDecode()
-		} else {
-			pipeline.confirmHigh10 = nil
-			pipeline.base.high10ProbeKey = ""
-		}
-	}
-	return session, err
+	return runTranscodeStartup(ctx, pipeline, startup, false)
 }
 
 // StartReconstructTranscode rebuilds a lost generation in its existing output
 // directory. It differs from StartReadyTranscode in three ways:
 //   - With no fallback available (a disabled pipeline whose legacy retry does
 //     not apply) it starts once and returns without waiting, because segment
-//     requests already wait for a reconstructed process. A start that decodes
-//     on the GPU under an explicit hardware backend is the exception; see
-//     startReconstructOnce.
+//     requests already wait for a reconstructed process.
 //   - A process still running at the deadline is kept and returned.
 //   - A failed attempt followed by another is stopped with CloseProcess,
 //     keeping segments the client may still request; only the final failure
@@ -108,49 +93,10 @@ func StartReadyTranscode(ctx context.Context, pipeline *AutoTranscodePipeline, s
 func StartReconstructTranscode(ctx context.Context, pipeline *AutoTranscodePipeline, startup TranscodeStartup) (*TranscodeSession, error) {
 	if !pipeline.Enabled() {
 		if _, retryable := legacyStartupRetry(startup.LegacyRetry, pipeline.Current(), ""); !retryable {
-			return startReconstructOnce(ctx, pipeline.Current(), startup)
+			return startup.start(context.WithoutCancel(ctx), pipeline.Current())
 		}
 	}
-	return runTranscodeStartup(ctx, pipeline, startup, true)
-}
-
-// startReconstructOnce starts a reconstruct that has no fallback order. Its
-// recipe card may have been minted where the GPU decodes this source: on
-// another node, or before the operator chose this backend. So a start that is
-// HardwareDecodeRetryEligible is watched until its first manifest or its exit,
-// and a decoder rejection walks NewSoftwareDecodeRetryPipeline in the same
-// output directory. A ready, slow or otherwise failed process is returned as
-// started, for the segment path to serve or recover.
-func startReconstructOnce(ctx context.Context, opts TranscodeOpts, startup TranscodeStartup) (*TranscodeSession, error) {
-	session, err := startup.start(ctx, opts)
-	if err != nil || !HardwareDecodeRetryEligible(opts) {
-		return session, err
-	}
-	// A reconstruct serves every request waiting on it, so neither this wait
-	// nor the retry may end with the request that triggered it.
-	detached := context.WithoutCancel(ctx)
-	deadline := time.Now().Add(startup.timeout())
-	_, waitErr := session.WaitForGenerationManifestContext(detached, startup.timeout())
-	decodeRetry := session.DecodeRetryPipeline(opts, waitErr)
-	if !decodeRetry.Enabled() {
-		return session, nil
-	}
-	failedDevice := session.Opts().HWDevice
-	slog.WarnContext(ctx, "hardware transcode failed during reconstruct; trying a safer path",
-		"component", "playback",
-		"playback_session_id", opts.LogSessionID(),
-		"failed_device", failedDevice,
-		"error", waitErr,
-	)
-	// The retry writes into this directory.
-	_ = session.CloseProcess()
-	var retry bool
-	startup.StageDeadline, retry = decodeRetry.ResumeHardwareStage(deadline, failedDevice)
-	if !retry {
-		_ = session.Close()
-		return nil, &TranscodeStartupError{Err: waitErr, FailedDevice: failedDevice}
-	}
-	return runTranscodeStartup(detached, decodeRetry, startup, true)
+	return runTranscodeStartup(context.WithoutCancel(ctx), pipeline, startup, true)
 }
 
 func (startup TranscodeStartup) start(ctx context.Context, opts TranscodeOpts) (*TranscodeSession, error) {
@@ -167,112 +113,92 @@ func (startup TranscodeStartup) timeout() time.Duration {
 	return startup.Timeout
 }
 
-// ResumeHardwareStage keeps a subtitle retry within the first hardware
-// deadline. On expiry, only a new decode stage can start a fresh wait.
-// It returns false when no such stage is available.
-func (pipeline *AutoTranscodePipeline) ResumeHardwareStage(deadline time.Time, failedDevice string) (time.Time, bool) {
-	if !pipeline.Enabled() {
-		return time.Time{}, false
-	}
-	if deadline.IsZero() || pipeline.stages[pipeline.index] != autoTranscodeFullHardware {
-		return time.Time{}, true
-	}
-	if time.Now().Before(deadline) {
-		return deadline, true
-	}
-	return time.Time{}, pipeline.AdvanceAfterFailure(failedDevice)
-}
-
 // runTranscodeStartup starts attempts until one produces a manifest. See
 // StartReconstructTranscode for the reconstruct rules.
 func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, startup TranscodeStartup, reconstruct bool) (*TranscodeSession, error) {
 	// A fresh start stops waiting when its request ends: the caller holds the
 	// session lifecycle lock for the whole wait and discards the transport once
 	// its request is gone, so waiting on only delays the client's retry. A
-	// reconstruct serves every segment request waiting on it, so each attempt's
-	// launch and wait outlive the one that triggered it. StartTranscode returns
-	// a canceled context's error for some recipes (an HEVC target, a capped
-	// VAAPI encode, burned-in text subtitles), which would fail the rebuild
-	// for all of them.
-	attemptCtx := ctx
-	if reconstruct {
-		attemptCtx = context.WithoutCancel(ctx)
+	// reconstruct serves every segment request waiting on it, so it outlives
+	// the one that triggered it — unless an overall startup budget bounds it,
+	// so a fallback chain cannot outlive the caller's request budget.
+	// Derived from the caller's ctx, so an explicit cancel still propagates.
+	waitCtx := ctx
+	if startup.Budget > 0 {
+		budgetCtx, cancel := context.WithTimeout(ctx, startup.Budget)
+		defer cancel()
+		ctx = budgetCtx
+		waitCtx = budgetCtx
+	} else if reconstruct {
+		waitCtx = context.WithoutCancel(ctx)
 	}
-	attempt := pipeline.current(!reconstruct)
-	stageDeadline := startup.StageDeadline
-	attempt.vulkanQueue = !reconstruct && !pipeline.Enabled() && attempt.VulkanQueueCandidate()
+	attempt := pipeline.Current()
 	legacyRetryUsed := false
 	for {
-		session, err := startup.start(attemptCtx, attempt)
+		if ctx.Err() != nil {
+			// The overall budget ended between attempts: report it as a
+			// readiness failure so callers keep the same classification.
+			return nil, &TranscodeStartupError{Err: ctx.Err()}
+		}
+		session, err := startup.start(ctx, attempt)
 		if err != nil {
 			// Validation, directory, and exec failures are not hardware
 			// failures; another path cannot fix them.
 			return nil, err
 		}
 
-		if attempt.vulkanQueue && session.Opts().vulkanQueue {
-			return startup.waitVulkan(ctx, session, attempt, stageDeadline)
-		}
-		if stageDeadline.IsZero() {
-			stageDeadline = time.Now().Add(startup.timeout())
-		}
-		retry, err := session.waitForStartup(attemptCtx, stageDeadline, attempt.high10ProbeKey)
-		if retry {
-			if closeErr := session.Close(); closeErr != nil {
-				return nil, closeErr
-			}
-			// A bad file can prevent a frame. Only the standalone
-			// probe can disqualify the device for other titles.
-			if attemptCtx.Err() == nil {
-				supportsHigh10NVDEC(attemptCtx, attempt.FFmpegPath, attempt.HWDevice)
-			}
-			if cause := attemptCtx.Err(); cause != nil {
-				return nil, &TranscodeStartupError{Err: cause, FailedDevice: session.Opts().HWDevice}
-			}
-			pipeline.useHigh10SoftwareDecode()
-			attempt = pipeline.Current()
-			stageDeadline = time.Time{}
-			continue
-		}
+		_, err = session.WaitForGenerationManifestContext(waitCtx, startup.timeout())
 		if err == nil {
 			pipeline.RememberSuccess()
 			return session, nil
 		}
-		if attemptCtx.Err() != nil {
-			// A fresh start's requester left (a reconstruct's context never
-			// ends); this says nothing about the device, so the pipeline
-			// neither advances nor remembers a result.
+		// A decoder-confirmed rejection is terminal for this candidate, not a
+		// hardware/safety failure another execution path can fix: advancing the
+		// auto pipeline (or the legacy retry) would rebuild the same undecodable
+		// bytes and multiply transcode starts. Surface the typed verdict so the
+		// caller's rotation loop substitutes a different provider candidate.
+		if errors.Is(err, ErrSourceDecodeRejected) {
+			_ = session.Close()
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			// The overall budget ended during this attempt's wait (or the
+			// caller went away on a fresh start, where waitCtx is ctx).
+			// Either way this says nothing about the device, so the
+			// pipeline neither advances nor remembers a result. Report the
+			// budget/request cause so callers classify it as the request
+			// deadline, not as this attempt's unrelated per-attempt timeout.
+			// (A reconstruct whose shared lifetime outlives its trigger
+			// reports the per-attempt wait error below instead: the budget
+			// did not end, the trigger just left while others may wait.)
 			wasRunning := session.IsRunning()
 			failedDevice := session.Opts().HWDevice
 			_ = session.Close()
-			return nil, &TranscodeStartupError{Err: err, WasRunning: wasRunning, FailedDevice: failedDevice}
+			return nil, &TranscodeStartupError{Err: ctx.Err(), WasRunning: wasRunning, FailedDevice: failedDevice}
 		}
 
+		// A generation that muxes segments without decoding a frame cannot show
+		// a picture on this path. It is still running, so the process-exit
+		// branch below would neither advance nor retry it: stop it and treat it
+		// as the failure it is.
+		frameLess := errors.Is(err, ErrTranscodeNoVideoFrames)
 		wasRunning := session.IsRunning()
-		if wasRunning && reconstruct {
+		if wasRunning && reconstruct && !frameLess {
 			slog.WarnContext(ctx, "reconstructed transcode slow to produce a manifest",
 				"component", "playback",
-				"playback_session_id", attempt.LogSessionID(),
+				"playback_session_id", attempt.SessionID,
 				"error", err,
 			)
 			return session, nil
 		}
 
-		failed := session.Opts()
-		failedDevice := failed.HWDevice
+		failedDevice := session.Opts().HWDevice
 		next := false
-		if !wasRunning {
-			if time.Now().Before(stageDeadline) && pipeline.RetryOnCPUComposite(err) {
-				next = true
-			} else if pipeline.AdvanceAfterExit(failed) {
-				stageDeadline = time.Time{}
-				next = true
-			} else if decodeRetry := session.legacyDecodeRetryPipeline(startup.LegacyRetry, pipeline, legacyRetryUsed, attempt, err); decodeRetry.Enabled() {
-				pipeline = decodeRetry
-				legacyRetryUsed = true
+		if !wasRunning || frameLess {
+			if pipeline.AdvanceAfterFailure(failedDevice) {
+				attempt = pipeline.Current()
 				next = true
 			} else if !pipeline.Enabled() && !legacyRetryUsed {
-				stageDeadline = time.Time{}
 				attempt, next = legacyStartupRetry(startup.LegacyRetry, attempt, failedDevice)
 				legacyRetryUsed = next
 			}
@@ -283,57 +209,17 @@ func runTranscodeStartup(ctx context.Context, pipeline *AutoTranscodePipeline, s
 		} else {
 			_ = session.Close()
 		}
-		if next && pipeline.Enabled() {
-			// Reaping the previous process may have used up the time for
-			// a filter retry. Recheck before launching another process.
-			stageDeadline, next = pipeline.ResumeHardwareStage(stageDeadline, failedDevice)
-			if !next && reconstruct {
-				_ = session.Close()
-			}
-			attempt = pipeline.Current()
-		}
 		if !next {
 			return nil, &TranscodeStartupError{Err: err, WasRunning: wasRunning, FailedDevice: failedDevice}
 		}
 
-		slog.WarnContext(ctx, "transcode exited during startup; trying a safer path",
-			"component", "playback",
-			"playback_session_id", attempt.LogSessionID(),
-			"failed_device", failedDevice,
-			"next_hw_accel", attempt.HWAccel,
-			"next_software_decode", attempt.SoftwareVideoDecode,
+		slog.WarnContext(ctx, "transcode did not become ready during startup; trying a safer path",
+			"component", "playback", "playback_session_id", attempt.SessionID,
+			"failed_device", failedDevice, "no_video_frames", frameLess,
+			"next_hw_accel", attempt.HWAccel, "next_software_decode", attempt.SoftwareVideoDecode,
 			"error", err,
 		)
 	}
-}
-
-// The first playlist and the rotation fixture can finish in either
-// order. Verify the source revision and device only once both are ready.
-// An expired attempt still takes the normal timeout cleanup path.
-func (s *TranscodeSession) waitForStartup(ctx context.Context, deadline time.Time, key string) (retryHigh10 bool, err error) {
-	if key == "" || s.Opts().SoftwareVideoDecode {
-		_, err = s.WaitForGenerationManifestContext(ctx, max(0, time.Until(deadline)))
-		return false, err
-	}
-	checkCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	if s.high10Ready != nil {
-		select {
-		case <-s.high10Ready:
-		case <-s.Done(): // Wait drained the last stdout write.
-		case <-checkCtx.Done():
-			return false, checkCtx.Err()
-		}
-	}
-	_, err = s.WaitForGenerationManifestContext(checkCtx, max(0, time.Until(deadline)))
-	if err != nil && s.IsRunning() {
-		return false, err
-	}
-	verified := s.verifyHigh10Frame(checkCtx, key)
-	if checkCtx.Err() != nil {
-		return false, checkCtx.Err()
-	}
-	return !verified, err
 }
 
 // hardwareDecodeUnsupportedMarkers are FFmpeg startup errors that mean the
@@ -370,10 +256,6 @@ const ffmpegFormatNegotiationFailure = "Impossible to convert between the format
 // any other decoder rejection.
 const ffmpegAV1HardwareDecodeUnavailable = "doesn't support hardware accelerated AV1 decoding"
 
-// ffmpegAV1DecoderLogPrefix starts every line the native AV1 decoder logs,
-// such as "[av1 @ 0x5581c2a0] Your platform doesn't support ...".
-const ffmpegAV1DecoderLogPrefix = "[av1 @ "
-
 // ErrHardwareDecodeUnsupported marks an FFmpeg failure whose diagnostics say
 // the hardware decoder cannot decode the source. errors.Is finds it on the
 // startup errors TranscodeSession and PrepareFile return.
@@ -409,14 +291,15 @@ func classifyFFmpegFailure(err error, stderr string) error {
 var ErrGPUCompositeFailed = errors.New("GPU subtitle composite failed")
 
 // gpuCompositeFailure reports whether a generation that ran with opts
-// composited subtitles on hardware surfaces and its stderr shows a setup or frame
+// composited subtitles on the GPU (overlay_cuda, silo_subtitles_cuda, or
+// silo_subtitles_vt) and its stderr shows a GPU subtitle setup or frame
 // processing failure. The one-frame probe cannot prove every source's graph or
 // subtitle track, so this is how a real failure falls back to CPU compositing.
 //
 // Silo runs FFmpeg at -loglevel error, so every error emitted by a GPU text
 // subtitle filter carries its parsed filter context ("Parsed_<filter>_"), its
 // filter name prefix ("[<filter> @"), or its quoted filter name ("'<filter>'").
-// Matching that directly catches both graph setup and per-frame GPU
+// Matching that directly catches both graph-setup and per-frame Metal/CUDA
 // failures without misattributing shared Metal errors from silo_tonemap_vt.
 func gpuCompositeFailure(opts TranscodeOpts, stderr string) bool {
 	if nvencGPUOverlayActive(opts) {
@@ -425,10 +308,6 @@ func gpuCompositeFailure(opts TranscodeOpts, stderr string) bool {
 	}
 	if !gpuTextSubtitleActive(opts) {
 		return false
-	}
-	if qsvGPUTextSubtitleActive(opts) {
-		return stderrMentionsFilter(stderr, siloSubtitlesOpenCLFilterName) ||
-			stderrMentionsFilter(stderr, tonemap.IntelOpenCLSubtitleMap)
 	}
 	activeFilter := siloSubtitlesCUDAFilterName
 	if vtGPUTextSubtitleActive(opts) {
@@ -443,79 +322,25 @@ func stderrMentionsFilter(stderr, filterName string) bool {
 		strings.Contains(stderr, "'"+filterName+"'")
 }
 
-var errGPUSubtitleScaleFailed = errors.New("GPU subtitle scaling failed")
-
-// An optional scaler or its frame transfer can fail at the source's real
-// size even after the small probe succeeded. Only retry the active graph.
-func gpuSubtitleScaleFailure(opts TranscodeOpts, stderr string) bool {
-	if _, _, ok := sdrTextDownscaleSize(opts); !ok {
-		return false
-	}
-	var filter string
-	switch opts.HWAccel {
-	case transcodeHWNVENC:
-		if opts.sdrCaps.siloScaleCUDA != sdrCapYes {
-			return false
-		}
-		if stderrMentionsFilter(stderr, "hwdownload") && !nvencGPUTextSubtitleActive(opts) {
-			return true
-		}
-		filter = siloScaleCUDAFilterName
-	case transcodeHWQSV:
-		if opts.sdrCaps.qsvSubtitleScale == qsvSubtitleVAAPI {
-			// Either half of the two stage resize can fail at startup.
-			return stderrMentionsFilter(stderr, "scale_vaapi") || stderrMentionsFilter(stderr, "hwdownload") ||
-				stderrMentionsFilter(stderr, "scale")
-		}
-		if opts.sdrCaps.qsvSubtitleScale != sdrCapYes {
-			return false
-		}
-		// The OpenCL transfer can fail before the scaler sees a frame.
-		if strings.Contains(stderr, "opencl=ocl@va") || strings.Contains(stderr, "Failed to create CL image from plane") ||
-			stderrMentionsFilter(stderr, "scale_vaapi") || stderrMentionsFilter(stderr, "hwmap") || stderrMentionsFilter(stderr, "hwdownload") {
-			return true
-		}
-		filter = siloScaleOpenCLFilterName
-	default:
-		return false
-	}
-	return stderrMentionsFilter(stderr, filter) || strings.Contains(stderr, filter+":")
-}
-
-// classifyGenerationFailure keeps the original diagnostics and identifies
-// which part of the GPU subtitle graph can be retried independently.
+// classifyGenerationFailure classifies an FFmpeg failure like
+// classifyFFmpegFailure and also marks it with ErrGPUCompositeFailed when the
+// generation that ran with opts failed its GPU subtitle composite.
 func classifyGenerationFailure(err error, opts TranscodeOpts, stderr string) error {
 	err = classifyFFmpegFailure(err, stderr)
-	if err == nil {
-		return nil
-	}
-	if gpuSubtitleScaleFailure(opts, stderr) {
-		return &gpuSubtitleFailedError{err: err, kind: errGPUSubtitleScaleFailed}
-	}
-	if gpuCompositeFailure(opts, stderr) {
-		return &gpuSubtitleFailedError{err: err, kind: ErrGPUCompositeFailed}
+	if err != nil && gpuCompositeFailure(opts, stderr) {
+		return &gpuCompositeFailedError{err: err}
 	}
 	return err
 }
 
-type gpuSubtitleFailedError struct{ err, kind error }
+type gpuCompositeFailedError struct{ err error }
 
-func (e *gpuSubtitleFailedError) Error() string { return e.err.Error() }
+func (e *gpuCompositeFailedError) Error() string { return e.err.Error() }
 
-func (e *gpuSubtitleFailedError) Unwrap() error { return e.err }
+func (e *gpuCompositeFailedError) Unwrap() error { return e.err }
 
-func (e *gpuSubtitleFailedError) Is(target error) bool { return target == e.kind }
-
-func (opts *TranscodeOpts) retryGPUSubtitleFilter(cause error) bool {
-	switch {
-	case !opts.gpuSubtitleScaleFailed && errors.Is(cause, errGPUSubtitleScaleFailed):
-		opts.gpuSubtitleScaleFailed = true
-	case !opts.gpuCompositeFailed && errors.Is(cause, ErrGPUCompositeFailed):
-		opts.gpuCompositeFailed = true
-	default:
-		return false
-	}
-	return true
+func (e *gpuCompositeFailedError) Is(target error) bool {
+	return target == ErrGPUCompositeFailed
 }
 
 type hardwareDecodeUnsupportedError struct{ err error }
@@ -536,8 +361,8 @@ func (e *hardwareDecodeUnsupportedError) Is(target error) bool {
 // reaches software when it does not. The pipeline keeps its own cache, so an
 // explicit setting never changes what hw_accel=auto prefers.
 //
-// A failed GPU subtitle filter is answered first. Retry the same GPU decode
-// and encoder with the stock scaler or the CPU subtitle compositor, then
+// A failed GPU subtitle composite (ErrGPUCompositeFailed) is answered first:
+// the same GPU decode and encoder with the subtitle composited on the CPU, then
 // the order above when the attempt was HardwareDecodeRetryEligible. A
 // tone-mapped attempt gets only the first stage, because its graph names its
 // executor.
@@ -545,8 +370,9 @@ func (e *hardwareDecodeUnsupportedError) Is(target error) bool {
 // The returned pipeline is disabled (Enabled reports false) when the cause is
 // any other failure or the attempt was not HardwareDecodeRetryEligible.
 func NewSoftwareDecodeRetryPipeline(failed TranscodeOpts, cause error) *AutoTranscodePipeline {
-	retry := failed
-	if retry.retryGPUSubtitleFilter(cause) {
+	if errors.Is(cause, ErrGPUCompositeFailed) && !failed.gpuCompositeFailed {
+		retry := failed
+		retry.gpuCompositeFailed = true
 		pipeline := &AutoTranscodePipeline{base: retry, cache: newAutoTranscodePipelineCache(), enabled: true}
 		pipeline.stages = []autoTranscodeStage{autoTranscodeFullHardware}
 		if HardwareDecodeRetryEligible(failed) {
@@ -558,25 +384,9 @@ func NewSoftwareDecodeRetryPipeline(failed TranscodeOpts, cause error) *AutoTran
 	if !IsHardwareDecodeUnsupported(cause) || !HardwareDecodeRetryEligible(failed) {
 		return &AutoTranscodePipeline{base: failed}
 	}
+	retry := failed
 	retry.SoftwareVideoDecode = true
 	return newResolvedAutoTranscodePipeline(retry, newAutoTranscodePipelineCache())
-}
-
-// DecodeRetryPipeline accounts for the decoder and device the process
-// actually used. Keep an HDR subtitle retry on the GPU which already
-// decoded the source. A subsequent device retry still has the full list.
-func (s *TranscodeSession) DecodeRetryPipeline(configured TranscodeOpts, cause error) *AutoTranscodePipeline {
-	pipeline := NewSoftwareDecodeRetryPipeline(configured, cause)
-	if pipeline.Enabled() {
-		failed := s.Opts()
-		if !pipeline.selectDistinctRetry(failed) {
-			pipeline.enabled = false
-		} else if failed.ToneMapMode == tonemap.ModeHardware && errors.Is(cause, ErrGPUCompositeFailed) {
-			pipeline.base.HWDevice = failed.HWDevice
-			pipeline.base.AvoidHWDevice = ""
-		}
-	}
-	return pipeline
 }
 
 // HardwareDecodeRetryEligible reports whether a start with opts could take the
@@ -592,17 +402,6 @@ func HardwareDecodeRetryEligible(opts TranscodeOpts) bool {
 		opts.ToneMapMode == "" &&
 		!strings.EqualFold(opts.TargetCodecVideo, "copy") &&
 		isHardwareTranscodeBackend(opts.HWAccel)
-}
-
-// legacyDecodeRetryPipeline returns the CPU-decode fallback a startup outside
-// the automatic pipeline takes in place of its legacy retry, or a disabled
-// pipeline when policy allows no retry, the retry was taken, or cause is not a
-// hardware decoder rejection.
-func (s *TranscodeSession) legacyDecodeRetryPipeline(policy TranscodeStartupRetry, pipeline *AutoTranscodePipeline, legacyRetryUsed bool, failed TranscodeOpts, cause error) *AutoTranscodePipeline {
-	if policy == TranscodeStartupRetryNone || pipeline.Enabled() || legacyRetryUsed {
-		return &AutoTranscodePipeline{base: failed}
-	}
-	return s.DecodeRetryPipeline(failed, cause)
 }
 
 // legacyStartupRetry returns the single retry main takes outside the

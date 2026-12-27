@@ -572,6 +572,7 @@ func (p *Planner) ReserveTranscodeWorkWith(workID string, kind JobKind, eligible
 
 	best := p.pickNode(p.transcodes.Nodes(), "", now, func(node *Node) bool {
 		return node.TakesNewWork() && p.transcodes.HasKey(node) && p.underCap(node, now) &&
+			!p.transcodes.suppressedAt(node.URL, now) &&
 			(eligible == nil || eligible(node))
 	}, kind, nil)
 	if best != nil {
@@ -599,6 +600,9 @@ func (p *Planner) TranscodeWorkAvailableWith(eligible func(*Node) bool) bool {
 	now := p.now()
 	for _, node := range p.transcodes.Nodes() {
 		if !node.TakesNewWork() || !p.transcodes.HasKey(node) || !p.underCap(node, now) {
+			continue
+		}
+		if p.transcodes.suppressedAt(node.URL, now) {
 			continue
 		}
 		if eligible == nil || eligible(node) {
@@ -963,6 +967,9 @@ func (p *Planner) pickLocalEgressTranscode(transcodes, pool []*Node, groupHealth
 // keep the historical behavior.
 func (p *Planner) transcodeEligible(n *Node, proxies []*Node, groupHealthy map[string]bool, estKbps int, now time.Time) bool {
 	if !n.Healthy || !n.Enabled || !p.transcodes.HasKey(n) || !p.underCap(n, now) {
+		return false
+	}
+	if p.transcodes != nil && p.transcodes.suppressedAt(n.URL, now) {
 		return false
 	}
 	if n.Group == nil {

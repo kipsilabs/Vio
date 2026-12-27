@@ -14,7 +14,10 @@ import (
 // The upsert assignments a refresh writes a season's or episode's own fields
 // through. They read the row's locks inside the write, because a refresh reads
 // the row long before it writes: an edit saved in between must still win.
-var seasonLockableAssignments = lockedAssignments(seasonsTable, seasonLockedColumns)
+var (
+	seasonLockableAssignments  = lockedAssignments(seasonsTable, seasonLockedColumns)
+	episodeLockableAssignments = lockedAssignments(episodesTable, episodeLockedColumns)
+)
 
 const (
 	seasonsTable  = "seasons"
@@ -47,9 +50,8 @@ type childLockedColumn struct {
 	empty  string
 }
 
-// Numbers can't lock because refreshes find these rows by them. Seasons have
-// no runtime. Artwork locks per slot (seasonArtworkLocks, episodeArtworkLocks);
-// FieldImages locks on the parent series instead.
+// Artwork locks on the parent series instead, and numbers can't lock because
+// refreshes find these rows by them. Seasons have no runtime.
 var (
 	seasonLockedColumns = []childLockedColumn{
 		{childColumnTitle, fieldNameLocked, sqlDefaultSeasonTitle},
@@ -64,13 +66,6 @@ var (
 	}
 )
 
-// The image slots a season or episode shows, each with its own lock. The
-// artwork upserts read them (childSlotLockedSQL), not lockedAssignments.
-var (
-	seasonArtworkLocks  = []int{fieldPosterLocked, fieldBackdropLocked}
-	episodeArtworkLocks = []int{fieldStillLocked}
-)
-
 // The title details only an admin writes on a season or episode. No refresh
 // writes them, so they need no lock, but they describe one show like a locked
 // field does. An episode's provider IDs are not among them: refreshes write those.
@@ -83,15 +78,9 @@ var (
 
 func lockedAssignments(table string, columns []childLockedColumn) string {
 	return joinColumns(columns, ",\n", func(c childLockedColumn) string {
-		return c.column + " = " + lockedExpression(table, c)
+		return fmt.Sprintf("%[1]s = CASE WHEN %[2]d = ANY(%[3]s.locked_fields) THEN %[3]s.%[1]s ELSE EXCLUDED.%[1]s END",
+			c.column, c.field, table)
 	})
-}
-
-// lockedExpression is the value a refresh's conflict update gives c: the stored
-// value while the row locks the field, the incoming one otherwise.
-func lockedExpression(table string, c childLockedColumn) string {
-	return fmt.Sprintf("CASE WHEN %[2]d = ANY(%[3]s.locked_fields) THEN %[3]s.%[1]s ELSE EXCLUDED.%[1]s END",
-		c.column, c.field, table)
 }
 
 func joinColumns(columns []childLockedColumn, sep string, render func(childLockedColumn) string) string {
@@ -102,18 +91,12 @@ func joinColumns(columns []childLockedColumn, sep string, render func(childLocke
 	return strings.Join(rendered, sep)
 }
 
-// lockableFields keeps the requested locks that columns or the row's image
-// slots (artwork) can honor.
-func lockableFields(fields []int, columns []childLockedColumn, artwork []int) []int {
+// lockableFields keeps the requested locks that columns can honor.
+func lockableFields(fields []int, columns []childLockedColumn) []int {
 	kept := []int{}
 	for _, c := range columns {
 		if slices.Contains(fields, c.field) {
 			kept = append(kept, c.field)
-		}
-	}
-	for _, field := range artwork {
-		if slices.Contains(fields, field) {
-			kept = append(kept, field)
 		}
 	}
 	return kept

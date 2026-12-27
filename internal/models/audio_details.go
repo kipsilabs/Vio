@@ -108,13 +108,3 @@ type AudiobookFileStats struct {
 	// ScannedAt is when a scan last wrote one of the files.
 	ScannedAt time.Time
 }
-
-// AudiobookSeriesMembership captures a book's membership in an audiobook
-// series and its optional sequence number within that series.
-type AudiobookSeriesMembership struct {
-	Name  string
-	Index *float64
-	// Key is LOWER(series_name) as the database computes it: the series
-	// identity the ABS surface groups, filters, and looks up by.
-	Key string
-}

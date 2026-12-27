@@ -37,7 +37,7 @@ import {
   useViewerIsOwner,
 } from "@/hooks/queries/admin/users";
 import { useAuth } from "@/hooks/useAuth";
-import { useT , numberText } from "@/i18n";
+import { useT, numberText } from "@/i18n";
 import { invalidEmailMessage, isValidEmail } from "@/lib/email";
 import {
   PERMISSION_MARKER_EDIT,

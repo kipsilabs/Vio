@@ -51,10 +51,9 @@ type loginLimiterEntry struct {
 // Dependencies.LoginLimiter. Constructing one per Handler would leak a
 // janitor goroutine on every reconfigure.
 type LoginLimiter struct {
-	mu       sync.Mutex
-	buckets  map[string]*loginLimiterEntry
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	mu      sync.Mutex
+	buckets map[string]*loginLimiterEntry
+	stopCh  chan struct{}
 }
 
 // NewLoginLimiter builds a limiter and starts its background janitor. The
@@ -68,8 +67,8 @@ func NewLoginLimiter() *LoginLimiter {
 	return l
 }
 
-// Stop terminates the janitor goroutine. Safe to call multiple times.
-func (l *LoginLimiter) Stop() { l.stopOnce.Do(func() { close(l.stopCh) }) }
+// Stop terminates the janitor goroutine. Safe to call once.
+func (l *LoginLimiter) Stop() { close(l.stopCh) }
 
 func (l *LoginLimiter) allowRequest(r *http.Request) bool {
 	if l == nil {

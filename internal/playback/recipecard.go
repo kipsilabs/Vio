@@ -22,17 +22,17 @@ import (
 // context, channels, log sink). Those are re-wired on reconstruct from the
 // live config and request.
 type RecipeCard struct {
-	// Read from the current attempt during recovery. This state can change
-	// after the card is issued, so never freeze it into a token or recipe.
-	PreparingParty       bool      `json:"-"`
-	SessionID            string    `json:"session_id"`
-	UserID               int       `json:"user_id"`
-	ProfileID            string    `json:"profile_id"`
-	MediaFileID          int       `json:"media_file_id"`
-	TranscodeNodeURL     string    `json:"transcode_node_url,omitempty"`
-	TranscodeTransportID string    `json:"transcode_transport_id,omitempty"`
-	OriginalStartedAt    time.Time `json:"original_started_at,omitempty"`
-	StreamLocation       string    `json:"stream_location,omitempty"`
+	DeviceID                         string    `json:"device_id,omitempty"`
+	DevicePlatform                   string    `json:"device_platform,omitempty"`
+	SessionID                        string    `json:"session_id"`
+	UserID                           int       `json:"user_id"`
+	ProfileID                        string    `json:"profile_id"`
+	MediaFileID                      int       `json:"media_file_id"`
+	VirtualSourceOwnerInstallationID int       `json:"virtual_source_owner_installation_id,omitempty"`
+	TranscodeNodeURL                 string    `json:"transcode_node_url,omitempty"`
+	TranscodeTransportID             string    `json:"transcode_transport_id,omitempty"`
+	OriginalStartedAt                time.Time `json:"original_started_at,omitempty"`
+	StreamLocation                   string    `json:"stream_location,omitempty"`
 	// Routing fields freeze the committed media-serving boundary so a token or
 	// stored card cannot lose a proxy-only assignment when it reconstructs a
 	// session on another process. Stable execution and egress identities bind
@@ -44,16 +44,6 @@ type RecipeCard struct {
 	RoutingExecutionNodeID int     `json:"routing_execution_node_id,omitzero"`
 	RoutingEgress          string  `json:"routing_egress,omitempty"`
 	RoutingEgressNodeID    int     `json:"routing_egress_node_id,omitempty"`
-
-	// MediaTransport and PathGeneration mirror Session's connection
-	// attribution so a rebuilt session keeps it. Stored cards carry them;
-	// stream-token claims never do.
-	MediaTransport string `json:"media_transport,omitempty"`
-	PathGeneration uint64 `json:"path_generation,omitempty"`
-	// MoveGeneration is the monotonic compare-and-set generation of a remote
-	// failover move (e.g. ABS HLS) so a slower mover cannot overwrite a newer
-	// executor's recipe card in Redis.
-	MoveGeneration int `json:"move_generation,omitempty"`
 
 	// PlayMethod discriminates which serve path reconstructs this session
 	// (direct / remux / transcode). Empty decodes as PlayTranscode for
@@ -78,27 +68,17 @@ type RecipeCard struct {
 	ClientBuild      string `json:"client_build,omitempty"`
 	ClientChannel    string `json:"client_channel,omitempty"`
 	ClientUserAgent  string `json:"client_user_agent,omitempty"`
-	DeviceID         string `json:"device_id,omitempty"`
-	DevicePlatform   string `json:"device_platform,omitempty"`
-	Origin           string `json:"origin,omitempty"`
 	IsJellyfinCompat bool   `json:"is_jellyfin_compat,omitempty"`
-	// AdaptationReasons is the admin views' account of why the route adapts,
-	// kept like the client metadata above and never projected into claims.
-	AdaptationReasons []string `json:"adaptation_reasons,omitempty"`
-	// Subtitle is the subtitle the committed plan delivers, kept for the
-	// admin views like AdaptationReasons.
-	Subtitle *SessionSubtitle `json:"subtitle,omitempty"`
 
-	// Server-side recovery. The API keeps every native session's recipe (see
-	// noderecipe.NewSessionRecipeStore) for requests that carry no stream
-	// token: the media of a session that negotiated
-	// header_authenticated_media_v1, and any session's control ticket.
+	// Header-authenticated recovery. A session that negotiated
+	// header_authenticated_media_v1 publishes no stream token, so the API keeps
+	// its recipe server-side instead (see noderecipe.NewSessionRecipeStore).
 	// These fields exist only on that stored copy and are never projected into
 	// stream-token claims. PlanID binds the card to the v3 plan it was committed
 	// under, so a card a later replan failed to overwrite cannot rebuild a
-	// superseded transport. RequireMediaAuthorization, set for the header mode,
-	// carries it onto the rebuilt session, whose UUID must stay a route
-	// identifier rather than a bearer. RequestedMediaFileID and DisableProgressPersistence are the live
+	// superseded transport. RequireMediaAuthorization carries the mode onto the
+	// rebuilt session, whose UUID must stay a route identifier rather than a
+	// bearer. RequestedMediaFileID and DisableProgressPersistence are the live
 	// session's when the card is written, so the rebuilt session keeps them.
 	PlanID                     string `json:"plan_id,omitempty"`
 	RequireMediaAuthorization  bool   `json:"require_media_authorization,omitempty"`
@@ -117,15 +97,9 @@ type RecipeCard struct {
 	// this session from a grant produces the same bytes the API would have.
 	DVProfile                  int                    `json:"dv_profile,omitempty"`
 	AudioOnly                  bool                   `json:"audio_only,omitempty"`
-	CopyAudioCodec             string                 `json:"copy_audio_codec,omitempty"`
 	SourceVideoCodec           string                 `json:"source_video_codec,omitempty"`
 	SourceVideoProfile         string                 `json:"source_video_profile,omitempty"`
 	SourceVideoBitDepth        int                    `json:"source_video_bit_depth,omitempty"`
-	SourceVideoProgressive     bool                   `json:"source_video_progressive,omitempty"`
-	SourceVideoWidth           int                    `json:"source_video_width,omitempty"`
-	SourceVideoHeight          int                    `json:"source_video_height,omitempty"`
-	SourceFrameRate            float64                `json:"source_frame_rate,omitempty"`
-	TranscodePreset            string                 `json:"transcode_preset,omitempty"`
 	SourceAudioChannels        int                    `json:"source_audio_channels,omitempty"`
 	SoftwareVideoDecode        bool                   `json:"software_video_decode,omitempty"`
 	ToneMapPolicy              tonemap.Policy         `json:"tone_map_policy,omitempty"`
@@ -145,49 +119,37 @@ type RecipeCard struct {
 	VideoRange                 string                 `json:"video_range,omitempty"`
 	CopyVideoMPEGTS            bool                   `json:"copy_video_mpegts,omitempty"`
 	KeyframePlaylist           bool                   `json:"keyframe_playlist,omitempty"`
-	KeyframePlanned            bool                   `json:"keyframe_planned,omitempty"`
-	KeyframePlanResume         bool                   `json:"keyframe_plan_resume,omitempty"`
-	KeyframePlanTimeline       *float64               `json:"keyframe_plan_timeline,omitempty"`
 	SeekSeconds                float64                `json:"seek_seconds"`
 	StreamOriginSeconds        float64                `json:"stream_origin_seconds,omitempty"`
 	CopySeekAnchorResolved     bool                   `json:"copy_seek_anchor_resolved,omitempty"`
 	TargetResolution           string                 `json:"target_resolution,omitempty"`
-	TargetCodecVideo           string                 `json:"target_codec_video,omitempty"`
-	TargetCodecAudio           string                 `json:"target_codec_audio,omitempty"`
-	TargetAudioChannels        int                    `json:"target_audio_channels,omitempty"`
-	TargetAudioBitrateKbps     int                    `json:"target_audio_bitrate_kbps,omitempty"`
-	SegmentDuration            int                    `json:"segment_duration"`
-	StartSegmentNumber         int                    `json:"start_segment_number"`
-	HWAccel                    string                 `json:"hw_accel,omitempty"`
-	EncoderHWAccel             string                 `json:"encoder_hw_accel,omitempty"`
-	HWDevice                   string                 `json:"hw_device,omitempty"`
-	SubtitleTrackIndex         int                    `json:"subtitle_track_index"`
-	SubtitleBurnIn             bool                   `json:"subtitle_burn_in,omitempty"`
-	SubtitleCodec              string                 `json:"subtitle_codec,omitempty"`
-	SubtitleRendition          bool                   `json:"subtitle_rendition,omitempty"`
-	AudioTrackIndex            int                    `json:"audio_track_index"`
-	RequireAudioTrack          bool                   `json:"require_audio_track,omitempty"`
-	TargetBitrateKbps          int                    `json:"target_bitrate_kbps,omitempty"`
-	TotalDuration              float64                `json:"total_duration"`
-	FastStart                  bool                   `json:"fast_start,omitempty"`
-	ThrottleSeconds            int                    `json:"throttle_seconds,omitempty"`
-
-	// SubtitleRenditionTracks are the on-demand renditions
-	// (TranscodeOpts.SubtitleRenditionTracks). A stream token carries only
-	// their track numbers and the default (ToClaims).
+	// SourceFrameRate and SourceHeight keep a rebuilt encode's GOP aligned with
+	// the real source cadence and let the filter chain detect a no-op scale.
+	// Zero is the historical 30 fps / unknown-height behavior.
+	SourceFrameRate         float64                  `json:"source_frame_rate,omitempty"`
+	SourceHeight            int                      `json:"source_height,omitempty"`
+	TargetCodecVideo        string                   `json:"target_codec_video,omitempty"`
+	TargetCodecAudio        string                   `json:"target_codec_audio,omitempty"`
+	CopyAudioCodec          string                   `json:"copy_audio_codec,omitempty"`
+	TargetAudioChannels     int                      `json:"target_audio_channels,omitempty"`
+	TargetAudioBitrateKbps  int                      `json:"target_audio_bitrate_kbps,omitempty"`
+	SegmentDuration         int                      `json:"segment_duration"`
+	StartSegmentNumber      int                      `json:"start_segment_number"`
+	HWAccel                 string                   `json:"hw_accel,omitempty"`
+	EncoderHWAccel          string                   `json:"encoder_hw_accel,omitempty"`
+	HWDevice                string                   `json:"hw_device,omitempty"`
+	SubtitleTrackIndex      int                      `json:"subtitle_track_index"`
+	SubtitleBurnIn          bool                     `json:"subtitle_burn_in,omitempty"`
+	SubtitleCodec           string                   `json:"subtitle_codec,omitempty"`
+	SubtitleRendition       bool                     `json:"subtitle_rendition,omitempty"`
 	SubtitleRenditionTracks []SubtitleRenditionTrack `json:"subtitle_rendition_tracks,omitempty"`
 	SubtitleRenditionSource SubtitleRenditionSource  `json:"subtitle_rendition_source,omitzero"`
-
-	// HLSVariableSubstitution mirrors TranscodeOpts.HLSVariableSubstitution so
-	// a reconstructed session, and the API relaying a node's playlist, keep
-	// the playlist form the client negotiated.
-	HLSVariableSubstitution bool `json:"hls_variable_substitution,omitempty"`
-
-	// AudiobookFiles are the files of an audiobook HLS run
-	// (TranscodeOpts.AudiobookFiles), with their catalog paths. Its card's
-	// PlayMethod is PlayAudiobookHLSV1. A transcode node reads each file
-	// through its own source grant, never the path.
-	AudiobookFiles []AudiobookFile `json:"audiobook_files,omitempty"`
+	AudioTrackIndex         int                      `json:"audio_track_index"`
+	RequireAudioTrack       bool                     `json:"require_audio_track,omitempty"`
+	TargetBitrateKbps       int                      `json:"target_bitrate_kbps,omitempty"`
+	TotalDuration           float64                  `json:"total_duration"`
+	FastStart               bool                     `json:"fast_start,omitempty"`
+	ThrottleSeconds         int                      `json:"throttle_seconds,omitempty"`
 }
 
 const playMethodCopyFMP4V1 PlayMethod = streamtoken.PlayMethodCopyFMP4Transcode
@@ -218,10 +180,24 @@ type RecipeExecutor struct {
 	NodeURL string
 }
 
-// IssuedForAnotherRoute reports whether card was issued for a route other than
-// the node at e.NodeURL, the URL the core dialed, so that a stop must not
-// delete it. The core knows that URL exactly, so the card's own node URL
-// decides: a card naming a different node URL was written for
+// NamesAnotherNode reports whether card was issued for a different node to
+// run, so that e must not delete it. The API moves a transport to another node
+// under the same transport id, so a stop the old node runs late can find the
+// new node's card stored there. Only a card whose row id and node URL both
+// differ from e's counts: when either side lacks one, or either matches, the
+// card is treated as e's and deleted as it always was, because keeping a card
+// a stop should remove leaves the stopped transport reconstructable. A node
+// whose row or URL changed while it ran a transport therefore still deletes
+// that transport's card.
+func (e RecipeExecutor) NamesAnotherNode(card RecipeCard) bool {
+	nodeURL, cardURL := normalizeExecutorURL(e.NodeURL), normalizeExecutorURL(card.TranscodeNodeURL)
+	return e.NodeID > 0 && card.RoutingExecutionNodeID > 0 && card.RoutingExecutionNodeID != e.NodeID &&
+		nodeURL != "" && cardURL != "" && cardURL != nodeURL
+}
+
+// IssuedForAnotherRoute is NamesAnotherNode for the core stopping the node at
+// e.NodeURL, the URL it dialed. The core knows that URL exactly, so the card's
+// own node URL decides: a card naming a different node URL was written for
 // another start of the transport id (a move, or the next candidate a
 // Jellyfin-compatible start tried) and is kept, whatever row id it carries,
 // which a candidate's card may lack or carry stale. Only a card without a URL
@@ -232,6 +208,10 @@ func (e RecipeExecutor) IssuedForAnotherRoute(card RecipeCard) bool {
 		return issued != stopped
 	}
 	return e.NodeID > 0 && card.RoutingExecutionNodeID > 0 && card.RoutingExecutionNodeID != e.NodeID
+}
+
+func normalizeExecutorURL(nodeURL string) string {
+	return strings.TrimRight(strings.TrimSpace(nodeURL), "/")
 }
 
 // ValidateCopyFMP4RecipeCard rejects an old copy card under the current
@@ -260,82 +240,76 @@ func NewRecipeCard(userID int, profileID string, mediaFileID int, transcodeNodeU
 	opts = resolveSoftwareVideoDecode(opts)
 	playMethod := PlayTranscode
 	copyFMP4RecipeVersion := ""
-	switch {
-	case audiobookHLS(opts):
-		playMethod = PlayAudiobookHLSV1
-	case strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy"):
+	if strings.EqualFold(strings.TrimSpace(opts.TargetCodecVideo), "copy") {
 		playMethod = playMethodCopyFMP4V1
 		copyFMP4RecipeVersion = CopyFMP4RecipeVersion
 	}
+	inputPath := opts.InputPath
+	if canonical := strings.TrimSpace(opts.CanonicalInputPath); canonical != "" {
+		inputPath = canonical
+	}
 	return RecipeCard{
-		SessionID:                  opts.SessionID,
-		UserID:                     userID,
-		ProfileID:                  profileID,
-		MediaFileID:                mediaFileID,
-		TranscodeNodeURL:           transcodeNodeURL,
-		TranscodeTransportID:       opts.TranscodeTransportID,
-		PlayMethod:                 playMethod,
-		CopyFMP4RecipeVersion:      copyFMP4RecipeVersion,
-		TranscodeAudio:             TranscodesAudio(opts.TargetCodecAudio),
-		InputPath:                  opts.InputPath,
-		OutputSubdir:               opts.OutputSubdir,
-		SourceVideoCodec:           opts.SourceVideoCodec,
-		SourceVideoProfile:         opts.SourceVideoProfile,
-		SourceVideoBitDepth:        opts.SourceVideoBitDepth,
-		SourceVideoProgressive:     opts.SourceVideoProgressive,
-		SourceVideoWidth:           opts.SourceVideoWidth,
-		SourceVideoHeight:          opts.SourceVideoHeight,
-		SourceFrameRate:            opts.SourceFrameRate,
-		TranscodePreset:            opts.TranscodePreset,
-		SourceAudioChannels:        opts.SourceAudioChannels,
-		SoftwareVideoDecode:        opts.SoftwareVideoDecode,
-		ToneMapPolicy:              opts.ToneMapPolicy,
-		ToneMapMode:                opts.ToneMapMode,
-		ToneMapSourceKind:          opts.ToneMapSourceKind,
-		ToneMapFilter:              opts.ToneMapFilter,
-		ToneMapRecipeVersion:       opts.ToneMapRecipeVersion,
-		ToneMapPreflightRequired:   opts.ToneMapPreflightRequired,
-		ToneMapSourceRevision:      opts.ToneMapSourceRevision,
-		ToneMapDVConfigPresent:     opts.ToneMapDVConfigPresent,
-		ToneMapDVBLCompatIDPresent: opts.ToneMapDVBLCompatIDPresent,
-		ToneMapDVBLPresent:         opts.ToneMapDVBLPresent,
-		ToneMapDVRPUPresent:        opts.ToneMapDVRPUPresent,
-		VideoBitstreamFilter:       opts.VideoBitstreamFilter,
-		VideoSampleEntry:           opts.VideoSampleEntry,
-		VideoRange:                 opts.VideoRange,
-		CopyVideoMPEGTS:            opts.CopyVideoMPEGTS,
-		KeyframePlaylist:           opts.KeyframePlaylist,
-		KeyframePlanned:            opts.KeyframePlanned,
-		KeyframePlanResume:         opts.KeyframePlanResume,
-		KeyframePlanTimeline:       opts.KeyframePlanTimeline,
-		SeekSeconds:                opts.SeekSeconds,
-		StreamOriginSeconds:        opts.StreamOriginSeconds,
-		CopySeekAnchorResolved:     opts.CopySeekAnchorResolved,
-		TargetResolution:           opts.TargetResolution,
-		TargetCodecVideo:           opts.TargetCodecVideo,
-		TargetCodecAudio:           opts.TargetCodecAudio,
-		CopyAudioCodec:             opts.CopyAudioCodec,
-		TargetAudioChannels:        opts.TargetAudioChannels,
-		TargetAudioBitrateKbps:     opts.TargetAudioBitrateKbps,
-		SegmentDuration:            opts.SegmentDuration,
-		StartSegmentNumber:         opts.StartSegmentNumber,
-		HWAccel:                    opts.HWAccel,
-		EncoderHWAccel:             opts.EffectiveEncoderHWAccel(),
-		HWDevice:                   opts.HWDevice,
-		SubtitleTrackIndex:         opts.SubtitleTrackIndex,
-		SubtitleBurnIn:             opts.SubtitleBurnIn,
-		SubtitleCodec:              opts.SubtitleCodec,
-		SubtitleRendition:          opts.SubtitleRendition,
-		SubtitleRenditionTracks:    slices.Clone(opts.SubtitleRenditionTracks),
-		SubtitleRenditionSource:    opts.SubtitleRenditionSource,
-		AudioTrackIndex:            opts.AudioTrackIndex,
-		RequireAudioTrack:          opts.RequireAudioTrack,
-		TargetBitrateKbps:          opts.TargetBitrateKbps,
-		TotalDuration:              opts.TotalDuration,
-		FastStart:                  opts.FastStart,
-		ThrottleSeconds:            opts.ThrottleSeconds,
-		HLSVariableSubstitution:    opts.HLSVariableSubstitution,
-		AudiobookFiles:             slices.Clone(opts.AudiobookFiles),
+		SessionID:                        opts.SessionID,
+		UserID:                           userID,
+		ProfileID:                        profileID,
+		MediaFileID:                      mediaFileID,
+		VirtualSourceOwnerInstallationID: opts.VirtualSourceOwnerInstallationID,
+		TranscodeNodeURL:                 transcodeNodeURL,
+		TranscodeTransportID:             opts.TranscodeTransportID,
+		PlayMethod:                       playMethod,
+		CopyFMP4RecipeVersion:            copyFMP4RecipeVersion,
+		CopyAudioCodec:                   opts.CopyAudioCodec,
+		TranscodeAudio:                   TranscodesAudio(opts.TargetCodecAudio),
+		InputPath:                        inputPath,
+		OutputSubdir:                     opts.OutputSubdir,
+		SourceVideoCodec:                 opts.SourceVideoCodec,
+		SourceVideoProfile:               opts.SourceVideoProfile,
+		SourceVideoBitDepth:              opts.SourceVideoBitDepth,
+		SourceAudioChannels:              opts.SourceAudioChannels,
+		SoftwareVideoDecode:              opts.SoftwareVideoDecode,
+		ToneMapPolicy:                    opts.ToneMapPolicy,
+		ToneMapMode:                      opts.ToneMapMode,
+		ToneMapSourceKind:                opts.ToneMapSourceKind,
+		ToneMapFilter:                    opts.ToneMapFilter,
+		ToneMapRecipeVersion:             opts.ToneMapRecipeVersion,
+		ToneMapPreflightRequired:         opts.ToneMapPreflightRequired,
+		ToneMapSourceRevision:            opts.ToneMapSourceRevision,
+		ToneMapDVConfigPresent:           opts.ToneMapDVConfigPresent,
+		ToneMapDVBLCompatIDPresent:       opts.ToneMapDVBLCompatIDPresent,
+		ToneMapDVBLPresent:               opts.ToneMapDVBLPresent,
+		ToneMapDVRPUPresent:              opts.ToneMapDVRPUPresent,
+		VideoBitstreamFilter:             opts.VideoBitstreamFilter,
+		VideoSampleEntry:                 opts.VideoSampleEntry,
+		VideoRange:                       opts.VideoRange,
+		CopyVideoMPEGTS:                  opts.CopyVideoMPEGTS,
+		KeyframePlaylist:                 opts.KeyframePlaylist,
+		SeekSeconds:                      opts.SeekSeconds,
+		StreamOriginSeconds:              opts.StreamOriginSeconds,
+		CopySeekAnchorResolved:           opts.CopySeekAnchorResolved,
+		TargetResolution:                 opts.TargetResolution,
+		SourceFrameRate:                  opts.SourceFrameRate,
+		SourceHeight:                     opts.SourceHeight,
+		TargetCodecVideo:                 opts.TargetCodecVideo,
+		TargetCodecAudio:                 opts.TargetCodecAudio,
+		TargetAudioChannels:              opts.TargetAudioChannels,
+		TargetAudioBitrateKbps:           opts.TargetAudioBitrateKbps,
+		SegmentDuration:                  opts.SegmentDuration,
+		StartSegmentNumber:               opts.StartSegmentNumber,
+		HWAccel:                          opts.HWAccel,
+		EncoderHWAccel:                   opts.EffectiveEncoderHWAccel(),
+		HWDevice:                         opts.HWDevice,
+		SubtitleTrackIndex:               opts.SubtitleTrackIndex,
+		SubtitleBurnIn:                   opts.SubtitleBurnIn,
+		SubtitleCodec:                    opts.SubtitleCodec,
+		SubtitleRendition:                opts.SubtitleRendition,
+		SubtitleRenditionTracks:          slices.Clone(opts.SubtitleRenditionTracks),
+		SubtitleRenditionSource:          opts.SubtitleRenditionSource,
+		AudioTrackIndex:                  opts.AudioTrackIndex,
+		RequireAudioTrack:                opts.RequireAudioTrack,
+		TargetBitrateKbps:                opts.TargetBitrateKbps,
+		TotalDuration:                    opts.TotalDuration,
+		FastStart:                        opts.FastStart,
+		ThrottleSeconds:                  opts.ThrottleSeconds,
 	}
 }
 
@@ -392,74 +366,67 @@ func (c RecipeCard) VideoStreamCopy() bool {
 // data before the transcode starts.
 func (c RecipeCard) TranscodeOpts(outputDir, ffmpegPath string, logSink FFmpegLogSink) TranscodeOpts {
 	return TranscodeOpts{
-		InputPath:                  c.InputPath,
-		MediaFileID:                c.MediaFileID,
-		OutputSubdir:               c.OutputSubdir,
-		OutputDir:                  outputDir,
-		SessionID:                  c.SessionID,
-		TranscodeTransportID:       c.TranscodeTransportID,
-		SourceVideoCodec:           c.SourceVideoCodec,
-		SourceVideoProfile:         c.SourceVideoProfile,
-		SourceVideoBitDepth:        c.SourceVideoBitDepth,
-		SourceVideoProgressive:     c.SourceVideoProgressive,
-		SourceVideoWidth:           c.SourceVideoWidth,
-		SourceVideoHeight:          c.SourceVideoHeight,
-		SourceFrameRate:            c.SourceFrameRate,
-		TranscodePreset:            c.TranscodePreset,
-		SourceAudioChannels:        c.SourceAudioChannels,
-		SoftwareVideoDecode:        c.SoftwareVideoDecode,
-		ToneMapPolicy:              c.ToneMapPolicy,
-		ToneMapMode:                c.ToneMapMode,
-		ToneMapSourceKind:          c.ToneMapSourceKind,
-		ToneMapFilter:              c.ToneMapFilter,
-		ToneMapRecipeVersion:       c.ToneMapRecipeVersion,
-		CopyFMP4RecipeVersion:      c.CopyFMP4RecipeVersion,
-		ToneMapPreflightRequired:   c.ToneMapPreflightRequired,
-		ToneMapSourceRevision:      c.ToneMapSourceRevision,
-		ToneMapDVConfigPresent:     c.ToneMapDVConfigPresent,
-		ToneMapDVBLCompatIDPresent: c.ToneMapDVBLCompatIDPresent,
-		ToneMapDVBLPresent:         c.ToneMapDVBLPresent,
-		ToneMapDVRPUPresent:        c.ToneMapDVRPUPresent,
-		VideoBitstreamFilter:       c.VideoBitstreamFilter,
-		VideoSampleEntry:           c.VideoSampleEntry,
-		VideoRange:                 c.VideoRange,
-		CopyVideoMPEGTS:            c.CopyVideoMPEGTS,
-		KeyframePlaylist:           c.KeyframePlaylist,
-		KeyframePlanned:            c.KeyframePlanned,
-		KeyframePlanResume:         c.KeyframePlanResume,
-		KeyframePlanTimeline:       c.KeyframePlanTimeline,
-		SeekSeconds:                c.SeekSeconds,
-		StreamOriginSeconds:        c.StreamOriginSeconds,
-		CopySeekAnchorResolved:     c.CopySeekAnchorResolved,
-		TargetResolution:           c.TargetResolution,
-		TargetCodecVideo:           c.TargetCodecVideo,
-		TargetCodecAudio:           c.TargetCodecAudio,
-		CopyAudioCodec:             c.CopyAudioCodec,
-		TargetAudioChannels:        c.TargetAudioChannels,
-		TargetAudioBitrateKbps:     c.TargetAudioBitrateKbps,
-		SegmentDuration:            c.SegmentDuration,
-		StartSegmentNumber:         c.StartSegmentNumber,
-		FFmpegPath:                 ffmpegPath,
-		HWAccel:                    c.HWAccel,
-		EncoderHWAccel:             c.EncoderHWAccel,
-		HWDevice:                   c.HWDevice,
-		SubtitleTrackIndex:         c.SubtitleTrackIndex,
-		SubtitleBurnIn:             c.SubtitleBurnIn,
-		SubtitleCodec:              c.SubtitleCodec,
-		SubtitleRendition:          c.SubtitleRendition,
-		SubtitleRenditionTracks:    slices.Clone(c.SubtitleRenditionTracks),
-		SubtitleRenditionSource:    c.SubtitleRenditionSource,
-		AudioTrackIndex:            c.AudioTrackIndex,
-		RequireAudioTrack:          c.RequireAudioTrack,
-		TargetBitrateKbps:          c.TargetBitrateKbps,
-		TotalDuration:              c.TotalDuration,
-		FastStart:                  c.FastStart,
-		ThrottleSeconds:            c.ThrottleSeconds,
-		HLSVariableSubstitution:    c.HLSVariableSubstitution,
-		AudiobookFiles:             slices.Clone(c.AudiobookFiles),
-		NodeType:                   "integrated",
-		ExecutionMode:              "integrated",
-		FFmpegLogSink:              logSink,
+		InputPath:                        c.InputPath,
+		CanonicalInputPath:               c.InputPath,
+		VirtualSourceOwnerInstallationID: c.VirtualSourceOwnerInstallationID,
+		OutputSubdir:                     c.OutputSubdir,
+		OutputDir:                        outputDir,
+		SessionID:                        c.SessionID,
+		TranscodeTransportID:             c.TranscodeTransportID,
+		SourceVideoCodec:                 c.SourceVideoCodec,
+		SourceVideoProfile:               c.SourceVideoProfile,
+		SourceVideoBitDepth:              c.SourceVideoBitDepth,
+		SourceAudioChannels:              c.SourceAudioChannels,
+		SoftwareVideoDecode:              c.SoftwareVideoDecode,
+		ToneMapPolicy:                    c.ToneMapPolicy,
+		ToneMapMode:                      c.ToneMapMode,
+		ToneMapSourceKind:                c.ToneMapSourceKind,
+		ToneMapFilter:                    c.ToneMapFilter,
+		ToneMapRecipeVersion:             c.ToneMapRecipeVersion,
+		CopyFMP4RecipeVersion:            c.CopyFMP4RecipeVersion,
+		CopyAudioCodec:                   c.CopyAudioCodec,
+		ToneMapPreflightRequired:         c.ToneMapPreflightRequired,
+		ToneMapSourceRevision:            c.ToneMapSourceRevision,
+		ToneMapDVConfigPresent:           c.ToneMapDVConfigPresent,
+		ToneMapDVBLCompatIDPresent:       c.ToneMapDVBLCompatIDPresent,
+		ToneMapDVBLPresent:               c.ToneMapDVBLPresent,
+		ToneMapDVRPUPresent:              c.ToneMapDVRPUPresent,
+		VideoBitstreamFilter:             c.VideoBitstreamFilter,
+		VideoSampleEntry:                 c.VideoSampleEntry,
+		VideoRange:                       c.VideoRange,
+		CopyVideoMPEGTS:                  c.CopyVideoMPEGTS,
+		KeyframePlaylist:                 c.KeyframePlaylist,
+		SeekSeconds:                      c.SeekSeconds,
+		StreamOriginSeconds:              c.StreamOriginSeconds,
+		CopySeekAnchorResolved:           c.CopySeekAnchorResolved,
+		TargetResolution:                 c.TargetResolution,
+		SourceFrameRate:                  c.SourceFrameRate,
+		SourceHeight:                     c.SourceHeight,
+		TargetCodecVideo:                 c.TargetCodecVideo,
+		TargetCodecAudio:                 c.TargetCodecAudio,
+		TargetAudioChannels:              c.TargetAudioChannels,
+		TargetAudioBitrateKbps:           c.TargetAudioBitrateKbps,
+		SegmentDuration:                  c.SegmentDuration,
+		StartSegmentNumber:               c.StartSegmentNumber,
+		FFmpegPath:                       ffmpegPath,
+		HWAccel:                          c.HWAccel,
+		EncoderHWAccel:                   c.EncoderHWAccel,
+		HWDevice:                         c.HWDevice,
+		SubtitleTrackIndex:               c.SubtitleTrackIndex,
+		SubtitleBurnIn:                   c.SubtitleBurnIn,
+		SubtitleCodec:                    c.SubtitleCodec,
+		SubtitleRendition:                c.SubtitleRendition,
+		SubtitleRenditionTracks:          slices.Clone(c.SubtitleRenditionTracks),
+		SubtitleRenditionSource:          c.SubtitleRenditionSource,
+		AudioTrackIndex:                  c.AudioTrackIndex,
+		RequireAudioTrack:                c.RequireAudioTrack,
+		TargetBitrateKbps:                c.TargetBitrateKbps,
+		TotalDuration:                    c.TotalDuration,
+		FastStart:                        c.FastStart,
+		ThrottleSeconds:                  c.ThrottleSeconds,
+		NodeType:                         "integrated",
+		ExecutionMode:                    "integrated",
+		FFmpegLogSink:                    logSink,
 	}
 }
 
@@ -476,6 +443,74 @@ const MaxTokenTTL = 24 * time.Hour
 // environment-specific knobs (HWAccel/HWDevice) are intentionally NOT carried —
 // they are re-resolved from live config on reconstruct, so an operator's config
 // change applies to reconstructed sessions too.
+func subtitleRenditionTrackNumbers(tracks []SubtitleRenditionTrack) []uint64 {
+	if len(tracks) == 0 {
+		return nil
+	}
+	out := make([]uint64, len(tracks))
+	for i, t := range tracks {
+		out[i] = t.TrackNumber
+	}
+	return out
+}
+func subtitleRenditionNames(tracks []SubtitleRenditionTrack) []string {
+	if len(tracks) == 0 {
+		return nil
+	}
+	out := make([]string, len(tracks))
+	for i, t := range tracks {
+		out[i] = t.Name
+	}
+	return out
+}
+func subtitleRenditionLanguages(tracks []SubtitleRenditionTrack) []string {
+	if len(tracks) == 0 {
+		return nil
+	}
+	out := make([]string, len(tracks))
+	for i, t := range tracks {
+		out[i] = t.Language
+	}
+	return out
+}
+func subtitleRenditionForced(tracks []SubtitleRenditionTrack) []bool {
+	if len(tracks) == 0 {
+		return nil
+	}
+	out := make([]bool, len(tracks))
+	for i, t := range tracks {
+		out[i] = t.Forced
+	}
+	return out
+}
+func subtitleRenditionDefaultTrack(tracks []SubtitleRenditionTrack) uint64 {
+	for _, t := range tracks {
+		if t.Default {
+			return t.TrackNumber
+		}
+	}
+	return 0
+}
+func subtitleRenditionTracksFromClaims(c *streamtoken.Claims) []SubtitleRenditionTrack {
+	if len(c.SubtitleRenditionTracks) == 0 {
+		return nil
+	}
+	out := make([]SubtitleRenditionTrack, len(c.SubtitleRenditionTracks))
+	for i, n := range c.SubtitleRenditionTracks {
+		out[i] = SubtitleRenditionTrack{StreamIndex: -1, TrackNumber: n, Default: n == c.SubtitleRenditionDefault}
+		if i < len(c.SubtitleRenditionNames) {
+			out[i].Name = c.SubtitleRenditionNames[i]
+		}
+		if i < len(c.SubtitleRenditionLanguages) {
+			out[i].Language = c.SubtitleRenditionLanguages[i]
+		}
+		if i < len(c.SubtitleRenditionForced) {
+			out[i].Forced = c.SubtitleRenditionForced[i]
+		}
+	}
+	return out
+}
+
 func (c RecipeCard) ToClaims() streamtoken.Claims {
 	playMethod := string(c.PlayMethod)
 	sourceAudioChannels := 0
@@ -491,148 +526,100 @@ func (c RecipeCard) ToClaims() streamtoken.Claims {
 		case PlayRemux:
 			playMethod = streamtoken.PlayMethodAudioDownmixRemux
 		}
+	} else if len(c.SubtitleRenditionTracks) > 0 {
+		switch c.PlayMethod {
+		case playMethodCopyFMP4V1:
+			playMethod = streamtoken.PlayMethodSubtitleRenditionsCopyFMP4
+		case PlayTranscode:
+			playMethod = streamtoken.PlayMethodSubtitleRenditionsTranscode
+		}
 	} else if c.PlayMethod == PlayTranscode && c.ToneMapMode != "" {
 		// Older binaries do not understand the frozen tone-map claims. Give
 		// them a method they reject instead of silently reconstructing SDR
 		// output without the required recipe.
 		playMethod = streamtoken.PlayMethodToneMapTranscode
 	}
-	if len(c.SubtitleRenditionTracks) > 0 {
-		// Nor do they understand on-demand renditions, and would rebuild the
-		// stream with one rendition for every silo_track. The downmix and
-		// tone-map facts travel in their own claims, which every binary that
-		// knows this method reads.
-		switch c.PlayMethod {
-		case PlayTranscode:
-			playMethod = streamtoken.PlayMethodSubtitleRenditionsTranscode
-		case playMethodCopyFMP4V1:
-			playMethod = streamtoken.PlayMethodSubtitleRenditionsCopyFMP4
-		}
-	}
-	claims := streamtoken.Claims{
-		SessionID:                     c.SessionID,
-		MediaPath:                     c.InputPath,
-		OutputSubdir:                  c.OutputSubdir,
-		DVProfile:                     c.DVProfile,
-		AudioOnly:                     c.AudioOnly,
-		PlayMethod:                    playMethod,
-		TranscodeAudio:                c.TranscodeAudio,
-		RemuxDVMode:                   string(c.RemuxDVMode),
-		RemuxResumeLeadingPictureDrop: c.RemuxResumeLeadingPictureDrop,
-		TranscodeNode:                 c.TranscodeNodeURL,
-		TranscodeTransportID:          c.TranscodeTransportID,
-		RoutingNetworkProvider:        c.RoutingNetworkProvider,
-		StreamLocation:                c.StreamLocation,
-		RoutingWorkload:               c.RoutingWorkload,
-		RoutingExecution:              c.RoutingExecution,
-		RoutingExecutionNodeID:        c.RoutingExecutionNodeID,
-		RoutingEgress:                 c.RoutingEgress,
-		RoutingEgressNodeID:           c.RoutingEgressNodeID,
-		TargetCodec:                   c.TargetCodecVideo,
-		TargetRes:                     c.TargetResolution,
-		AudioTrackIndex:               c.AudioTrackIndex,
-		RequireAudioTrack:             c.RequireAudioTrack,
-		UserID:                        c.UserID,
-		ProfileID:                     c.ProfileID,
-		MediaFileID:                   c.MediaFileID,
+	return streamtoken.Claims{
+		SessionID:                        c.SessionID,
+		MediaPath:                        c.InputPath,
+		OutputSubdir:                     c.OutputSubdir,
+		DVProfile:                        c.DVProfile,
+		AudioOnly:                        c.AudioOnly,
+		PlayMethod:                       playMethod,
+		TranscodeAudio:                   c.TranscodeAudio,
+		RemuxDVMode:                      string(c.RemuxDVMode),
+		RemuxResumeLeadingPictureDrop:    c.RemuxResumeLeadingPictureDrop,
+		TranscodeNode:                    c.TranscodeNodeURL,
+		TranscodeTransportID:             c.TranscodeTransportID,
+		RoutingNetworkProvider:           c.RoutingNetworkProvider,
+		VirtualSourceOwnerInstallationID: c.VirtualSourceOwnerInstallationID,
+		StreamLocation:                   c.StreamLocation,
+		RoutingWorkload:                  c.RoutingWorkload,
+		RoutingExecution:                 c.RoutingExecution,
+		RoutingExecutionNodeID:           c.RoutingExecutionNodeID,
+		RoutingEgress:                    c.RoutingEgress,
+		RoutingEgressNodeID:              c.RoutingEgressNodeID,
+		TargetCodec:                      c.TargetCodecVideo,
+		RequireAudioTrack:                c.RequireAudioTrack,
+		TargetRes:                        c.TargetResolution,
+		SourceFrameRate:                  c.SourceFrameRate,
+		SourceHeight:                     c.SourceHeight,
+		AudioTrackIndex:                  c.AudioTrackIndex,
+		UserID:                           c.UserID,
+		ProfileID:                        c.ProfileID,
+		MediaFileID:                      c.MediaFileID,
 		OriginalStartedAtUnixNano: func() int64 {
 			if c.OriginalStartedAt.IsZero() {
 				return 0
 			}
 			return c.OriginalStartedAt.UnixNano()
 		}(),
-		SourceVideoCodec:           c.SourceVideoCodec,
-		SourceVideoProfile:         c.SourceVideoProfile,
-		SourceVideoBitDepth:        c.SourceVideoBitDepth,
-		SourceVideoProgressive:     c.SourceVideoProgressive,
-		SourceVideoWidth:           c.SourceVideoWidth,
-		SourceVideoHeight:          c.SourceVideoHeight,
-		SourceFrameRate:            c.SourceFrameRate,
-		TranscodePreset:            c.TranscodePreset,
-		SourceAudioChannels:        sourceAudioChannels,
-		SoftwareVideoDecode:        c.SoftwareVideoDecode,
-		ToneMapPolicy:              string(c.ToneMapPolicy),
-		ToneMapMode:                string(c.ToneMapMode),
-		ToneMapSourceKind:          string(c.ToneMapSourceKind),
-		ToneMapRecipeVersion:       c.ToneMapRecipeVersion,
-		CopyFMP4RecipeVersion:      c.CopyFMP4RecipeVersion,
-		ToneMapPreflightRequired:   c.ToneMapPreflightRequired,
-		ToneMapSourceRevision:      c.ToneMapSourceRevision.Encode(),
-		ToneMapDVConfigPresent:     c.ToneMapDVConfigPresent,
-		ToneMapDVBLCompatIDPresent: c.ToneMapDVBLCompatIDPresent,
-		ToneMapDVBLPresent:         c.ToneMapDVBLPresent,
-		ToneMapDVRPUPresent:        c.ToneMapDVRPUPresent,
-		VideoBitstreamFilter:       c.VideoBitstreamFilter,
-		VideoSampleEntry:           c.VideoSampleEntry,
-		VideoRange:                 c.VideoRange,
-		CopyVideoMPEGTS:            c.CopyVideoMPEGTS,
-		KeyframePlaylist:           c.KeyframePlaylist,
-		KeyframePlanned:            c.KeyframePlanned,
-		KeyframePlanTimeline:       c.KeyframePlanTimeline,
-		KeyframePlanResume:         c.KeyframePlanResume,
-		SeekSeconds:                c.SeekSeconds,
-		StreamOriginSeconds:        c.StreamOriginSeconds,
-		CopySeekAnchorResolved:     c.CopySeekAnchorResolved,
-		SegmentDuration:            c.SegmentDuration,
-		StartSegmentNumber:         c.StartSegmentNumber,
-		SubtitleTrackIndex:         c.SubtitleTrackIndex,
-		SubtitleBurnIn:             c.SubtitleBurnIn,
-		SubtitleCodec:              c.SubtitleCodec,
-		SubtitleRendition:          c.SubtitleRendition,
-		SubtitleRenditionTracks:    subtitleRenditionTrackNumbers(c.SubtitleRenditionTracks),
-		SubtitleRenditionDefault:   subtitleRenditionDefault(c.SubtitleRenditionTracks),
-		TargetBitrateKbps:          c.TargetBitrateKbps,
-		TotalDuration:              c.TotalDuration,
-		FastStart:                  c.FastStart,
-		ThrottleSeconds:            c.ThrottleSeconds,
-		TargetCodecAudio:           c.TargetCodecAudio,
-		CopyAudioCodec:             c.CopyAudioCodec,
-		TargetAudioChannels:        targetAudioChannels,
-		TargetAudioBitrateKbps:     c.TargetAudioBitrateKbps,
-		HLSVariableSubstitution:    c.HLSVariableSubstitution,
+		SourceVideoCodec:               c.SourceVideoCodec,
+		SourceVideoProfile:             c.SourceVideoProfile,
+		SourceVideoBitDepth:            c.SourceVideoBitDepth,
+		SourceAudioChannels:            sourceAudioChannels,
+		SoftwareVideoDecode:            c.SoftwareVideoDecode,
+		ToneMapPolicy:                  string(c.ToneMapPolicy),
+		ToneMapMode:                    string(c.ToneMapMode),
+		ToneMapSourceKind:              string(c.ToneMapSourceKind),
+		ToneMapRecipeVersion:           c.ToneMapRecipeVersion,
+		CopyFMP4RecipeVersion:          c.CopyFMP4RecipeVersion,
+		ToneMapPreflightRequired:       c.ToneMapPreflightRequired,
+		ToneMapSourceRevision:          c.ToneMapSourceRevision.Encode(),
+		ToneMapDVConfigPresent:         c.ToneMapDVConfigPresent,
+		ToneMapDVBLCompatIDPresent:     c.ToneMapDVBLCompatIDPresent,
+		ToneMapDVBLPresent:             c.ToneMapDVBLPresent,
+		ToneMapDVRPUPresent:            c.ToneMapDVRPUPresent,
+		VideoBitstreamFilter:           c.VideoBitstreamFilter,
+		VideoSampleEntry:               c.VideoSampleEntry,
+		VideoRange:                     c.VideoRange,
+		CopyVideoMPEGTS:                c.CopyVideoMPEGTS,
+		KeyframePlaylist:               c.KeyframePlaylist,
+		SeekSeconds:                    c.SeekSeconds,
+		StreamOriginSeconds:            c.StreamOriginSeconds,
+		CopySeekAnchorResolved:         c.CopySeekAnchorResolved,
+		SegmentDuration:                c.SegmentDuration,
+		StartSegmentNumber:             c.StartSegmentNumber,
+		SubtitleTrackIndex:             c.SubtitleTrackIndex,
+		SubtitleBurnIn:                 c.SubtitleBurnIn,
+		SubtitleCodec:                  c.SubtitleCodec,
+		SubtitleRendition:              c.SubtitleRendition,
+		SubtitleRenditionTracks:        subtitleRenditionTrackNumbers(c.SubtitleRenditionTracks),
+		SubtitleRenditionNames:         subtitleRenditionNames(c.SubtitleRenditionTracks),
+		SubtitleRenditionLanguages:     subtitleRenditionLanguages(c.SubtitleRenditionTracks),
+		SubtitleRenditionForced:        subtitleRenditionForced(c.SubtitleRenditionTracks),
+		SubtitleRenditionDefault:       subtitleRenditionDefaultTrack(c.SubtitleRenditionTracks),
+		SubtitleRenditionSourceSize:    c.SubtitleRenditionSource.Size,
+		SubtitleRenditionSourceModTime: c.SubtitleRenditionSource.ModTimeUnixNano,
+		TargetBitrateKbps:              c.TargetBitrateKbps,
+		TotalDuration:                  c.TotalDuration,
+		FastStart:                      c.FastStart,
+		ThrottleSeconds:                c.ThrottleSeconds,
+		TargetCodecAudio:               c.TargetCodecAudio,
+		CopyAudioCodec:                 c.CopyAudioCodec,
+		TargetAudioChannels:            targetAudioChannels,
+		TargetAudioBitrateKbps:         c.TargetAudioBitrateKbps,
 	}
-	claims.SubtitleRenditionSourceSize = c.SubtitleRenditionSource.Size
-	claims.SubtitleRenditionSourceModTime = c.SubtitleRenditionSource.ModTimeUnixNano
-	return claims
-}
-
-// subtitleRenditionTrackNumbers keeps on-demand renditions in a stream token
-// as their track numbers in order, with subtitleRenditionDefault, so the
-// token stays small enough for every segment URL. Names, languages and
-// FORCED don't change what the stream serves.
-func subtitleRenditionTrackNumbers(tracks []SubtitleRenditionTrack) []uint64 {
-	if len(tracks) == 0 {
-		return nil
-	}
-	numbers := make([]uint64, len(tracks))
-	for i, track := range tracks {
-		numbers[i] = track.TrackNumber
-	}
-	return numbers
-}
-
-// subtitleRenditionDefault is the default rendition's track number, or 0.
-func subtitleRenditionDefault(tracks []SubtitleRenditionTrack) uint64 {
-	for _, track := range tracks {
-		if track.Default {
-			return track.TrackNumber
-		}
-	}
-	return 0
-}
-
-// subtitleRenditionTracksFromClaims rebuilds the tracks a stream token
-// carries. They are known by number alone, which the multivariant playlist
-// names them by.
-func subtitleRenditionTracksFromClaims(numbers []uint64, defaultNumber uint64) []SubtitleRenditionTrack {
-	if len(numbers) == 0 {
-		return nil
-	}
-	tracks := make([]SubtitleRenditionTrack, len(numbers))
-	for i, number := range numbers {
-		tracks[i] = SubtitleRenditionTrack{TrackNumber: number, StreamIndex: -1, Default: number == defaultNumber && number != 0}
-	}
-	return tracks
 }
 
 // RecipeCardFromClaims rebuilds the reconstruction recipe from verified
@@ -650,10 +637,12 @@ func RecipeCardFromClaims(c *streamtoken.Claims) RecipeCard {
 		method = PlayTranscode
 	case streamtoken.PlayMethodAudioDownmixRemux:
 		method = PlayRemux
-	case streamtoken.PlayMethodCopyFMP4Transcode, streamtoken.PlayMethodSubtitleRenditionsCopyFMP4:
+	case streamtoken.PlayMethodCopyFMP4Transcode:
 		method = playMethodCopyFMP4V1
 	case streamtoken.PlayMethodSubtitleRenditionsTranscode:
 		method = PlayTranscode
+	case streamtoken.PlayMethodSubtitleRenditionsCopyFMP4:
+		method = playMethodCopyFMP4V1
 	}
 	if method == "" {
 		method = PlayTranscode
@@ -665,80 +654,74 @@ func RecipeCardFromClaims(c *streamtoken.Claims) RecipeCard {
 		sourceRevision = tonemap.SourceRevision{MediaFileID: -1}
 	}
 	card := RecipeCard{
-		SessionID:                     c.SessionID,
-		UserID:                        c.UserID,
-		ProfileID:                     c.ProfileID,
-		MediaFileID:                   c.MediaFileID,
-		TranscodeNodeURL:              c.TranscodeNode,
-		TranscodeTransportID:          c.TranscodeTransportID,
-		RoutingNetworkProvider:        c.RoutingNetworkProvider,
-		StreamLocation:                c.StreamLocation,
-		RoutingWorkload:               c.RoutingWorkload,
-		RoutingExecution:              c.RoutingExecution,
-		RoutingExecutionNodeID:        c.RoutingExecutionNodeID,
-		RoutingEgress:                 c.RoutingEgress,
-		RoutingEgressNodeID:           c.RoutingEgressNodeID,
-		PlayMethod:                    method,
-		TranscodeAudio:                c.TranscodeAudio,
-		RemuxDVMode:                   RemuxDVMode(c.RemuxDVMode),
-		RemuxResumeLeadingPictureDrop: c.RemuxResumeLeadingPictureDrop,
-		InputPath:                     c.MediaPath,
-		OutputSubdir:                  c.OutputSubdir,
-		DVProfile:                     c.DVProfile,
-		AudioOnly:                     c.AudioOnly,
-		SourceVideoCodec:              c.SourceVideoCodec,
-		SourceVideoProfile:            c.SourceVideoProfile,
-		SourceVideoBitDepth:           c.SourceVideoBitDepth,
-		SourceVideoProgressive:        c.SourceVideoProgressive,
-		SourceVideoWidth:              c.SourceVideoWidth,
-		SourceVideoHeight:             c.SourceVideoHeight,
-		SourceFrameRate:               c.SourceFrameRate,
-		TranscodePreset:               c.TranscodePreset,
-		SourceAudioChannels:           c.SourceAudioChannels,
-		SoftwareVideoDecode:           c.SoftwareVideoDecode,
-		ToneMapPolicy:                 tonemap.Policy(c.ToneMapPolicy),
-		ToneMapMode:                   tonemap.Mode(c.ToneMapMode),
-		ToneMapSourceKind:             tonemap.SourceKind(c.ToneMapSourceKind),
-		ToneMapRecipeVersion:          c.ToneMapRecipeVersion,
-		CopyFMP4RecipeVersion:         c.CopyFMP4RecipeVersion,
-		ToneMapPreflightRequired:      c.ToneMapPreflightRequired,
-		ToneMapSourceRevision:         sourceRevision,
-		ToneMapDVConfigPresent:        c.ToneMapDVConfigPresent,
-		ToneMapDVBLCompatIDPresent:    c.ToneMapDVBLCompatIDPresent,
-		ToneMapDVBLPresent:            c.ToneMapDVBLPresent,
-		ToneMapDVRPUPresent:           c.ToneMapDVRPUPresent,
-		VideoBitstreamFilter:          c.VideoBitstreamFilter,
-		VideoSampleEntry:              c.VideoSampleEntry,
-		VideoRange:                    c.VideoRange,
-		CopyVideoMPEGTS:               c.CopyVideoMPEGTS,
-		KeyframePlaylist:              c.KeyframePlaylist,
-		KeyframePlanned:               c.KeyframePlanned,
-		KeyframePlanTimeline:          c.KeyframePlanTimeline,
-		KeyframePlanResume:            c.KeyframePlanResume,
-		SeekSeconds:                   c.SeekSeconds,
-		StreamOriginSeconds:           c.StreamOriginSeconds,
-		CopySeekAnchorResolved:        c.CopySeekAnchorResolved,
-		TargetResolution:              c.TargetRes,
-		TargetCodecVideo:              c.TargetCodec,
-		TargetCodecAudio:              c.TargetCodecAudio,
-		CopyAudioCodec:                c.CopyAudioCodec,
-		TargetAudioChannels:           c.TargetAudioChannels,
-		TargetAudioBitrateKbps:        c.TargetAudioBitrateKbps,
-		SegmentDuration:               c.SegmentDuration,
-		StartSegmentNumber:            c.StartSegmentNumber,
-		SubtitleTrackIndex:            c.SubtitleTrackIndex,
-		SubtitleBurnIn:                c.SubtitleBurnIn,
-		SubtitleCodec:                 c.SubtitleCodec,
-		SubtitleRendition:             c.SubtitleRendition,
-		SubtitleRenditionTracks:       subtitleRenditionTracksFromClaims(c.SubtitleRenditionTracks, c.SubtitleRenditionDefault),
-		SubtitleRenditionSource:       SubtitleRenditionSource{Size: c.SubtitleRenditionSourceSize, ModTimeUnixNano: c.SubtitleRenditionSourceModTime},
-		AudioTrackIndex:               c.AudioTrackIndex,
-		RequireAudioTrack:             c.RequireAudioTrack,
-		TargetBitrateKbps:             c.TargetBitrateKbps,
-		TotalDuration:                 c.TotalDuration,
-		FastStart:                     c.FastStart,
-		ThrottleSeconds:               c.ThrottleSeconds,
-		HLSVariableSubstitution:       c.HLSVariableSubstitution,
+		SessionID:                        c.SessionID,
+		UserID:                           c.UserID,
+		ProfileID:                        c.ProfileID,
+		MediaFileID:                      c.MediaFileID,
+		TranscodeNodeURL:                 c.TranscodeNode,
+		TranscodeTransportID:             c.TranscodeTransportID,
+		RoutingNetworkProvider:           c.RoutingNetworkProvider,
+		VirtualSourceOwnerInstallationID: c.VirtualSourceOwnerInstallationID,
+		StreamLocation:                   c.StreamLocation,
+		RoutingWorkload:                  c.RoutingWorkload,
+		RoutingExecution:                 c.RoutingExecution,
+		RoutingExecutionNodeID:           c.RoutingExecutionNodeID,
+		RoutingEgress:                    c.RoutingEgress,
+		RoutingEgressNodeID:              c.RoutingEgressNodeID,
+		PlayMethod:                       method,
+		TranscodeAudio:                   c.TranscodeAudio,
+		RemuxDVMode:                      RemuxDVMode(c.RemuxDVMode),
+		RemuxResumeLeadingPictureDrop:    c.RemuxResumeLeadingPictureDrop,
+		InputPath:                        c.MediaPath,
+		OutputSubdir:                     c.OutputSubdir,
+		DVProfile:                        c.DVProfile,
+		AudioOnly:                        c.AudioOnly,
+		SourceVideoCodec:                 c.SourceVideoCodec,
+		SourceVideoProfile:               c.SourceVideoProfile,
+		SourceVideoBitDepth:              c.SourceVideoBitDepth,
+		SourceAudioChannels:              c.SourceAudioChannels,
+		SoftwareVideoDecode:              c.SoftwareVideoDecode,
+		ToneMapPolicy:                    tonemap.Policy(c.ToneMapPolicy),
+		ToneMapMode:                      tonemap.Mode(c.ToneMapMode),
+		ToneMapSourceKind:                tonemap.SourceKind(c.ToneMapSourceKind),
+		ToneMapRecipeVersion:             c.ToneMapRecipeVersion,
+		CopyFMP4RecipeVersion:            c.CopyFMP4RecipeVersion,
+		ToneMapPreflightRequired:         c.ToneMapPreflightRequired,
+		ToneMapSourceRevision:            sourceRevision,
+		ToneMapDVConfigPresent:           c.ToneMapDVConfigPresent,
+		ToneMapDVBLCompatIDPresent:       c.ToneMapDVBLCompatIDPresent,
+		ToneMapDVBLPresent:               c.ToneMapDVBLPresent,
+		ToneMapDVRPUPresent:              c.ToneMapDVRPUPresent,
+		VideoBitstreamFilter:             c.VideoBitstreamFilter,
+		VideoSampleEntry:                 c.VideoSampleEntry,
+		VideoRange:                       c.VideoRange,
+		CopyVideoMPEGTS:                  c.CopyVideoMPEGTS,
+		KeyframePlaylist:                 c.KeyframePlaylist,
+		SeekSeconds:                      c.SeekSeconds,
+		StreamOriginSeconds:              c.StreamOriginSeconds,
+		CopySeekAnchorResolved:           c.CopySeekAnchorResolved,
+		TargetResolution:                 c.TargetRes,
+		SourceFrameRate:                  c.SourceFrameRate,
+		SourceHeight:                     c.SourceHeight,
+		TargetCodecVideo:                 c.TargetCodec,
+		TargetCodecAudio:                 c.TargetCodecAudio,
+		CopyAudioCodec:                   c.CopyAudioCodec,
+		TargetAudioChannels:              c.TargetAudioChannels,
+		TargetAudioBitrateKbps:           c.TargetAudioBitrateKbps,
+		SegmentDuration:                  c.SegmentDuration,
+		StartSegmentNumber:               c.StartSegmentNumber,
+		SubtitleTrackIndex:               c.SubtitleTrackIndex,
+		SubtitleBurnIn:                   c.SubtitleBurnIn,
+		SubtitleCodec:                    c.SubtitleCodec,
+		SubtitleRendition:                c.SubtitleRendition,
+		SubtitleRenditionTracks:          subtitleRenditionTracksFromClaims(c),
+		SubtitleRenditionSource:          SubtitleRenditionSource{Size: c.SubtitleRenditionSourceSize, ModTimeUnixNano: c.SubtitleRenditionSourceModTime},
+		AudioTrackIndex:                  c.AudioTrackIndex,
+		RequireAudioTrack:                c.RequireAudioTrack,
+		TargetBitrateKbps:                c.TargetBitrateKbps,
+		TotalDuration:                    c.TotalDuration,
+		FastStart:                        c.FastStart,
+		ThrottleSeconds:                  c.ThrottleSeconds,
 	}
 	if c.OriginalStartedAtUnixNano != 0 {
 		card.OriginalStartedAt = time.Unix(0, c.OriginalStartedAtUnixNano).UTC()

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/Silo-Server/silo-server/internal/httpheader"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
@@ -49,7 +50,7 @@ func registerDownloadDelivery(reg *Registry) {
 			}
 			op.Parameters = append(op.Parameters, &huma.Param{Name: name, In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString, MinLength: new(1)}})
 		}
-		op.Parameters = append(op.Parameters, &huma.Param{Name: "X-Silo-Device-Id", In: paramInHeader, Required: route.kind != downloadAssetFile, Schema: &huma.Schema{Type: huma.TypeString, MaxLength: new(128)}})
+		op.Parameters = append(op.Parameters, &huma.Param{Name: "X-Vio-Device-Id", In: "header", Required: route.kind != "file", Schema: &huma.Schema{Type: huma.TypeString, MaxLength: new(128)}})
 		headers := map[string]*huma.Param{}
 		for _, name := range []string{"Content-Length", "Content-Disposition", "Cache-Control", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag", "Location"} {
 			headers[name] = &huma.Param{Schema: &huma.Schema{Type: huma.TypeString}}
@@ -80,9 +81,6 @@ func registerDownloadDelivery(reg *Registry) {
 			op.Responses["206"] = &huma.Response{Description: "Single or multipart byte range.", Content: media, Headers: headers}
 			op.Responses["304"] = &huma.Response{Description: "Representation not modified.", Headers: headers}
 			op.Responses["412"] = &huma.Response{Description: "File precondition failed.", Headers: headers}
-			if route.method == http.MethodGet {
-				op.Responses["429"] = problem("The account has reached its download limits; retry after Retry-After seconds.")
-			}
 			op.Responses["416"] = &huma.Response{Description: "Range not satisfiable.", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}, Headers: headers}
 		}
 		if route.kind == downloadAssetSubtitle {
@@ -108,7 +106,7 @@ func registerDownloadDelivery(reg *Registry) {
 		if route.observe && reg.deps.ObserveDownloadDelivery != nil {
 			handler = reg.deps.ObserveDownloadDelivery(route.method, Prefix+route.path, handler)
 		}
-		RegisterRaw(reg, RawOperation{Operation: Operation{Operation: op, Class: ClassProfileScoped, ServiceBacked: true, Origins: grantedOwnDownload, Untimed: route.kind != downloadAssetArtwork}, Protocol: "managed-download-" + route.kind, Reason: "Offline media and assets are binary streams; file routes preserve HTTP range, conditional and optional proxy semantics."}, handler)
+		RegisterRaw(reg, RawOperation{Operation: Operation{Operation: op, Class: ClassProfileScoped, ServiceBacked: true, Untimed: true}, Protocol: "managed-download-" + route.kind, Reason: "Offline media and assets are binary streams; file routes preserve HTTP range, conditional and optional proxy semantics."}, handler)
 	}
 }
 func (reg *Registry) serveDownloadDelivery(w http.ResponseWriter, r *http.Request, kind string, proxy bool) {
@@ -117,8 +115,8 @@ func (reg *Registry) serveDownloadDelivery(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := chi.URLParam(r, "id")
-	device := strings.TrimSpace(r.Header.Get("X-Silo-Device-Id"))
-	if id == "" || len(device) > 128 || (kind != downloadAssetFile && device == "") {
+	device := strings.TrimSpace(httpheader.GetDeviceID(r.Header))
+	if id == "" || len(device) > 128 || (kind != "file" && device == "") {
 		writeProblem(w, r, NewProblem(TypeValidationFailed, "A download identity and valid device scope are required."))
 		return
 	}

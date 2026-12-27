@@ -3,12 +3,10 @@ package handlers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/playback"
-	"github.com/Silo-Server/silo-server/internal/watchstate"
 )
 
 // nativeEndClaim is one caller's hold on ending a session: the attempt row
@@ -31,35 +29,7 @@ type nativeEndClaim struct {
 	// committed. A failed read changes nothing, so its caller owns the end
 	// as it would without an attempt row.
 	uncertain bool
-	// earlierStopID is the stop id of an end that won the row before this
-	// caller and that another caller finished or is finishing; this caller
-	// holds nothing of it.
-	earlierStopID string
 }
-
-// sharedPlanStore is a plan store every API server shares, with the progress
-// each of them saves.
-type sharedPlanStore interface {
-	playback.PlanStoreV3
-	playback.SharedProgressStore
-}
-
-// UseSharedPlanStore makes store the handler's plan store, and the one that
-// decides whether a play this server sees as stalled ends on every server.
-func (h *PlaybackHandler) UseSharedPlanStore(store sharedPlanStore) {
-	h.PlanStoreV3 = store
-	if manager, ok := h.sessionMgr.(sharedProgressUser); ok {
-		manager.SetSharedProgress(store, stalledStopID)
-	}
-}
-
-type sharedProgressUser interface {
-	SetSharedProgress(store playback.SharedProgressStore, stopID func(sessionID string) string)
-}
-
-// The session manager is probed at run time; without this, a renamed method
-// would leave each server ending plays from its own copy without a sign.
-var _ sharedProgressUser = (*playback.SessionManager)(nil)
 
 // claimNativeEnd denies the session's tokens everywhere, stops its attempt
 // row under stopID, and claims the finalization of whichever stop won the
@@ -81,7 +51,7 @@ func claimNativeEnd(ctx context.Context, planStore playback.PlanStoreV3, deny *p
 		}
 		return claim
 	}
-	receipt, stopped, err := store.StopAttempt(ctx, sessionID, stopID, nil)
+	receipt, _, err := store.StopAttempt(ctx, sessionID, stopID, nil)
 	if err != nil {
 		if !errors.Is(err, playback.ErrSessionNotFound) {
 			slog.WarnContext(ctx, "failed to stop playback attempt server-side", "component", "api", "session", sessionID, "playback_session_id", sessionID, "error", err)
@@ -89,20 +59,20 @@ func claimNativeEnd(ctx context.Context, planStore playback.PlanStoreV3, deny *p
 		}
 		return claim
 	}
-	if receipt.Finalized || !claimStopFinalization(ctx, store, sessionID, receipt.StopID) {
-		if stopped {
-			return nativeEndClaim{}
-		}
-		return nativeEndClaim{earlierStopID: receipt.StopID}
+	if receipt.Finalized {
+		return nativeEndClaim{}
+	}
+	if !claimStopFinalization(ctx, store, sessionID, receipt.StopID) {
+		return nativeEndClaim{}
 	}
 	return nativeEndClaim{store: store, record: record, receipt: receipt, owned: true}
 }
 
 // providerNotice marks a finalization whose caller sends the stop's
-// watch-provider event itself. Only the winning finalizer leaves a result.
-type providerNotice struct {
-	result *watchstate.PlaybackStopResult
-}
+// watch-provider event itself, so the finalizer does not send it too. left
+// records that the finalizer recorded the end and left the event to the
+// caller; one that only replayed another caller's finished receipt did not.
+type providerNotice struct{ left bool }
 
 type providerNoticeKey struct{}
 
@@ -113,12 +83,12 @@ func withProviderNoticeDeferred(ctx context.Context) (context.Context, *provider
 
 // leaveProviderNotice reports whether ctx defers the provider event to the
 // finalizer's caller, and records that this finalizer left it.
-func leaveProviderNotice(ctx context.Context, result watchstate.PlaybackStopResult) bool {
+func leaveProviderNotice(ctx context.Context) bool {
 	notice, _ := ctx.Value(providerNoticeKey{}).(*providerNotice)
 	if notice == nil {
 		return false
 	}
-	notice.result = &result
+	notice.left = true
 	return true
 }
 
@@ -150,10 +120,11 @@ func (c nativeEndClaim) leased() bool {
 	return c.store != nil
 }
 
-// ownEnd sends an interrupted stop or unplayed preparation through
-// finishStop, so even an expiry or abort skips the unplayed session's writers.
+// ownEnd reports whether the claim finalizes the end its caller made, as
+// opposed to an earlier stop that won the row and never finished, which the
+// caller must finish with that stop's own writers (FinishOtherEnd).
 func (c nativeEndClaim) ownEnd(stopID string) bool {
-	return !c.receipt.Unplayed && (c.store == nil || c.receipt.StopID == stopID)
+	return c.store == nil || c.receipt.StopID == stopID
 }
 
 // FinishOtherEnd finalizes the earlier stop a claim took over, from the
@@ -168,91 +139,9 @@ func (h *PlaybackHandler) FinishOtherEnd(ctx context.Context, claim nativeEndCla
 	claim.finish(ctx, sessionID, historyID)
 }
 
-// finishStop runs the winning stop's writers from the live session or,
-// when no copy is held here, one reconstructed from the attempt.
-func (h *PlaybackHandler) finishStop(ctx context.Context, record *playback.AttemptRecordV3, sessionID string, receipt playback.StopReceiptV3) (string, error) {
-	if receipt.Unplayed {
-		return "", h.discardPartyPreparation(ctx, sessionID)
-	}
-	if record != nil && record.NormalizedRequest.WatchPartyPreparation != nil {
-		h.releaseLocalPreparation(sessionID)
-	}
-	reason := endReasonForStop(sessionID, receipt.StopID)
-	accepted := receipt.Accepted
-	ctx = h.withNativeStop(ctx, record, sessionID, receipt)
-	h.StreamDeny.Deny(ctx, sessionID)
-	position, paused := 0.0, false
-	if accepted != nil {
-		position, paused = accepted.Position, accepted.IsPaused
-	}
-	if session, err := h.sessionMgr.GetSession(sessionID); err == nil && session != nil {
-		result, err := h.stopPlaybackSessionWithResult(ctx, session, reason, &receipt)
-		if err == nil {
-			return result.HistoryID, result.WatchStateErr
-		}
-		if !errors.Is(err, playback.ErrSessionNotFound) {
-			return "", err
-		}
-		// Lost the race with another stop of the live session; fall through to
-		// the row-synthesized writer so the final sample is still recorded.
-	}
-	h.dropControlOnly(sessionID)
-	// No copy here to finalize: the copy on another replica, if any, finds
-	// the attempt stopped and is dropped without history, so the admin log
-	// is written from the attempt row and the live row that copy synced.
-	// Re-read the attempt after StopAttempt sealed it: another replica may have
-	// committed a replan between ownedAttemptV2 and StopAttempt, and stop
-	// finalization must record the final committed plan rather than the earlier
-	// snapshot.
-	if h.PlanStoreV3 != nil {
-		if latest, err := h.PlanStoreV3.GetAttempt(ctx, sessionID); err == nil && latest != nil {
-			record = latest
-		}
-	}
-	if accepted == nil {
-		position = playback.PositionUnknown
-	}
-	session, err := h.attemptSessionV2(ctx, record, position, paused)
-	if err != nil {
-		// Retried like a failed history write.
-		return "", err
-	}
-	carried := endWatch(ctx)
-	session.Watch = carried
-	fromLiveRow := h.fillDetachedSession(ctx, session, record.CreatedAt)
-	fromRemovedCopy := carried.Measured && session.Watch.Until.Equal(carried.Until)
-	if accepted != nil && (accepted.Sequence > record.LastSequence || !fromRemovedCopy) {
-		// The latest accepted sample: the stop's own, or, when the
-		// measurement was restored from the last save rather than handed
-		// over by the copy this end removed, progress accepted since that
-		// save. Progress does not trigger a save, so the saved measurement
-		// can predate it. A sample it already holds credits nothing.
-		observeEndSample(session, time.Now())
-	}
-	if record.CurrentPlanID != "" {
-		// The attempt holds the plan and frozen recipe the last replan
-		// committed. The live row can be gone after a restart, leaving only
-		// where the play started.
-		applyAttemptPlanFacts(session, record, fromLiveRow)
-	}
-	result := h.recordStopHistory(ctx, session, reason)
-	if result.WatchStateErr != nil {
-		return "", result.WatchStateErr
-	}
-	// The copy on another replica is dropped without telling providers, so
-	// the end recorded here does, unless its caller tells them itself.
-	if !leaveProviderNotice(ctx, result) {
-		h.notifyStoppedSession(ctx, session, result, reason)
-	}
-	return result.HistoryID, nil
-}
-
 // applyAccepted moves a session snapshot to the final sample its attempt
 // accepted, which can be newer than the snapshot.
 func (c nativeEndClaim) applyAccepted(session *playback.Session) {
-	if c.store != nil {
-		session.PreparingParty = c.receipt.Unplayed
-	}
 	if c.store != nil && c.receipt.Accepted != nil {
 		session.Position, session.IsPaused = c.receipt.Accepted.Position, c.receipt.Accepted.IsPaused
 	}
@@ -301,10 +190,7 @@ var _ compatAdminEnder = (*playback.SessionManager)(nil)
 // history: from this replica's live copy, or from the attempt row when
 // another replica holds the copy. A session another stop already ended only
 // loses this replica's copy. ErrSessionNotFound means there was nothing here
-// to end; ErrSessionEndedByAdmin, which wraps it, means there was nothing
-// here because the server already ended it for an administrator (the
-// attempt row carries adminStopID). A copy still live here is ended either
-// way, so its player is told.
+// to end.
 //
 // A Jellyfin play has no attempt row: its own routing row is what lets any
 // replica rebuild the session. For a play the server transcodes or remuxes,
@@ -334,16 +220,6 @@ func (h *PlaybackHandler) endSessionAsAdmin(ctx context.Context, sessionID strin
 		}
 		return err
 	default:
-		err := h.dropLiveSessionByID(ctx, sessionID)
-		if errors.Is(err, playback.ErrSessionNotFound) && claim.earlierStopID == adminStopID(sessionID) {
-			return ErrSessionEndedByAdmin
-		}
-		return err
+		return h.dropLiveSessionByID(ctx, sessionID)
 	}
 }
-
-// ErrSessionEndedByAdmin means the server already ended the session for an
-// administrator: its attempt row was stopped under adminStopID. It wraps
-// playback.ErrSessionNotFound, so a caller that only needs to know the
-// session is gone treats it as such.
-var ErrSessionEndedByAdmin = fmt.Errorf("%w: already ended by an administrator", playback.ErrSessionNotFound)

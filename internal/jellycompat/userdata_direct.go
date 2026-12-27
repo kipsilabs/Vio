@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
-	"github.com/Silo-Server/silo-server/internal/playback/parttimeline"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
 )
@@ -26,8 +25,6 @@ type directUserDataService struct {
 	// episodes expands a series or season unplayed mark to its episodes,
 	// including watched ones that no longer have a file.
 	episodes watchstate.EpisodePartitioner
-	// files places a position on a multipart item.
-	files catalog.FileVersionFetcher
 }
 
 func newDirectUserDataService(
@@ -193,7 +190,7 @@ func (s *directUserDataService) ListProgress(ctx context.Context, session *Sessi
 	if err != nil {
 		return nil, fmt.Errorf("list progress: %w", err)
 	}
-	return s.completedProgressWithPlayDates(ctx, store, session.ProfileID, status, entries)
+	return completedProgressWithPlayDates(ctx, store, session.ProfileID, status, entries)
 }
 
 func (s *directUserDataService) ListProgressFiltered(ctx context.Context, session *Session, status string, types []string, libraryID *int, limit, offset int) ([]upstreamProgress, error) {
@@ -206,29 +203,14 @@ func (s *directUserDataService) ListProgressFiltered(ctx context.Context, sessio
 	if err != nil {
 		return nil, fmt.Errorf("list filtered progress: %w", err)
 	}
-	return s.completedProgressWithPlayDates(ctx, store, session.ProfileID, status, entries)
-}
-
-// ListPlayedProgressByDate pages completed progress in play-date order, the
-// order SortBy=DatePlayed asks for, reporting each row's play date. It returns
-// userstore.ErrJellycompatPlayedByDateUnsupported when the store cannot.
-func (s *directUserDataService) ListPlayedProgressByDate(ctx context.Context, session *Session, types []string, libraryID *int, ascending bool, limit, offset int) ([]upstreamProgress, error) {
-	store, err := s.storeProvider.ForUser(ctx, session.StreamAppUserID)
-	if err != nil {
-		return nil, fmt.Errorf("open user store: %w", err)
-	}
-	entries, err := userstore.ListJellycompatPlayedByDate(ctx, store, session.ProfileID, types, libraryID, ascending, limit, offset)
-	if err != nil {
-		return nil, fmt.Errorf("list played progress by date: %w", err)
-	}
-	return s.completedProgressWithPlayDates(ctx, store, session.ProfileID, progressStatusCompleted, entries)
+	return completedProgressWithPlayDates(ctx, store, session.ProfileID, status, entries)
 }
 
 // completedProgressWithPlayDates converts a progress page and, for completed
 // pages, reports each row's play date instead of its write time, matching
 // GetProgress and ListProgressByMediaItems. In-progress pages keep the write
 // time: FilterResumeProgress matches dismissals against it.
-func (s *directUserDataService) completedProgressWithPlayDates(ctx context.Context, store userstore.UserStore, profileID, status string, entries []userstore.WatchProgress) ([]upstreamProgress, error) {
+func completedProgressWithPlayDates(ctx context.Context, store userstore.UserStore, profileID, status string, entries []userstore.WatchProgress) ([]upstreamProgress, error) {
 	var dates map[string]string
 	if status == "completed" && len(entries) > 0 {
 		ids := make([]string, 0, len(entries))
@@ -242,7 +224,6 @@ func (s *directUserDataService) completedProgressWithPlayDates(ctx context.Conte
 	}
 	result := make([]upstreamProgress, 0, len(entries))
 	for _, entry := range entries {
-		openListedPart(ctx, s.files, &entry)
 		progress := toUpstreamProgress(entry)
 		if date := dates[entry.MediaItemID]; date != "" {
 			progress.UpdatedAt = date
@@ -328,7 +309,6 @@ func (s *directUserDataService) ListResumableProgress(ctx context.Context, sessi
 	})
 	result := make([]upstreamProgress, 0, len(rows))
 	for _, row := range rows {
-		openListedPart(ctx, s.files, &row)
 		result = append(result, toUpstreamProgress(row))
 	}
 	return result, nil
@@ -352,7 +332,6 @@ func (s *directUserDataService) ListProgressByMediaItems(ctx context.Context, se
 	}
 	result := make(map[string]*upstreamProgress, len(progressMap))
 	for contentID, progress := range progressMap {
-		openListedPart(ctx, s.files, &progress)
 		entry := toUpstreamProgress(progress)
 		if date := dates[contentID]; date != "" {
 			entry.UpdatedAt = date
@@ -436,6 +415,22 @@ func (s *directUserDataService) ParentUnplayedTargets(ctx context.Context, sessi
 	return s.watchState.ParentUnwatchTargets(ctx, session.StreamAppUserID, session.ProfileID, s.episodes, parentKind, parentID)
 }
 
+// ParentUnplayedTargetsForSeason expands a season by its durable
+// (series_id, season_number) coordinates. handled is false when the wired
+// partitioner does not implement the season-keyed contract, in which case the
+// caller keeps the legacy season-id path.
+func (s *directUserDataService) ParentUnplayedTargetsForSeason(ctx context.Context, session *Session, parentID, seriesID string, seasonNumber int) ([]string, bool, error) {
+	if s.watchState == nil || s.episodes == nil || seriesID == "" {
+		return nil, false, nil
+	}
+	partitioner, ok := s.episodes.(watchstate.SeasonPartitioner)
+	if !ok {
+		return nil, false, nil
+	}
+	targets, err := s.watchState.ParentUnwatchTargetsForSeason(ctx, session.StreamAppUserID, session.ProfileID, partitioner, seriesID, seasonNumber)
+	return targets, true, err
+}
+
 func (s *directUserDataService) MarkUnplayedBatch(ctx context.Context, session *Session, contentIDs []string) error {
 	if s.watchState == nil {
 		return fmt.Errorf("watch state service is not configured")
@@ -458,9 +453,6 @@ func toUpstreamProgress(entry userstore.WatchProgress) upstreamProgress {
 		DurationSeconds: entry.DurationSeconds,
 		Completed:       entry.Completed,
 		UpdatedAt:       entry.UpdatedAt,
-
-		LastFileID:          entry.LastFileID,
-		FilePositionSeconds: entry.FilePositionSeconds,
 	}
 }
 
@@ -471,9 +463,6 @@ func fromUpstreamProgress(entry upstreamProgress) userstore.WatchProgress {
 		DurationSeconds: entry.DurationSeconds,
 		Completed:       entry.Completed,
 		UpdatedAt:       entry.UpdatedAt,
-
-		LastFileID:          entry.LastFileID,
-		FilePositionSeconds: entry.FilePositionSeconds,
 	}
 }
 
@@ -533,30 +522,6 @@ func (s *directUserDataService) UpdateUserData(ctx context.Context, session *Ses
 			return fmt.Errorf("watch state service unavailable")
 		}
 		edit := userstore.JellycompatProgressEdit{MediaItemID: contentID, PositionSeconds: position, DurationSeconds: duration, Completed: played, EventAt: date, IsFavorite: req.IsFavorite}
-		switch {
-		case position <= 0:
-		case req.PlaybackPositionTicks != nil || req.PlayedPercentage != nil:
-			files, err := compatItemFiles(ctx, s.files, contentID)
-			if err != nil && !parttimeline.IsError(err) {
-				return fmt.Errorf("read item files: %w", err)
-			}
-			percent := req.PlayedPercentage
-			if req.PlaybackPositionTicks != nil {
-				percent = nil
-			}
-			placed, err := editedPosition(files, existing, edit, percent)
-			if err != nil {
-				// Keep the saved place, and still apply the rest of the edit.
-				placed.PositionSeconds = 0
-				if existing != nil {
-					placed.PositionSeconds, placed.FilePositionSeconds = existing.PositionSeconds, existing.FilePositionSeconds
-				}
-			}
-			edit = placed
-		case existing != nil:
-			// The position stays, so its place inside the file does too.
-			edit.FilePositionSeconds = existing.FilePositionSeconds
-		}
 		if err := s.watchState.RecordJellycompatProgress(ctx, session.StreamAppUserID, session.ProfileID, edit, req.Played); err != nil {
 			return err
 		}

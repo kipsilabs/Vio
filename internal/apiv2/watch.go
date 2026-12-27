@@ -3,9 +3,10 @@ package apiv2
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
@@ -18,7 +19,7 @@ import (
 
 // WatchDetailInput is the getWatchState request.
 type WatchDetailInput struct {
-	DeviceID  string `header:"X-Silo-Device-Id" maxLength:"128" doc:"The stable device identifier used to resolve playback preferences" example:"tv-1"`
+	DeviceID  string `header:"X-Vio-Device-Id" maxLength:"128" doc:"The stable device identifier used to resolve playback preferences" example:"tv-1"`
 	ID        ID     `path:"id" doc:"A movie, episode, audiobook or ebook; a series is not directly playable" example:"movie:heat-1995"`
 	FileID    ID     `query:"file_id" doc:"Prefer this file when the item has several versions" example:"42"`
 	LibraryID ID     `query:"library_id" doc:"Present the item as a member of this library" example:"1"`
@@ -38,8 +39,10 @@ type WatchDetail struct {
 	Title                           string                  `json:"title" example:"Heat"`
 	Year                            int                     `json:"year,omitempty" example:"1995"`
 	Overview                        string                  `json:"overview,omitempty"`
-	Versions                        []WatchFileVersion      `json:"versions" doc:"Every playable file of the item; video versions are ordered in server preference order (highest resolution, then HDR, then file size, with first presentation parts before later parts), while audiobook and ebook versions keep part and file order; empty, never null"`
-	PlaybackVariants                []WatchPlaybackVariant  `json:"playback_variants,omitempty" doc:"Logical watch choices in server recommendation order: explicitly scoped file first, then the viewer's remembered edition, then standard before theatrical before other cuts, then first-part quality. playback_variants[0] is the recommended edition"`
+	Versions                        []WatchFileVersion      `json:"versions" doc:"Every playable file of the item; empty, never null"`
+	PlaybackVariants                []WatchPlaybackVariant  `json:"playback_variants,omitempty" doc:"Logical watch choices, each spanning one or more ordered parts"`
+	VirtualRanking                  *WatchVirtualRanking    `json:"virtual_ranking,omitempty" doc:"The ranking that produced the virtual versions' order; absent for local content"`
+	IndexerReleases                 []WatchIndexerRelease   `json:"indexer_releases" doc:"Releases that exist on the indexers but are not downloaded on the provider; empty, never null"`
 	Subtitles                       []WatchSubtitle         `json:"subtitles" doc:"Empty, never null"`
 	Intro                           *WatchMarker            `json:"intro,omitempty"`
 	Credits                         *WatchMarker            `json:"credits,omitempty"`
@@ -48,8 +51,6 @@ type WatchDetail struct {
 	UserData                        *WatchUserData          `json:"user_data,omitempty" doc:"The acting profile's progress; absent without a profile or progress"`
 	SeriesID                        string                  `json:"series_id,omitempty" doc:"Owning series of an episode"`
 	SeriesTitle                     string                  `json:"series_title,omitempty"`
-	EpisodeLabels                   string                  `json:"episode_labels,omitempty" enum:"air_date" doc:"The series' episode labels, as on CatalogItem: air_date means show air_date where the season and episode numbers would go; absent or unknown means show the numbers" example:"air_date"`
-	AirDate                         *string                 `json:"air_date,omitempty" format:"date" doc:"An episode's air date, YYYY-MM-DD; sent when episode_labels is air_date"`
 	SeasonNumber                    int                     `json:"season_number,omitempty"`
 	EpisodeNumber                   int                     `json:"episode_number,omitempty"`
 	EffectiveSubtitleLanguage       *string                 `json:"effective_subtitle_language,omitempty" pattern:"^(?:[a-z]{2,3}(?:-[0-9A-Za-z]{1,8})*|x(?:-[0-9A-Za-z]{1,8})+)?$" doc:"The subtitle language the profile's preferences resolve to: BCP 47 tag; empty when the preference is None"`
@@ -64,13 +65,14 @@ type WatchDetail struct {
 	PosterThumbhash                 string                  `json:"poster_thumbhash,omitempty"`
 	BackdropURL                     string                  `json:"backdrop_url,omitempty" format:"uri-reference" doc:"The item's backdrop, an episode's series backdrop, or an extra's parent backdrop, sized by image_size"`
 	BackdropThumbhash               string                  `json:"backdrop_thumbhash,omitempty"`
+	HasVirtualSource                *bool                   `json:"has_virtual_source,omitempty"`
 }
 
 // WatchFileVersion is one playable file of the item.
 type WatchFileVersion struct {
 	FileID                   ID                   `json:"file_id" example:"42"`
-	FileName                 string               `json:"file_name,omitempty" doc:"Absent for viewers without file-path visibility, except on audiobooks and ebooks"`
-	FilePath                 string               `json:"file_path,omitempty" doc:"Absent for viewers without file-path visibility"`
+	FileName                 string               `json:"file_name,omitempty"`
+	FilePath                 string               `json:"file_path,omitempty" doc:"Only for accounts allowed to see paths"`
 	Resolution               string               `json:"resolution" example:"1080p"`
 	CodecVideo               string               `json:"codec_video" example:"h264"`
 	CodecAudio               string               `json:"codec_audio" example:"eac3"`
@@ -89,7 +91,7 @@ type WatchFileVersion struct {
 	MultiEpisodeStart        int                  `json:"multi_episode_start,omitempty"`
 	MultiEpisodeEnd          int                  `json:"multi_episode_end,omitempty"`
 	EffectiveAudioTrackIndex *int                 `json:"effective_audio_track_index,omitempty"`
-	EffectiveAudioLanguage   string               `json:"effective_audio_language,omitempty" doc:"Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) for an untagged track when the preference is unset or original; absent when unknown"`
+	EffectiveAudioLanguage   string               `json:"effective_audio_language,omitempty" doc:"Language of the audio track playback will pick (BCP 47, from the file), or the item's original language (normally ISO 639-1) when the preference is original; absent when unknown"`
 	VideoTracks              []WatchVideoTrack    `json:"video_tracks,omitempty"`
 	AudioTracks              []WatchAudioTrack    `json:"audio_tracks,omitempty"`
 	SubtitleTracks           []WatchSubtitleTrack `json:"subtitle_tracks,omitempty"`
@@ -100,6 +102,17 @@ type WatchFileVersion struct {
 	Preview                  *WatchMarker         `json:"preview,omitempty"`
 	MarkerSegments           []MarkerOccurrence   `json:"marker_segments" doc:"All effective marker occurrences for this file in source-time order; empty, never null"`
 	TrickplayAvailable       bool                 `json:"trickplay_available" doc:"Whether seek-bar previews are published for this file; read them with getWatchTrickplay"`
+	FormatScore              *int                 `json:"format_score,omitempty"`
+	MatchedFormats           []string             `json:"matched_formats,omitempty"`
+	Failed                   bool                 `json:"failed,omitempty"`
+	Available                *bool                `json:"available,omitempty"`
+	SourceMismatch           *WatchSourceMismatch `json:"source_mismatch,omitempty"`
+	ProbedAt                 *Instant             `json:"probed_at,omitempty"`
+}
+
+type WatchSourceMismatch struct {
+	ServedBytes   int64 `json:"served_bytes"`
+	DeclaredBytes int64 `json:"declared_bytes"`
 }
 
 // WatchVideoTrack is one video stream of a file as the scanner probed it.
@@ -164,7 +177,12 @@ type WatchSubtitleTrack struct {
 	Default         bool   `json:"default"`
 	HearingImpaired bool   `json:"hearing_impaired"`
 	External        bool   `json:"external"`
-	FileName        string `json:"file_name,omitempty" doc:"An external track's file name; absent for viewers without file-path visibility, except on audiobooks and ebooks"`
+	FileName        string `json:"file_name,omitempty"`
+	// PathKey is an opaque, stable hash of an external sidecar's full path.
+	// Two sidecars with the same basename in different directories keep
+	// distinct identities without exposing the server filesystem path. Empty
+	// for embedded tracks and for older servers that do not compute it.
+	PathKey string `json:"path_key,omitempty"`
 }
 
 // WatchChapter is one chapter of a version.
@@ -206,16 +224,57 @@ type WatchPlaybackVariant struct {
 	PresentationGroupKey string                     `json:"presentation_group_key,omitempty"`
 	PartCount            int                        `json:"part_count"`
 	TotalDurationSeconds int                        `json:"total_duration_seconds,omitempty"`
-	DefaultFileID        ID                         `json:"default_file_id,omitempty" doc:"Recommended file_id for this variant (its first part's default_file_id)"`
-	Parts                []WatchPlaybackVariantPart `json:"parts" doc:"Ordered by part_index; empty, never null"`
+	DefaultFileID        ID                         `json:"default_file_id,omitempty"`
+	Parts                []WatchPlaybackVariantPart `json:"parts" doc:"Ordered; empty, never null"`
+	VirtualRanking       *WatchVirtualRanking       `json:"virtual_ranking,omitempty" doc:"The ranking that produced this variant's version order; absent for local content"`
+}
+
+// WatchIndexerRelease is one release that exists on the indexers but is not
+// downloaded on the provider yet. It is additive below the playable versions;
+// an empty list means there is nothing to request. release_id is an opaque
+// server row id, never the release GUID or download URL.
+type WatchIndexerRelease struct {
+	ReleaseID     string   `json:"release_id" doc:"Opaque server id used to request this release"`
+	Title         string   `json:"title"`
+	Resolution    string   `json:"resolution,omitempty"`
+	CodecVideo    string   `json:"codec_video,omitempty"`
+	CodecAudio    string   `json:"codec_audio,omitempty"`
+	HDR           bool     `json:"hdr,omitempty"`
+	SizeBytes     int64    `json:"size_bytes,omitempty" doc:"Bytes"`
+	Indexer       string   `json:"indexer,omitempty"`
+	PublishedAt   *Instant `json:"published_at,omitempty" doc:"When the indexer published the release"`
+	FormatScore   *int     `json:"format_score,omitempty" doc:"Custom-format score the ranking assigned; absent when unscored"`
+	Protocol      string   `json:"protocol,omitempty" doc:"usenet or torrent"`
+	DownloadState string   `json:"download_state" enum:"not_downloaded,queued,failed" doc:"Whether the release has been requested on the provider"`
+}
+
+// IndexerReleaseProvider supplies the persisted indexer releases for a watch
+// detail read. It is an optional dependency seam: a nil provider (or one
+// without this method) leaves the list empty and changes nothing else.
+type IndexerReleaseProvider interface {
+	IndexerReleasesForWatch(ctx context.Context, contentID string) ([]handlers.IndexerReleaseView, error)
+}
+
+// WatchVirtualRanking describes the ranking that produced a virtual item's
+// version order, so any viewer can see which profile and keys ordered it.
+type WatchVirtualRanking struct {
+	ProfileLabel string               `json:"profile_label,omitempty" doc:"The quality profile label that produced the ranking; absent for the built-in default order" example:"4K HDR"`
+	Source       string               `json:"source" enum:"profile,default" doc:"profile when a configured profile's selector drove the order, default for the built-in order"`
+	Criteria     []WatchSortCriterion `json:"criteria" doc:"Ordered ranking keys, top-down; empty, never null"`
+}
+
+// WatchSortCriterion is one ordered ranking key behind a virtual version list.
+type WatchSortCriterion struct {
+	Attribute string `json:"attribute" doc:"The candidate attribute the key orders" example:"score"`
+	Direction string `json:"direction" enum:"asc,desc" doc:"desc for a largest-first numeric key, asc for a best-first ordinal key" example:"desc"`
 }
 
 // WatchPlaybackVariantPart holds the interchangeable versions of one part.
 type WatchPlaybackVariantPart struct {
 	PartIndex            int                `json:"part_index"`
-	DefaultFileID        ID                 `json:"default_file_id,omitempty" doc:"Recommended file_id for this part (the explicitly scoped file_id when present, else versions[0])"`
+	DefaultFileID        ID                 `json:"default_file_id,omitempty"`
 	TotalDurationSeconds int                `json:"total_duration_seconds,omitempty"`
-	Versions             []WatchFileVersion `json:"versions" doc:"Video versions ordered in server preference order (highest resolution, then HDR, then file size); audiobook and ebook versions keep part and file order; empty, never null"`
+	Versions             []WatchFileVersion `json:"versions" doc:"Empty, never null"`
 }
 
 // WatchSubtitle is a subtitle available for the item.
@@ -266,15 +325,6 @@ type WatchedInput struct {
 	ID ID `path:"id" doc:"A movie, audiobook, ebook, episode, season or series; a season or series expands to its episodes" example:"movie:heat-1995"`
 }
 
-// PatchWatchedInput updates watched and unwatched state for up to 100 targets
-// in one atomic request.
-type PatchWatchedInput struct {
-	Body struct {
-		Watched   []ID `json:"watched,omitempty" maxItems:"100" doc:"Movies, episodes, audiobooks, seasons or series to mark watched; seasons and series expand to their episodes (up to 5,000 expanded leaves total across watched and unwatched). Ebooks are rejected."`
-		Unwatched []ID `json:"unwatched,omitempty" maxItems:"100" doc:"Movies, episodes, audiobooks, seasons or series to mark unwatched; seasons and series may cover up to 10,000 distinct episodes, including those without files. The combined limit is 5,000 items after expansion across watched and unwatched. Ebooks are rejected."`
-	}
-}
-
 func registerWatch(reg *Registry) {
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodGet, Prefix+"/watch/{id}", "getWatchState", "watch",
@@ -287,27 +337,21 @@ func registerWatch(reg *Registry) {
 		ProfileOptional:      true,
 		HouseholdProfileGate: true,
 		ServiceBacked:        true,
-		Origins:              grantedProfileState,
 	}, reg.getWatchState)
 
 	mark := humaOp(http.MethodPost, Prefix+"/watched/{id}", "markWatched", "watch",
 		"Mark an item watched for the acting profile; a season or series marks every episode. Marking an already watched item is a no-op, except a movie, episode or audiobook with a resume position from a rewatch: that records another play and clears the position. A season or series mark leaves such episodes alone.")
 	mark.DefaultStatus = http.StatusNoContent
-	Register(reg, Operation{Operation: mark, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable, Origins: grantedProfileState}, func(ctx context.Context, in *WatchedInput) (*struct{}, error) {
+	Register(reg, Operation{Operation: mark, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable}, func(ctx context.Context, in *WatchedInput) (*struct{}, error) {
 		return reg.setWatched(ctx, in, true)
 	})
 
 	unmark := humaOp(http.MethodDelete, Prefix+"/watched/{id}", "unmarkWatched", "watch",
 		"Mark an item unwatched for the acting profile; a season or series clears every episode. Clears the watched state and resume position and keeps watch history. Plays at or before the cutoff the server chooses when this request runs no longer count as watched.")
 	unmark.DefaultStatus = http.StatusNoContent
-	Register(reg, Operation{Operation: unmark, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable, Origins: grantedProfileState}, func(ctx context.Context, in *WatchedInput) (*struct{}, error) {
+	Register(reg, Operation{Operation: unmark, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable}, func(ctx context.Context, in *WatchedInput) (*struct{}, error) {
 		return reg.setWatched(ctx, in, false)
 	})
-
-	patch := humaOp(http.MethodPatch, Prefix+"/watched", "patchWatched", "watch",
-		"Atomically mark up to 100 movies, episodes, audiobooks, seasons or series watched and/or unwatched for the acting profile in one transaction. Seasons and series in unwatched may cover at most 10,000 distinct episodes, including those without files. Both lists together may target at most 5,000 items after expansion. Exceeding either limit, overlapping targets and ebooks are rejected with 422 before any write.")
-	patch.DefaultStatus = http.StatusNoContent
-	Register(reg, Operation{Operation: patch, Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNonRetryable, Origins: grantedProfileState}, reg.patchWatched)
 }
 
 // getWatchState accepts an episode under its series' library. A series (not
@@ -344,7 +388,7 @@ func (reg *Registry) getWatchState(ctx context.Context, in *WatchDetailInput) (*
 	opts.ImageSize, opts.ImageWidths = art.Size, art.Widths
 	filter, err := reg.deps.Watch.ContextAccessFilter(ctx, opts)
 	if err != nil {
-		return nil, NewProblem(TypeInternalError, "An unexpected error occurred.")
+		return nil, NewProblem(TypeInternalError, "An unexpected error occurred.").withCause(err)
 	}
 	detail, err := readWithLibraryFallback(filter, func(f catalogpkg.AccessFilter) (*catalogpkg.WatchDetail, error) {
 		return reg.deps.Watch.WatchDetail(ctx, claims.UserID, profileFrom(ctx), string(in.ID), f)
@@ -352,7 +396,70 @@ func (reg *Registry) getWatchState(ctx context.Context, in *WatchDetailInput) (*
 	if err != nil {
 		return nil, watchDetailProblem(err)
 	}
-	return &WatchDetailOutput{Body: watchDetailOf(detail)}, nil
+	// The eligibility read that discovery performs also feeds
+	// has_virtual_source, independent of whether discovery is enabled or its
+	// budget expired: a leaf answer names whether the item carries persisted
+	// virtual candidates even when nothing new is discovered this read.
+	var virtualSource *bool
+	if detail != nil {
+		discovered, hasVirtualSource := reg.discoverDetailVersions(ctx, detail.ContentID, detail.Type, filter, "watch_detail", preplayDiscoveryWatchBudget)
+		if hasVirtualSource {
+			source := hasVirtualSource
+			virtualSource = &source
+		}
+		if discovered {
+			refreshed, refreshErr := reg.deps.Watch.WatchDetail(ctx, claims.UserID, profileFrom(ctx), string(in.ID), filter)
+			if refreshErr == nil && refreshed != nil {
+				detail = refreshed
+			} else {
+				slog.WarnContext(ctx, "pre-play version discovery detail reload failed", "component", "apiv2", "item_id", in.ID, "trigger", "watch_detail")
+			}
+		}
+	}
+	// Native clients never declare a file_id on this read, so the
+	// selected-file hook warmed nothing. Warm the rows the answer lists,
+	// exactly as the catalog leaf detail read does.
+	reg.warmWatchDetailVirtualVersions(ctx, detail, filter)
+	body := watchDetailOf(detail)
+	body.HasVirtualSource = virtualSource
+	body.IndexerReleases = reg.indexerReleasesFor(ctx, string(in.ID))
+	return &WatchDetailOutput{Body: body}, nil
+}
+
+// indexerReleasesFor reads the persisted indexer releases for the item through
+// the optional seam. A nil or failing provider yields an empty (never null)
+// list so the watch detail is unaffected when the feature is unwired.
+func (reg *Registry) indexerReleasesFor(ctx context.Context, contentID string) []WatchIndexerRelease {
+	provider := reg.deps.IndexerReleases
+	if provider == nil {
+		return []WatchIndexerRelease{}
+	}
+	views, err := provider.IndexerReleasesForWatch(ctx, contentID)
+	if err != nil {
+		return []WatchIndexerRelease{}
+	}
+	return watchIndexerReleasesOf(views)
+}
+
+func watchIndexerReleasesOf(views []handlers.IndexerReleaseView) []WatchIndexerRelease {
+	out := make([]WatchIndexerRelease, 0, len(views))
+	for _, view := range views {
+		out = append(out, WatchIndexerRelease{
+			ReleaseID:     view.ReleaseID,
+			Title:         view.Title,
+			Resolution:    view.Resolution,
+			CodecVideo:    view.CodecVideo,
+			CodecAudio:    view.CodecAudio,
+			HDR:           view.HDR,
+			SizeBytes:     view.SizeBytes,
+			Indexer:       view.Indexer,
+			PublishedAt:   instantPtr(view.PublishedAt),
+			FormatScore:   view.FormatScore,
+			Protocol:      view.Protocol,
+			DownloadState: view.DownloadState,
+		})
+	}
+	return out
 }
 
 // watchDetailProblem maps a watch detail error to its problem: a target that
@@ -384,91 +491,12 @@ func (reg *Registry) setWatched(ctx context.Context, in *WatchedInput, played bo
 	}
 	filter, err := reg.deps.Watch.ContextAccessFilter(ctx, handlers.AccessFilterOptions{})
 	if err != nil {
-		return nil, NewProblem(TypeInternalError, "An unexpected error occurred.")
+		return nil, NewProblem(TypeInternalError, "An unexpected error occurred.").withCause(err)
 	}
 	if _, err := reg.deps.Watch.SetWatchedState(ctx, userID, profileID, string(in.ID), played, played, filter); err != nil {
 		return nil, serviceProblem(err)
 	}
 	return nil, nil
-}
-
-func (reg *Registry) patchWatched(ctx context.Context, in *PatchWatchedInput) (*struct{}, error) {
-	if reg.deps.Watch == nil {
-		return nil, unavailable("watch")
-	}
-	userID, profileID, p := viewerIdentity(ctx)
-	if p != nil {
-		return nil, p
-	}
-	watchedIDs, unwatchedIDs, valErr := validatePatchWatchedBody(in.Body.Watched, in.Body.Unwatched)
-	if valErr != nil {
-		return nil, valErr
-	}
-	filter, err := reg.deps.Watch.ContextAccessFilter(ctx, handlers.AccessFilterOptions{})
-	if err != nil {
-		return nil, NewProblem(TypeInternalError, "An unexpected error occurred.")
-	}
-	if err := reg.deps.Watch.ApplyWatchedBatch(ctx, userID, profileID, watchedIDs, unwatchedIDs, filter); err != nil {
-		return nil, watchTargetProblem(err, locationBody)
-	}
-	return nil, nil
-}
-
-const watchBatchErrEmptyItemID = "Item ID must not be empty."
-
-func validatePatchWatchedBody(watched, unwatched []ID) ([]string, []string, *Problem) {
-	total := len(watched) + len(unwatched)
-	if total == 0 {
-		return nil, nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").
-			WithErrors(ProblemError{Location: locationBody, Code: codeInvalid, Detail: "Provide at least one item in watched or unwatched."})
-	}
-	if total > handlers.MaxWatchedBatchTargets {
-		return nil, nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").
-			WithErrors(ProblemError{Location: locationBody, Code: codeInvalid, Detail: "Combined watched and unwatched targets must not exceed 100."})
-	}
-
-	var errs []ProblemError
-	watchedSet := make(map[string]struct{}, len(watched))
-	watchedOut := make([]string, 0, len(watched))
-	for i, raw := range watched {
-		id := strings.TrimSpace(string(raw))
-		loc := "body.watched[" + strconv.Itoa(i) + "]"
-		if id == "" {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: watchBatchErrEmptyItemID})
-			continue
-		}
-		if _, dup := watchedSet[id]; dup {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: "Duplicate item ID in watched."})
-			continue
-		}
-		watchedSet[id] = struct{}{}
-		watchedOut = append(watchedOut, id)
-	}
-
-	unwatchedSet := make(map[string]struct{}, len(unwatched))
-	unwatchedOut := make([]string, 0, len(unwatched))
-	for i, raw := range unwatched {
-		id := strings.TrimSpace(string(raw))
-		loc := "body.unwatched[" + strconv.Itoa(i) + "]"
-		if id == "" {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: watchBatchErrEmptyItemID})
-			continue
-		}
-		if _, dup := unwatchedSet[id]; dup {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: "Duplicate item ID in unwatched."})
-			continue
-		}
-		if _, overlap := watchedSet[id]; overlap {
-			errs = append(errs, ProblemError{Location: loc, Code: codeInvalid, Detail: "Item ID cannot appear in both watched and unwatched."})
-			continue
-		}
-		unwatchedSet[id] = struct{}{}
-		unwatchedOut = append(unwatchedOut, id)
-	}
-	if len(errs) > 0 {
-		return nil, nil, NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").WithErrors(errs...)
-	}
-	return watchedOut, unwatchedOut, nil
 }
 
 func watchDetailOf(d *catalogpkg.WatchDetail) WatchDetail {
@@ -480,6 +508,7 @@ func watchDetailOf(d *catalogpkg.WatchDetail) WatchDetail {
 		Overview:                   d.Overview,
 		Versions:                   watchVersionsOf(d.Versions),
 		PlaybackVariants:           watchVariantsOf(d.PlaybackVariants),
+		VirtualRanking:             watchVirtualRankingOf(d.VirtualRanking),
 		Subtitles:                  make([]WatchSubtitle, 0, len(d.Subtitles)),
 		Intro:                      watchMarkerOf(d.Intro),
 		Credits:                    watchMarkerOf(d.Credits),
@@ -488,8 +517,6 @@ func watchDetailOf(d *catalogpkg.WatchDetail) WatchDetail {
 		UserData:                   watchUserDataOf(d.UserData),
 		SeriesID:                   d.SeriesID,
 		SeriesTitle:                d.SeriesTitle,
-		EpisodeLabels:              d.EpisodeLabels,
-		AirDate:                    watchAirDate(d),
 		SeasonNumber:               d.SeasonNumber,
 		EpisodeNumber:              d.EpisodeNumber,
 		EffectiveVersionResolution: d.EffectiveVersionResolution,
@@ -531,6 +558,20 @@ func watchVersionsOf(vs []catalogpkg.FileVersion) []WatchFileVersion {
 	return out
 }
 
+func watchInstantPtr(t *time.Time) *Instant {
+	if t == nil {
+		return nil
+	}
+	i := NewInstant(*t)
+	return &i
+}
+func watchSourceMismatchOf(v *catalogpkg.VersionSourceMismatch) *WatchSourceMismatch {
+	if v == nil {
+		return nil
+	}
+	return &WatchSourceMismatch{ServedBytes: v.ServedBytes, DeclaredBytes: v.DeclaredBytes}
+}
+
 func watchVersionOf(v catalogpkg.FileVersion) WatchFileVersion {
 	out := WatchFileVersion{
 		FileID:                   idOfInt(v.FileID),
@@ -544,6 +585,8 @@ func watchVersionOf(v catalogpkg.FileVersion) WatchFileVersion {
 		FileSize:                 v.FileSize,
 		DurationSeconds:          v.Duration,
 		Bitrate:                  v.Bitrate,
+		FormatScore:              v.FormatScore,
+		MatchedFormats:           v.MatchedFormats,
 		AddedAt:                  NewInstant(v.AddedAt),
 		EditionRaw:               v.EditionRaw,
 		EditionKey:               v.EditionKey,
@@ -555,6 +598,10 @@ func watchVersionOf(v catalogpkg.FileVersion) WatchFileVersion {
 		MultiEpisodeEnd:          v.MultiEpisodeEnd,
 		EffectiveAudioTrackIndex: v.EffectiveAudioTrackIndex,
 		EffectiveAudioLanguage:   v.EffectiveAudioLanguage,
+		Failed:                   v.Failed,
+		Available:                v.Available,
+		SourceMismatch:           watchSourceMismatchOf(v.SourceMismatch),
+		ProbedAt:                 watchInstantPtr(v.ProbedAt),
 		Intro:                    watchMarkerOf(v.Intro),
 		Credits:                  watchMarkerOf(v.Credits),
 		Recap:                    watchMarkerOf(v.Recap),
@@ -569,7 +616,7 @@ func watchVersionOf(v catalogpkg.FileVersion) WatchFileVersion {
 		out.AudioTracks = append(out.AudioTracks, WatchAudioTrack{Title: t.Title, EmbeddedTitle: t.EmbeddedTitle, Language: t.Language, Codec: t.Codec, Profile: t.Profile, Layout: t.Layout, Channels: t.Channels, Bitrate: t.Bitrate, SampleRate: t.SampleRate, BitDepth: t.BitDepth, Default: t.Default})
 	}
 	for _, t := range v.SubtitleTracks {
-		out.SubtitleTracks = append(out.SubtitleTracks, WatchSubtitleTrack{Index: t.Index, Language: t.Language, Codec: t.Codec, Title: t.Title, EmbeddedTitle: t.EmbeddedTitle, Resolution: t.Resolution, Forced: t.Forced, Default: t.Default, HearingImpaired: t.HearingImpaired, External: t.External, FileName: t.FileName})
+		out.SubtitleTracks = append(out.SubtitleTracks, WatchSubtitleTrack{Index: t.Index, Language: t.Language, Codec: t.Codec, Title: t.Title, EmbeddedTitle: t.EmbeddedTitle, Resolution: t.Resolution, Forced: t.Forced, Default: t.Default, HearingImpaired: t.HearingImpaired, External: t.External, FileName: t.FileName, PathKey: t.PathKey})
 	}
 	for _, c := range v.Chapters {
 		out.Chapters = append(out.Chapters, WatchChapter{Index: c.Index, Title: c.Title, StartSeconds: c.StartSeconds, EndSeconds: c.EndSeconds, Source: c.Source, ThumbnailURL: c.ThumbnailURL, ThumbnailThumbhash: c.ThumbnailThumbhash})
@@ -603,6 +650,28 @@ func watchVariantsOf(vs []catalogpkg.PlaybackVariant) []WatchPlaybackVariant {
 			VariantID: v.VariantID, EditionRaw: v.EditionRaw, EditionKey: v.EditionKey, PresentationKind: v.PresentationKind,
 			PresentationGroupKey: v.PresentationGroupKey, PartCount: v.PartCount, TotalDurationSeconds: v.TotalDuration,
 			DefaultFileID: optionalIDOfInt(v.DefaultFileID), Parts: parts,
+			VirtualRanking: watchVirtualRankingOf(v.VirtualRanking),
+		})
+	}
+	return out
+}
+
+// watchVirtualRankingOf maps the catalog ranking projection onto the wire type.
+// A nil projection (local content, no ranking source) stays nil so the
+// virtual_ranking member is omitted.
+func watchVirtualRankingOf(r *catalogpkg.VirtualRanking) *WatchVirtualRanking {
+	if r == nil {
+		return nil
+	}
+	out := &WatchVirtualRanking{
+		ProfileLabel: r.ProfileLabel,
+		Source:       r.Source,
+		Criteria:     make([]WatchSortCriterion, 0, len(r.Criteria)),
+	}
+	for _, criterion := range r.Criteria {
+		out.Criteria = append(out.Criteria, WatchSortCriterion{
+			Attribute: criterion.Attribute,
+			Direction: criterion.Direction,
 		})
 	}
 	return out
@@ -656,15 +725,5 @@ type WatchService interface {
 	ContextAccessFilter(ctx context.Context, opts handlers.AccessFilterOptions) (catalogpkg.AccessFilter, error)
 	WatchDetail(ctx context.Context, userID int, profileID, contentID string, filter catalogpkg.AccessFilter) (*catalogpkg.WatchDetail, error)
 	SetWatchedState(ctx context.Context, userID int, profileID, contentID string, played, recordRewatch bool, filter catalogpkg.AccessFilter) (handlers.WatchedStateView, error)
-	ApplyWatchedBatch(ctx context.Context, userID int, profileID string, watchedIDs, unwatchedIDs []string, filter catalogpkg.AccessFilter) error
 	ClearResumePosition(ctx context.Context, userID int, profileID, contentID string, filter catalogpkg.AccessFilter) error
-}
-
-// watchAirDate is the episode's air date, sent only for a date-labeled series:
-// a numbered episode's player shows its numbers.
-func watchAirDate(d *catalogpkg.WatchDetail) *string {
-	if d.EpisodeLabels == "" {
-		return nil
-	}
-	return datePtr(d.AirDate)
 }

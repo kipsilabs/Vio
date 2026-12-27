@@ -1,53 +1,23 @@
 package abs
 
 import (
-	"context"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 )
 
-// SignIn is one live sign-in of an ABS user: the refresh token a client
-// holds, which Audiobookshelf keeps as a session row.
-type SignIn struct {
-	ID string
-	// CreatedAt is when the token was issued, by the sign-in or its last
-	// refresh; UpdatedAt when the sign-in was last used.
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	// Current marks the sign-in the request's access token came from.
-	Current bool
-}
-
-// SignInStore lists and ends an ABS user's sign-ins. The token store
-// implements it; without it /api/me/sessions lists none.
-type SignInStore interface {
-	// ListSignIns returns the live sign-ins of (userID, profileID), most
-	// recently used first, marking the one the access token currentJTI was
-	// issued with.
-	ListSignIns(ctx context.Context, userID, profileID, currentJTI string) ([]SignIn, error)
-	// EndSignIn revokes the sign-in id of (userID, profileID) and the access
-	// tokens issued with it, and reports whether there was one.
-	EndSignIn(ctx context.Context, userID, profileID, id string) (bool, error)
-}
-
-// signInJSON is one entry of GET /api/me/sessions.
+// signInJSON is one of the caller's sign-ins on the wire.
 type signInJSON struct {
-	ID         string  `json:"id"`
-	IPAddress  *string `json:"ipAddress"`
-	UserAgent  *string `json:"userAgent"`
-	DeviceInfo any     `json:"deviceInfo"`
-	CreatedAt  int64   `json:"createdAt"`
-	UpdatedAt  int64   `json:"updatedAt"`
-	Current    bool    `json:"current"`
+	ID        int64 `json:"id"`
+	CreatedAt int64 `json:"createdAt"`
+	UpdatedAt int64 `json:"updatedAt"`
+	Current   bool  `json:"current"`
 }
 
-// signInsJSON is the GET /api/me/sessions page.
-type signInsJSON struct {
+// signInsBody is the page GET /me/sessions answers.
+type signInsBody struct {
 	Total        int          `json:"total"`
 	NumPages     int          `json:"numPages"`
 	Page         int          `json:"page"`
@@ -55,35 +25,29 @@ type signInsJSON struct {
 	Sessions     []signInJSON `json:"sessions"`
 }
 
-// handleMySessions — GET /api/me/sessions (MeController.getSessions): the
-// caller's live sign-ins, paged by page and itemsPerPage (10 by default).
-// Silo records no client address or user agent for a sign-in, so ipAddress,
-// userAgent and deviceInfo are null.
+// handleMySessions — GET /me/sessions
+// MeController.getSessions: the caller's device sign-ins, newest first, with
+// the one this token belongs to marked current. A token store without the
+// sign-in read answers an empty page, as a server with no sessions would.
 func (h *Handler) handleMySessions(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
-		unauthorized(w)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	q := r.URL.Query()
-	// toNumber: a missing parameter takes the default.
-	num := func(key string, fallback float64) float64 {
-		if !q.Has(key) {
-			return fallback
-		}
-		return jsToNumber(q.Get(key), fallback)
+	itemsPerPage, page := readPagedQuery(r, 10)
+	store, ok := h.deps.TokenStore.(SignInStore)
+	if !ok {
+		writeJSON(w, http.StatusOK, signInsBody{Sessions: []signInJSON{}, ItemsPerPage: itemsPerPage, Page: page})
+		return
 	}
-	page := clampJSInt(num("page", 0), 0, 0, math.MaxInt32)
-	perPage := clampJSInt(num("itemsPerPage", 10), 10, 1, 1000)
-	var all []SignIn
-	if store, ok := h.deps.TokenStore.(SignInStore); ok {
-		var err error
-		if all, err = store.ListSignIns(r.Context(), a.UserID, a.ProfileID, a.JTI); err != nil {
-			absError(w, r, http.StatusInternalServerError, "list sign-ins", err)
-			return
-		}
+	all, err := store.ListSignIns(r.Context(), a.UserID, a.ProfileID, a.JTI)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs list sessions failed", "component", "audiobooks", "err", err, "user", a.UserID)
+		http.Error(w, "sessions unavailable", http.StatusInternalServerError)
+		return
 	}
-	start, end := pageBounds(len(all), perPage, page)
+	start, end := pageBounds(len(all), itemsPerPage, page)
 	sessions := make([]signInJSON, 0, end-start)
 	for _, s := range all[start:end] {
 		sessions = append(sessions, signInJSON{
@@ -93,53 +57,64 @@ func (h *Handler) handleMySessions(w http.ResponseWriter, r *http.Request) {
 			Current:   s.Current,
 		})
 	}
-	writeJSON(w, http.StatusOK, signInsJSON{
+	numPages := 0
+	if itemsPerPage > 0 {
+		numPages = (len(all) + itemsPerPage - 1) / itemsPerPage
+	}
+	writeJSON(w, http.StatusOK, signInsBody{
 		Total:        len(all),
-		NumPages:     pageCount(len(all), perPage),
+		NumPages:     numPages,
 		Page:         page,
-		ItemsPerPage: perPage,
+		ItemsPerPage: itemsPerPage,
 		Sessions:     sessions,
 	})
 }
 
-// handleDeleteMySession — DELETE /api/me/sessions/{id}
-// (MeController.deleteSession): ends one of the caller's sign-ins, 400 for an
-// id that is not one of Silo's, 404 for one the caller does not have.
+// pageBounds clamps one page's slice of total rows.
+func pageBounds(total, perPage, page int) (int, int) {
+	if perPage <= 0 {
+		return 0, total
+	}
+	start := page * perPage
+	if start > total {
+		start = total
+	}
+	end := start + perPage
+	if end > total {
+		end = total
+	}
+	return start, end
+}
+
+// handleDeleteMySession — DELETE /me/sessions/{id}
+// MeController.deleteSession: ends one of the caller's sign-ins, its tokens
+// included. 400 for an id that is not one of Silo's, 404 for one the caller
+// does not have.
 func (h *Handler) handleDeleteMySession(w http.ResponseWriter, r *http.Request) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
-		unauthorized(w)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	id := chi.URLParam(r, "id")
-	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 {
-		writeABSStatus(w, http.StatusBadRequest)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid session id", http.StatusBadRequest)
 		return
 	}
-	var (
-		ended    bool
-		familyID string
-		err      error
-	)
-	if fstore, ok := h.deps.TokenStore.(SignInFamilyStore); ok {
-		ended, familyID, err = fstore.EndSignInFamily(r.Context(), a.UserID, a.ProfileID, id)
-	} else if store, ok := h.deps.TokenStore.(SignInStore); ok {
-		ended, err = store.EndSignIn(r.Context(), a.UserID, a.ProfileID, id)
-	} else {
-		writeABSStatus(w, http.StatusNotFound)
+	store, ok := h.deps.TokenStore.(SignInStore)
+	if !ok {
+		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	ended, err := store.EndSignIn(r.Context(), a.UserID, a.ProfileID, id)
 	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "end sign-in", err)
+		slog.ErrorContext(r.Context(), "abs end session failed", "component", "audiobooks", "err", err, "user", a.UserID, "session", id)
+		http.Error(w, "session end failed", http.StatusInternalServerError)
 		return
 	}
 	if !ended {
-		writeABSStatus(w, http.StatusNotFound)
+		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
-	if familyID != "" {
-		h.closeAndTeardownFamilySessions(r.Context(), a.UserID, a.ProfileID, familyID, "abs_end_sign_in")
-	}
-	slog.InfoContext(r.Context(), "abs sign-in ended by its user", "component", "audiobooks", "user", a.UserID, "sign_in", id)
-	writeABSOK(w)
+	writeJSON(w, http.StatusOK, map[string]any{absKeySuccess: true})
 }

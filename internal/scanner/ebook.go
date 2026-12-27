@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,26 +58,6 @@ type parsedEbook struct {
 	Genres      []string
 	PageCount   int
 	Cover       *parsedEbookCover
-	// WorkIDs are the work ids the file, its info files or its name give.
-	WorkIDs map[string]string
-	// read is the read of the info source and info what its files say, already
-	// applied to the fields above; last is the read applied before this one, if
-	// any.
-	read bookInfoRead
-	info bookInfo
-	last *storedBookInfo
-}
-
-// said is what all the book's files say: its fields as one bookInfo.
-func (b *parsedEbook) said() bookInfo {
-	info := bookInfo{
-		Title: b.Title, Authors: b.Authors, Description: b.Description, Publisher: b.Publisher, Year: b.Year,
-		Language: b.Language, ISBN: b.ISBN, Series: b.Series, SeriesIndex: b.SeriesIndex, Genres: b.Genres, WorkIDs: b.WorkIDs,
-	}
-	if !b.PublishedAt.IsZero() {
-		info.Date = b.PublishedAt.UTC().Format(time.DateOnly)
-	}
-	return info
 }
 
 type parsedEbookCover struct {
@@ -123,23 +102,110 @@ func parseEbookFile(path string) (book parsedEbook, err error) {
 	default:
 		err = fmt.Errorf("unsupported ebook format: %s", filepath.Ext(path))
 	}
+	if err == nil {
+		if sidecarPath := ebookOPFSidecarPath(path); sidecarPath != "" {
+			sidecar, sidecarErr := parseEbookOPFSidecar(sidecarPath)
+			if sidecarErr != nil {
+				return book, sidecarErr
+			}
+			applyEbookSidecarMetadata(&book, sidecar)
+		}
+	}
 	book.sanitize()
 	return book, err
 }
 
-// applyInfo puts what the book's info files say over what is embedded in the
-// file. A value they leave empty keeps the embedded one.
-func (b *parsedEbook) applyInfo(info bookInfo) {
-	b.info = info
-	embedded := b.said()
-	embedded.Authors = slices.DeleteFunc(slices.Clone(embedded.Authors), isCalibreUnknown)
-	embedded.normalize()
-	info.fill(embedded)
-	b.Title, b.Authors, b.Description, b.Publisher = info.Title, info.Authors, info.Description, info.Publisher
-	b.Language, b.ISBN, b.Series, b.SeriesIndex = info.Language, info.ISBN, info.Series, info.SeriesIndex
-	b.Genres, b.WorkIDs = info.Genres, info.WorkIDs
-	if published, ok := parseEbookDate(info.Date); ok {
-		b.PublishedAt, b.Year = published, published.Year()
+func ebookOPFSidecarPath(ebookPath string) string {
+	candidate := filepath.Join(filepath.Dir(ebookPath), ebookTitleFromPath(ebookPath)+".opf")
+	info, err := fspath.Lstat(candidate)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return ""
+	}
+	return candidate
+}
+
+func parseEbookOPFSidecar(sidecarPath string) (parsedEbook, error) {
+	var book parsedEbook
+	leafInfo, err := fspath.Lstat(sidecarPath)
+	if err != nil {
+		return book, fmt.Errorf("stat ebook OPF sidecar %s: %w", sidecarPath, err)
+	}
+	if !leafInfo.Mode().IsRegular() {
+		return book, fmt.Errorf("ebook OPF sidecar is not a regular file: %s", sidecarPath)
+	}
+	file, err := fspath.Open(sidecarPath)
+	if err != nil {
+		return book, fmt.Errorf("open ebook OPF sidecar %s: %w", sidecarPath, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return book, fmt.Errorf("stat ebook OPF sidecar %s: %w", sidecarPath, err)
+	}
+	// Close the symlink-swap window: os.Open follows symlinks, so a leaf swapped
+	// to a symlink between the Lstat above and this Open would be followed to its
+	// target. Reject unless the opened handle is the exact file Lstat inspected,
+	// so metadata can never be ingested from outside the library root.
+	if !fspath.SameFile(leafInfo, info) {
+		return book, fmt.Errorf("ebook OPF sidecar is not a regular file: %s", sidecarPath)
+	}
+	if info.Size() > maxEPUBMetadataEntrySize {
+		return book, fmt.Errorf("ebook OPF sidecar too large: %s", sidecarPath)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxEPUBMetadataEntrySize+1))
+	if err != nil {
+		return book, fmt.Errorf("read ebook OPF sidecar %s: %w", sidecarPath, err)
+	}
+	if len(data) > maxEPUBMetadataEntrySize {
+		return book, fmt.Errorf("ebook OPF sidecar too large: %s", sidecarPath)
+	}
+	if err := parseEPUBOPFMetadata(data, &book); err != nil {
+		return book, fmt.Errorf("parse ebook OPF sidecar %s: %w", sidecarPath, err)
+	}
+	book.sanitize()
+	return book, nil
+}
+
+func applyEbookSidecarMetadata(book *parsedEbook, sidecar parsedEbook) {
+	if book == nil {
+		return
+	}
+	if sidecar.Title != "" {
+		book.Title = sidecar.Title
+	}
+	if len(sidecar.Authors) > 0 {
+		book.Authors = append([]string(nil), sidecar.Authors...)
+	}
+	if sidecar.Description != "" {
+		book.Description = sidecar.Description
+	}
+	if sidecar.Publisher != "" {
+		book.Publisher = sidecar.Publisher
+	}
+	if !sidecar.PublishedAt.IsZero() {
+		book.PublishedAt = sidecar.PublishedAt
+	}
+	if sidecar.Year > 0 {
+		book.Year = sidecar.Year
+	}
+	if sidecar.Language != "" {
+		book.Language = sidecar.Language
+	}
+	if sidecar.ISBN != "" {
+		book.ISBN = sidecar.ISBN
+	}
+	if sidecar.Series != "" {
+		book.Series = sidecar.Series
+	}
+	if sidecar.SeriesIndex != "" {
+		book.SeriesIndex = sidecar.SeriesIndex
+	}
+	if len(sidecar.Genres) > 0 {
+		book.Genres = append([]string(nil), sidecar.Genres...)
+	}
+	if sidecar.PageCount > 0 {
+		book.PageCount = sidecar.PageCount
 	}
 }
 
@@ -149,7 +215,7 @@ func parseEbookPDF(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	head, tail, err := readPDFMetadataWindows(file)
 	if err != nil {
@@ -373,7 +439,7 @@ func parseEbookEPUB(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	container, err := readEPUBZipEntry(&reader.Reader, "META-INF/container.xml")
 	if err != nil {
@@ -402,7 +468,7 @@ func parseEbookFB2(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	// Mirror the .fbz entry cap so a plain .fb2 cannot stream unbounded
 	// bytes through the XML decoder.
 	info, err := file.Stat()
@@ -421,7 +487,7 @@ func parseEbookFBZ(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	for _, file := range reader.File {
 		if !strings.HasSuffix(strings.ToLower(file.Name), ".fb2") {
@@ -446,7 +512,7 @@ func parseEbookCBZ(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	var coverPage *zip.File
 	var coverKey string
@@ -477,7 +543,7 @@ const maxMOBIHeaderScanSize = 256 * 1024
 // MOBI/AZW/AZW3 share the Palm Database (PDB) container: a PDB header, a record
 // offset list, then record 0 holding the PalmDOC header (16 bytes), the MOBI
 // header, and the optional EXTH metadata block. parseEbookMOBI extracts the
-// title, authors, and ISBN that Calibre and most tools write into EXTH, so these
+// title, authors, and ISBN that Caliber and most tools write into EXTH, so these
 // formats no longer fall back to the filename with no author or identifier.
 func parseEbookMOBI(path string) (parsedEbook, error) {
 	book := parsedEbook{Format: strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")}
@@ -485,7 +551,7 @@ func parseEbookMOBI(path string) (parsedEbook, error) {
 	if err != nil {
 		return book, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	header := make([]byte, maxMOBIHeaderScanSize)
 	n, err := io.ReadFull(file, header)
@@ -711,7 +777,7 @@ func readArchiveImageCover(file *zip.File) (*parsedEbookCover, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer entry.Close()
+	defer func() { _ = entry.Close() }()
 	data, err := io.ReadAll(io.LimitReader(entry, maxEPUBMetadataEntrySize+1))
 	if err != nil {
 		return nil, err
@@ -872,40 +938,11 @@ func findPDFInfoValue(data []byte, key string) (string, bool) {
 	return "", false
 }
 
-func newEbookXMLDecoder(data []byte) *xml.Decoder {
-	decoder := xml.NewDecoder(&xmlAttributeLimiter{text: bytes.NewReader(normalizeEbookXMLVersion(data))})
-	decoder.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
-		text, err := ebookXMLCharsetReader(charset, input)
-		return &xmlAttributeLimiter{text: text}, err
-	}
-	return decoder
-}
-
-// xmlAttributeLimiter fails at an element with more attributes than any document
-// needs. A decoder builds all of them before it hands the element out.
-type xmlAttributeLimiter struct {
-	text       io.Reader
-	attributes int // since the last "<"
-}
-
-func (l *xmlAttributeLimiter) Read(p []byte) (int, error) {
-	n, err := l.text.Read(p)
-	for _, b := range p[:n] {
-		switch b {
-		case '<':
-			l.attributes = 0
-		case '=':
-			l.attributes++
-		}
-		if l.attributes > maxBookInfoEntries {
-			return 0, fmt.Errorf("more than %d attributes", maxBookInfoEntries)
-		}
-	}
-	return n, err
-}
-
 func decodeEbookXML(data []byte, v any) error {
-	return newEbookXMLDecoder(data).Decode(v)
+	data = normalizeEbookXMLVersion(data)
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder.CharsetReader = ebookXMLCharsetReader
+	return decoder.Decode(v)
 }
 
 func normalizeEbookXMLVersion(data []byte) []byte {
@@ -1075,9 +1112,7 @@ func splitPDFKeywords(value string) []string {
 
 func parsePDFDate(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, "D:") {
-		value = strings.TrimPrefix(value, "D:")
-	}
+	value = strings.TrimPrefix(value, "D:")
 	value = strings.TrimSuffix(value, "Z")
 	if len(value) >= 14 {
 		if t, err := time.Parse("20060102150405", value[:14]); err == nil && t.Year() > 0 {
@@ -1138,27 +1173,35 @@ func epubOPFPath(container []byte) (string, error) {
 }
 
 func parseEPUBOPFMetadata(opf []byte, book *parsedEbook) error {
-	var parsed opfPackage
-	if err := xml.NewTokenDecoder(&opfMetadataLimiter{decoder: newEbookXMLDecoder(opf)}).Decode(&parsed); err != nil {
+	var parsed struct {
+		Metadata struct {
+			Titles       []string `xml:"title"`
+			Creators     []string `xml:"creator"`
+			Identifiers  []string `xml:"identifier"`
+			Publisher    string   `xml:"publisher"`
+			Dates        []string `xml:"date"`
+			Language     string   `xml:"language"`
+			Subjects     []string `xml:"subject"`
+			Descriptions []string `xml:"description"`
+			Meta         []struct {
+				Name     string `xml:"name,attr"`
+				Property string `xml:"property,attr"`
+				Content  string `xml:"content,attr"`
+				Value    string `xml:",chardata"`
+			} `xml:"meta"`
+		} `xml:"metadata"`
+	}
+	if err := decodeEbookXML(opf, &parsed); err != nil {
 		return err
 	}
-	last := func(values []string) string {
-		if len(values) == 0 {
-			return ""
-		}
-		return values[len(values)-1]
-	}
 	book.Title = firstNonEmpty(parsed.Metadata.Titles...)
-	for _, creator := range parsed.Metadata.Creators {
-		book.Authors = append(book.Authors, creator.Name)
-	}
-	book.Publisher = last(parsed.Metadata.Publishers)
-	book.Language = last(parsed.Metadata.Languages)
+	book.Authors = append(book.Authors, parsed.Metadata.Creators...)
+	book.Publisher = parsed.Metadata.Publisher
+	book.Language = parsed.Metadata.Language
 	book.Genres = append(book.Genres, parsed.Metadata.Subjects...)
 	book.Description = firstNonEmpty(parsed.Metadata.Descriptions...)
-	book.WorkIDs = opfWorkIDs(parsed.Metadata.Identifiers)
 	for _, identifier := range parsed.Metadata.Identifiers {
-		if isbn := normalizeEbookISBN(identifier.Value); isbn != "" {
+		if isbn := normalizeEbookISBN(identifier); isbn != "" {
 			book.ISBN = isbn
 			break
 		}
@@ -1171,14 +1214,16 @@ func parseEPUBOPFMetadata(opf []byte, book *parsedEbook) error {
 		}
 	}
 	for _, meta := range parsed.Metadata.Meta {
-		switch meta.key() {
-		case "calibre:series", "belongs-to-collection":
-			book.Series = meta.value()
-		case "calibre:series_index", "group-position":
-			book.SeriesIndex = meta.value()
-		case "calibre:isbn", "isbn", "schema:isbn":
+		name := strings.ToLower(strings.TrimSpace(firstNonEmpty(meta.Name, meta.Property)))
+		value := strings.TrimSpace(firstNonEmpty(meta.Content, meta.Value))
+		switch name {
+		case "caliber:series", "belongs-to-collection":
+			book.Series = value
+		case "caliber:series_index", "group-position":
+			book.SeriesIndex = value
+		case "caliber:isbn", "isbn", "schema:isbn":
 			if book.ISBN == "" {
-				book.ISBN = normalizeEbookISBN(meta.value())
+				book.ISBN = normalizeEbookISBN(value)
 			}
 		}
 	}
@@ -1328,17 +1373,11 @@ func ebookImageContentType(name string) string {
 	}
 }
 
-// parseEbookDate reads a published date: a day, month or year, or a day with
-// the time Calibre writes after it. Calibre writes 0101-01-01 for no date, and
-// PostgreSQL has no year 0.
 func parseEbookDate(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
-	if len(value) > len("2006-01-02") && value[len("2006-01-02")] == 'T' {
-		value = value[:len("2006-01-02")]
-	}
 	for _, layout := range []string{"2006-01-02", "2006-01", "2006"} {
 		if t, err := time.Parse(layout, value); err == nil {
-			return t, t.Year() > 0 && value != "0101-01-01"
+			return t, true
 		}
 	}
 	return time.Time{}, false

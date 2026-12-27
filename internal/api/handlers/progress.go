@@ -2,26 +2,38 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
+	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/clientclock"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
 )
 
 const syncProgressStatusError = "error"
 
+// parseClientEventTime parses an RFC3339 client event time. Malformed values
+// are an error the caller must reject: treating them as "now" would let a
+// stale offline event win LWW as a fresh server-time write.
+func parseClientEventTime(s string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
 // ProgressLibraryLookup resolves which progress items belong to a library.
 type ProgressLibraryLookup interface {
 	GetItemsInFolder(ctx context.Context, contentIDs []string, folderID int) (map[string]bool, error)
-	FilterProgressWriteIDs(ctx context.Context, ids []string, scope access.Scope) (map[string]bool, error)
-	FilterListedContentIDs(ctx context.Context, ids []string, scope access.Scope) (map[string]bool, error)
 	// FilterAccessibleContentIDs returns the subset of contentIDs the viewer
 	// may access given their library scope and content-rating ceiling.
 	FilterAccessibleContentIDs(ctx context.Context, contentIDs []string, allowedFolderIDs, disabledFolderIDs []int, limits access.MaturityLimits) (map[string]bool, error)
@@ -35,15 +47,13 @@ type ProgressEpisodeLookup interface {
 
 // ProgressHandler handles watch progress and sync endpoints.
 type ProgressHandler struct {
-	storeProvider   userstore.UserStoreProvider
-	LibraryLookup   ProgressLibraryLookup
-	EpisodeLookup   ProgressEpisodeLookup
-	SettingsRepo    PlaybackSettingsReader
-	EventsHub       *evt.Hub
-	signalsNotifier SignalsChangedNotifier
-	// CompletionObserver hears about each item a write marks watched; it
-	// takes a finished movie off the watchlist. Optional.
-	CompletionObserver watchstate.CompletionObserver
+	storeProvider      userstore.UserStoreProvider
+	LibraryLookup      ProgressLibraryLookup
+	EpisodeLookup      ProgressEpisodeLookup
+	EpisodeAliasLookup watchstate.EpisodeAliasLookup
+	SettingsRepo       PlaybackSettingsReader
+	EventsHub          *evt.Hub
+	signalsNotifier    SignalsChangedNotifier
 }
 
 // NewProgressHandler creates a new ProgressHandler.
@@ -59,6 +69,34 @@ func (h *ProgressHandler) SetSignalsChangedNotifier(notifier SignalsChangedNotif
 
 // --- Request/Response types ---
 
+type progressEntryResponse struct {
+	MediaItemID     string  `json:"media_item_id"`
+	PositionSeconds float64 `json:"position_seconds"`
+	DurationSeconds float64 `json:"duration_seconds"`
+	Completed       bool    `json:"completed"`
+	UpdatedAt       string  `json:"updated_at"`
+}
+
+type progressListResponse struct {
+	Progress []progressEntryResponse `json:"progress"`
+	// NextCursor is the opaque server token to resume a ?since= delta from.
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+type syncProgressItem struct {
+	MediaItemID    string  `json:"media_item_id"`
+	Position       float64 `json:"position"`
+	Duration       float64 `json:"duration"`
+	ForceOverwrite bool    `json:"force_overwrite"`
+	// UpdatedAt is the client EVENT time (RFC3339) for an offline-queued item.
+	// The server clamps it to now+skew and uses it only as the LWW key.
+	UpdatedAt *string `json:"updated_at,omitempty"`
+}
+
+type syncProgressRequest struct {
+	Items []syncProgressItem `json:"items"`
+}
+
 type syncProgressResultItem struct {
 	FailureStatus int    `json:"-"`
 	MediaItemID   string `json:"media_item_id"`
@@ -66,7 +104,68 @@ type syncProgressResultItem struct {
 	Error         string `json:"error,omitempty"`
 }
 
+type syncProgressResponse struct {
+	Results []syncProgressResultItem `json:"results"`
+}
+
 // --- Handler methods ---
+
+// HandleListProgress handles GET /progress?status=in_progress&limit=20&offset=0.
+func (h *ProgressHandler) HandleListProgress(w http.ResponseWriter, r *http.Request) {
+	userID := apimw.GetUserID(r.Context())
+	profileID := apimw.GetProfileID(r.Context())
+
+	store, err := h.storeProvider.ForUser(r.Context(), userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to access user store")
+		return
+	}
+
+	status := r.URL.Query().Get("status")
+	since := r.URL.Query().Get("since")
+	limit, offset := parsePagination(r)
+	libraryID, err := parseLibraryIDParam(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid library_id")
+		return
+	}
+
+	// A ?since= cursor switches to server-ordered delta delivery (rows changed
+	// elsewhere since the cursor), immune to client clock skew. Absent since →
+	// today's status/pagination listing.
+	var entries []userstore.WatchProgress
+	var nextCursor string
+	if since != "" {
+		entries, nextCursor, err = store.ListProgressSince(r.Context(), profileID, since)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list progress")
+			return
+		}
+		entries, err = h.filterProgress(r.Context(), entries, libraryID, false)
+	} else {
+		entries, err = h.listProgressFrom(r.Context(), store, profileID, ProgressQuery{Status: status, LibraryID: libraryID, Limit: limit, Offset: offset})
+	}
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+
+	resp := progressListResponse{
+		Progress:   make([]progressEntryResponse, 0, len(entries)),
+		NextCursor: nextCursor,
+	}
+	for _, e := range entries {
+		resp.Progress = append(resp.Progress, progressEntryResponse{
+			MediaItemID:     e.MediaItemID,
+			PositionSeconds: e.PositionSeconds,
+			DurationSeconds: e.DurationSeconds,
+			Completed:       e.Completed,
+			UpdatedAt:       e.UpdatedAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, resp)
+}
 
 // ProgressQuery is the status listing's filter and window.
 type ProgressQuery struct {
@@ -159,14 +258,14 @@ func (h *ProgressHandler) filterProgress(ctx context.Context, entries []userstor
 	// client fans out per-item detail fetches that 404: a dead Continue
 	// Watching tile it cannot clear. That covers items outside a restricted
 	// profile's scope (e.g. an XXX title) and, with everyViewer, removed
-	// titles: deleting an item leaves its progress rows behind. Bootstrap pages
-	// use the same listing rule. Uploads use the detail access rule.
+	// titles: deleting an item leaves its progress rows behind. The v2 sync
+	// and bootstrap paths check every viewer the same way.
 	scope, ok := access.GetScope(ctx)
 	if everyViewer || (ok && (scope.AllowedLibraryIDs != nil || len(scope.DisabledLibraryIDs) > 0 || scope.Active())) {
 		if h.LibraryLookup == nil {
 			return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to apply access filter")
 		}
-		entries, err = filterProgressEntriesByAccess(ctx, entries, scope, h.LibraryLookup, everyViewer)
+		entries, err = filterProgressEntriesByAccess(ctx, entries, scope, h.LibraryLookup)
 		if err != nil {
 			return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to apply access filter")
 		}
@@ -182,6 +281,20 @@ func (h *ProgressHandler) filterProgress(ctx context.Context, entries []userstor
 		}
 	}
 	return entries, nil
+}
+
+func parseLibraryIDParam(r *http.Request) (int, error) {
+	raw := r.URL.Query().Get("library_id")
+	if raw == "" {
+		return 0, nil
+	}
+
+	libraryID, err := strconv.Atoi(raw)
+	if err != nil || libraryID <= 0 {
+		return 0, strconv.ErrSyntax
+	}
+
+	return libraryID, nil
 }
 
 // progressContentIDs collects the media item IDs from a progress slice.
@@ -231,25 +344,58 @@ func filterProgressEntriesByAccess(
 	entries []userstore.WatchProgress,
 	scope access.Scope,
 	lookup ProgressLibraryLookup,
-	listed bool,
 ) ([]userstore.WatchProgress, error) {
 	if len(entries) == 0 {
 		return entries, nil
 	}
 
-	ids := progressContentIDs(entries)
-	var accessible map[string]bool
-	var err error
-	if listed {
-		accessible, err = lookup.FilterListedContentIDs(ctx, ids, scope)
-	} else {
-		accessible, err = lookup.FilterAccessibleContentIDs(ctx, ids, scope.AllowedLibraryIDs, scope.DisabledLibraryIDs, scope.MaturityLimits)
-	}
+	accessible, err := lookup.FilterAccessibleContentIDs(ctx, progressContentIDs(entries), scope.AllowedLibraryIDs, scope.DisabledLibraryIDs, scope.MaturityLimits)
 	if err != nil {
 		return nil, err
 	}
 
 	return keepAccessibleEntries(entries, accessible), nil
+}
+
+// HandleSyncProgress handles POST /sync/progress.
+// It accepts a batch of progress updates and returns per-item results.
+func (h *ProgressHandler) HandleSyncProgress(w http.ResponseWriter, r *http.Request) {
+	userID := apimw.GetUserID(r.Context())
+	profileID := apimw.GetProfileID(r.Context())
+
+	var req syncProgressRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
+		return
+	}
+
+	if len(req.Items) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "At least one progress item is required")
+		return
+	}
+
+	// The wire string is parsed here so a malformed one keeps its v1 per-item
+	// answer; the seam takes the parsed event time.
+	updates := make([]ProgressSyncUpdate, 0, len(req.Items))
+	for _, item := range req.Items {
+		update := ProgressSyncUpdate{MediaItemID: item.MediaItemID, Position: item.Position, Duration: item.Duration, ForceOverwrite: item.ForceOverwrite}
+		if item.UpdatedAt != nil {
+			client, parseErr := parseClientEventTime(*item.UpdatedAt)
+			if parseErr != nil {
+				update.invalidUpdatedAt = true
+			} else {
+				update.UpdatedAt = &client
+			}
+		}
+		updates = append(updates, update)
+	}
+
+	results, err := h.SyncProgress(r.Context(), userID, profileID, updates)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, syncProgressResponse{Results: results})
 }
 
 // ProgressSyncUpdate is one progress write of a sync batch.
@@ -281,11 +427,24 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to access user store")
 	}
 
+	// Resolve every target to its canonical episode before access checks and
+	// writes. A client's cached alias id must not create progress under the
+	// hidden identity canonical reads ignore. A failed resolution is a
+	// retryable per-item error, never a silent write to the submitted id.
+	canonicalIDs := make([]string, len(updates))
+	resolveErrors := make([]error, len(updates))
+	for i, item := range updates {
+		if strings.TrimSpace(item.MediaItemID) == "" {
+			continue
+		}
+		canonicalIDs[i], resolveErrors[i] = watchstate.CanonicalEpisodeTarget(ctx, h.EpisodeAliasLookup, item.MediaItemID)
+	}
+
 	// Resolve visibility before writes using the same viewer scope as progress reads.
 	var checkedIDs []string
-	for _, item := range updates {
-		if item.CheckAccess {
-			checkedIDs = append(checkedIDs, item.MediaItemID)
+	for i, item := range updates {
+		if item.CheckAccess && resolveErrors[i] == nil && canonicalIDs[i] != "" {
+			checkedIDs = append(checkedIDs, canonicalIDs[i])
 		}
 	}
 	var accessible map[string]bool
@@ -297,44 +456,26 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 		if !ok {
 			return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Viewer access is unavailable")
 		}
-		// Bind the detail check to the profile receiving this batch.
-		scope.UserID, scope.ProfileID = userID, profileID
-		accessible, err = h.LibraryLookup.FilterProgressWriteIDs(ctx, checkedIDs, scope)
+		accessible, err = h.LibraryLookup.FilterAccessibleContentIDs(ctx, checkedIDs, scope.AllowedLibraryIDs, scope.DisabledLibraryIDs, scope.MaturityLimits)
 		if err != nil {
 			return nil, apiError(http.StatusServiceUnavailable, "unavailable", "Catalog access is unavailable")
 		}
 	}
 	thresholds := userstore.ThresholdsFromSettings(ctx, h.SettingsRepo)
 
-	// The progress a write replaces tells whether it turns the item watched and
-	// whether it can change recommendations. One read for the batch: a device
-	// that was offline sends up to 100 items.
-	itemIDs := make([]string, len(updates))
-	for i, item := range updates {
-		itemIDs[i] = item.MediaItemID
-	}
-	progress, progressErr := store.ListProgressByMediaItems(ctx, profileID, itemIDs)
-	if progressErr != nil {
-		slog.WarnContext(ctx, "read progress before sync", "component", "api", "profile_id", profileID, "error", progressErr)
-	}
-	if progress == nil {
-		progress = make(map[string]userstore.WatchProgress, len(updates))
-	}
-
 	results := make([]syncProgressResultItem, 0, len(updates))
 	hadSuccessfulUpdate := false
-	signalsChanged := false
-	var newlyWatched []string
 
-	for _, item := range updates {
+	for i, item := range updates {
 		result := syncProgressResultItem{
 			MediaItemID: item.MediaItemID,
 		}
-
-		if item.CheckAccess && !accessible[item.MediaItemID] {
+		if resolveErrors[i] != nil {
+			slog.WarnContext(ctx, "failed to resolve canonical episode for progress sync", "component", "api",
+				"profile_id", profileID, "media_item_id", item.MediaItemID, "error", resolveErrors[i])
 			result.Status = syncProgressStatusError
-			result.Error = "catalog item not found"
-			result.FailureStatus = http.StatusNotFound
+			result.Error = "catalog item lookup failed"
+			result.FailureStatus = http.StatusServiceUnavailable
 			results = append(results, result)
 			continue
 		}
@@ -350,12 +491,16 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 			results = append(results, result)
 			continue
 		}
+		canonicalID := canonicalIDs[i]
+		if item.CheckAccess && !accessible[canonicalID] {
+			result.Status = syncProgressStatusError
+			result.Error = "catalog item not found"
+			result.FailureStatus = http.StatusNotFound
+			results = append(results, result)
+			continue
+		}
 
-		pos, watched, skip := userstore.ResolveProgressState(item.Position, item.Duration, thresholds)
-		now := time.Now()
-		eventAt := now
 		var updateErr error
-		applied := !skip
 		switch {
 		case item.UpdatedAt != nil:
 			// Offline-queued event: clamp the client event time and merge
@@ -363,24 +508,27 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 			// stamped server-side; completion still comes from the threshold logic,
 			// never the timestamp alone.
 			client := item.UpdatedAt.UTC()
-			eventAt = clientclock.Clamp(client, now)
+			now := time.Now()
+			eventAt := clientclock.Clamp(client, now)
 			if !client.IsZero() && clientclock.TooFarAhead(client, now) {
 				slog.WarnContext(ctx, "clamped future-dated progress event time", "component", "api",
 					"profile_id", profileID, "media_item_id", item.MediaItemID)
 			}
+			pos, completed, skip := userstore.ResolveProgressState(item.Position, item.Duration, thresholds)
 			if !skip {
-				applied, updateErr = store.SetProgressIfNewer(ctx, profileID, item.MediaItemID, pos, item.Duration, watched, eventAt)
-				if updateErr == nil && !applied && watched {
+				var applied bool
+				applied, updateErr = store.SetProgressIfNewer(ctx, profileID, canonicalID, pos, item.Duration, completed, eventAt)
+				if updateErr == nil && !applied && completed {
 					// Another device has newer progress. Its position stays,
 					// but finishing the item still counts: the client drops the
 					// event on success, and nothing else records it.
-					applied, updateErr = store.LatchCompletion(ctx, profileID, item.MediaItemID, eventAt)
+					_, updateErr = store.LatchCompletion(ctx, profileID, canonicalID, eventAt)
 				}
 			}
 		case item.ForceOverwrite:
-			updateErr = store.SetProgress(ctx, profileID, item.MediaItemID, item.Position, item.Duration, thresholds)
+			updateErr = store.SetProgress(ctx, profileID, canonicalID, item.Position, item.Duration, thresholds)
 		default:
-			updateErr = store.UpdateProgress(ctx, profileID, item.MediaItemID, item.Position, item.Duration, thresholds)
+			updateErr = store.UpdateProgress(ctx, profileID, canonicalID, item.Position, item.Duration, thresholds)
 		}
 
 		if updateErr != nil {
@@ -389,41 +537,13 @@ func (h *ProgressHandler) SyncProgress(ctx context.Context, userID int, profileI
 		} else {
 			result.Status = "ok"
 			hadSuccessfulUpdate = true
-			if applied {
-				before := progress[item.MediaItemID]
-				after := userstore.WatchProgress{
-					PositionSeconds: pos,
-					DurationSeconds: item.Duration,
-					Completed:       watched || before.Completed, // a position never unwatches
-					UpdatedAt:       eventAt.Format(time.RFC3339Nano),
-				}
-				// Only a write that turns the item watched reports the watch: a
-				// retried final snapshot must not take a re-added movie off the
-				// watchlist again.
-				if after.Completed && !before.Completed && h.CompletionObserver != nil {
-					newlyWatched = append(newlyWatched, item.MediaItemID)
-				}
-				if progressErr != nil || recommendations.ProgressChangesSignals(before, after, now) {
-					signalsChanged = true
-				}
-				progress[item.MediaItemID] = after // the batch can hold the item again
-			}
 		}
 
 		results = append(results, result)
 	}
-	// One report for the batch, so the observer looks up its items together.
-	if len(newlyWatched) > 0 {
-		h.CompletionObserver.HandleWatchedCompleted(ctx, userID, profileID, newlyWatched)
-	}
 
-	// Players save their position here every few seconds. Rebuilding the
-	// profile's recommendations costs far more than the save, so only a write
-	// that can change them asks for it.
-	if signalsChanged {
-		notifySignalsChanged(ctx, h.signalsNotifier, userID, profileID)
-	}
 	if hadSuccessfulUpdate {
+		notifySignalsChanged(ctx, h.signalsNotifier, userID, profileID)
 		var published, checked []string
 		for i, item := range updates {
 			if item.CheckAccess && results[i].Status != "ok" {

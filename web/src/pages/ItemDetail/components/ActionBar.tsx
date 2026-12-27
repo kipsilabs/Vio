@@ -61,16 +61,25 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { buildPlaybackHistoryHref } from "@/lib/mediaNavigation";
-import type { FileVersion, PlaybackVariant } from "@/api/types";
+import type { FileVersion, PlaybackVariant, WatchDetail } from "@/api/types";
 import { canReportIssues, type IssueTarget, type IssueTargetKind } from "@/api/v2/issues";
 import { ReportProblemDialog } from "@/components/issues/ReportProblemDialog";
 import { useIssueStatus } from "@/hooks/queries/issues";
 import {
   fetchWatchDetail,
+  useWatchDetail,
   type RedetectMarkersKind,
   type RefreshItemMetadataMode,
 } from "@/hooks/queries/items";
 import { itemKeys } from "@/hooks/queries/keys";
+import {
+  mergePlaybackInventory,
+  usePlaybackInventoryMirror,
+} from "@/player/playbackInventoryMirror";
+import {
+  PROVISIONAL_INVENTORY_POLL_MS,
+  PROVISIONAL_INVENTORY_TIMEOUT_MS,
+} from "@/player/utils/inventoryProvenance";
 import { useIntentPrefetch } from "@/hooks/useIntentPrefetch";
 import type {
   PlayerSubtitleTrackSignature,
@@ -348,6 +357,20 @@ function withoutFileSpecificPicks<
   };
 }
 
+/**
+ * Whether the selected row's inventory is still waiting for the server's answer.
+ */
+function selectedInventoryPending(
+  watch: WatchDetail | undefined,
+  selectedVersion: FileVersion | null | undefined,
+): boolean {
+  const fileId = selectedVersion?.file_id;
+  if (fileId == null) return false;
+  if (selectedVersion?.probed_at) return false;
+  const row = watch?.versions?.find((version) => version.file_id === fileId);
+  return !row?.probed_at;
+}
+
 export default function ActionBar({
   compactMobile = false,
   contentId,
@@ -578,6 +601,104 @@ export default function ActionBar({
     ]);
   }, [playHref, queryClient, selectedVersion?.file_id]);
   const playIntentHandlers = useIntentPrefetch(playHref ?? null, prefetchPlayback, "intent");
+
+  // How long the selected row's inventory read keeps polling after a selection.
+  const inventoryPollWindow = useRef<{ fileId: number | null; deadline: number }>({
+    fileId: null,
+    deadline: 0,
+  });
+  // Read the selected file's watch detail and use its current audio/subtitle lists
+  // for the pre-play menus, so the media page offers the same tracks as the player.
+  const { data: selectedWatch, refetch: refetchSelectedWatch } = useWatchDetail(
+    contentId,
+    selectedVersion?.file_id,
+    undefined,
+    {
+      enabled: !!contentId && !!selectedVersion,
+      staleTime: 0,
+      refetchInterval: (query) => {
+        const fileId = selectedVersion?.file_id ?? null;
+        if (fileId == null || selectedVersion?.probed_at) return false;
+        if (inventoryPollWindow.current.fileId !== fileId) {
+          inventoryPollWindow.current = {
+            fileId,
+            deadline: Date.now() + PROVISIONAL_INVENTORY_TIMEOUT_MS,
+          };
+        }
+        if (!selectedInventoryPending(query.state.data, selectedVersion)) return false;
+        return Date.now() < inventoryPollWindow.current.deadline
+          ? PROVISIONAL_INVENTORY_POLL_MS
+          : false;
+      },
+    },
+  );
+  const playerInventory = usePlaybackInventoryMirror(selectedVersion?.file_id);
+  const selectedWatchVersion = useMemo(
+    () =>
+      selectedVersion
+        ? selectedWatch?.versions?.find((version) => version.file_id === selectedVersion.file_id)
+        : undefined,
+    [selectedVersion, selectedWatch],
+  );
+  const isWatchProbed = Boolean(selectedWatchVersion?.probed_at);
+  const isCatalogProbed = Boolean(selectedVersion?.probed_at);
+  const probed = isWatchProbed || isCatalogProbed;
+  const selectedVersionWithTracks = useMemo(() => {
+    if (!selectedVersion) return null;
+    if (!selectedWatchVersion) {
+      return mergePlaybackInventory(selectedVersion, playerInventory, {
+        audioProbed: isCatalogProbed,
+        subtitlesProbed: isCatalogProbed,
+      });
+    }
+    if (isWatchProbed) {
+      return mergePlaybackInventory(
+        {
+          ...selectedVersion,
+          audio_tracks: selectedWatchVersion.audio_tracks ?? [],
+          subtitle_tracks: selectedWatchVersion.subtitle_tracks ?? [],
+        },
+        playerInventory,
+        { audioProbed: true, subtitlesProbed: true },
+      );
+    }
+    if (isCatalogProbed) {
+      return mergePlaybackInventory(
+        {
+          ...selectedVersion,
+          audio_tracks: selectedVersion.audio_tracks ?? [],
+          subtitle_tracks: selectedVersion.subtitle_tracks ?? [],
+        },
+        playerInventory,
+        { audioProbed: true, subtitlesProbed: true },
+      );
+    }
+    return mergePlaybackInventory(
+      {
+        ...selectedVersion,
+        audio_tracks:
+          (selectedWatchVersion.audio_tracks?.length ?? 0) > 0
+            ? selectedWatchVersion.audio_tracks
+            : selectedVersion.audio_tracks,
+        subtitle_tracks:
+          (selectedWatchVersion.subtitle_tracks?.length ?? 0) > 0
+            ? selectedWatchVersion.subtitle_tracks
+            : selectedVersion.subtitle_tracks,
+      },
+      playerInventory,
+    );
+  }, [isCatalogProbed, isWatchProbed, playerInventory, selectedVersion, selectedWatchVersion]);
+  const audioRows = selectedVersionWithTracks?.audio_tracks ?? [];
+  const subtitleRows = selectedVersionWithTracks?.subtitle_tracks ?? [];
+  const audioRowsProbed = probed || playerInventory?.audioVerified === true;
+  const subtitleRowsProbed = probed || playerInventory?.subtitleVerified === true;
+  const audioInventoryDeclared = audioRows.length > 0 && !audioRowsProbed;
+  const subtitleInventoryDeclared = subtitleRows.length > 0 && !subtitleRowsProbed;
+  const audioInventoryProvisional = audioRows.length === 0 && !audioRowsProbed;
+  const subtitleInventoryProvisional = subtitleRows.length === 0 && !subtitleRowsProbed;
+  const handleRetryInventory = useCallback(() => {
+    void refetchSelectedWatch();
+  }, [refetchSelectedWatch]);
 
   const handleResumePlayback = () => {
     if (!playHref) return;
@@ -1516,18 +1637,21 @@ export default function ActionBar({
               versionPicked={versionPicked}
             />
           )}
-          {selectedVersion && (selectedVersion.audio_tracks?.length ?? 0) > 0 && (
+          {selectedVersionWithTracks && (audioRows.length > 0 || audioInventoryProvisional) && (
             <AudioTracksPopover
-              version={selectedVersion}
+              version={selectedVersionWithTracks}
               selectionMode={audioSelectionMode}
               explicitTrackIndex={explicitAudioTrackIndex}
+              inventoryProvisional={audioInventoryProvisional}
+              inventoryDeclared={audioInventoryDeclared}
+              onRetryInventory={handleRetryInventory}
               onSelectTrack={onSelectAudioTrack}
               onResetSelection={onResetAudioSelection}
             />
           )}
-          {selectedVersion && (
+          {selectedVersionWithTracks && (
             <SubtitlesPopover
-              version={selectedVersion}
+              version={selectedVersionWithTracks}
               selectionMode={prePlaySubtitleMode}
               explicitSelection={explicitSubtitleSelection}
               preferredSubtitleLanguage={preferredSubtitleLanguage}
@@ -1537,6 +1661,9 @@ export default function ActionBar({
               activeAudioTrackIndex={
                 audioSelectionMode === "explicit" ? explicitAudioTrackIndex : null
               }
+              inventoryProvisional={subtitleInventoryProvisional}
+              inventoryDeclared={subtitleInventoryDeclared}
+              onRetryInventory={handleRetryInventory}
               onSelectSubtitle={onSelectSubtitle}
               onSelectSubtitleOff={onSelectSubtitleOff}
               onResetSelection={onResetSubtitleSelection}

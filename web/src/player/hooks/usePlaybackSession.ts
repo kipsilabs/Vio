@@ -2418,7 +2418,6 @@ export function usePlaybackSession(
     },
     [
       allowAlternateVersions,
-      partyPreparation,
       clientCapabilities,
       clientPlaybackContext,
       config,

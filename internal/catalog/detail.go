@@ -4140,6 +4140,10 @@ func (s *DetailService) newWatchDetail(
 	if len(args) > 1 {
 		aliases, _ = args[1].(EditionAliases)
 	}
+	var scores map[int]VirtualCandidateScore
+	if s.virtualScoreSource != nil && len(files) > 0 {
+		scores = s.scoreVirtualCandidates(ctx, contentID, files)
+	}
 	versions, playbackVariants, subtitles, intro, credits, recap, preview := s.buildPlaybackInfo(
 		ctx,
 		files,
@@ -4147,6 +4151,7 @@ func (s *DetailService) newWatchDetail(
 		audioPreferenceContentID,
 		item,
 		aliases,
+		scores,
 	)
 	sortVideoVersions(contentType, versions)
 	detail := &WatchDetail{
@@ -4677,11 +4682,15 @@ func (s *DetailService) buildPlaybackInfo(
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
 	var item *models.MediaItem
 	var aliases EditionAliases
+	var candidateScores map[int]VirtualCandidateScore
 	if len(args) > 0 {
 		item, _ = args[0].(*models.MediaItem)
 	}
 	if len(args) > 1 {
 		aliases, _ = args[1].(EditionAliases)
+	}
+	if len(args) > 2 {
+		candidateScores, _ = args[2].(map[int]VirtualCandidateScore)
 	}
 	// Resolve the request-invariant audio preferences once; a multi-track item
 	// would otherwise re-query the profile/preference rows for every file.
@@ -4689,7 +4698,7 @@ func (s *DetailService) buildPlaybackInfo(
 	if item != nil {
 		audio.withOriginalLanguage(item.OriginalLanguage)
 	}
-	return s.buildPlaybackInfoWith(ctx, files, filter, audio, s.trickplay, true, aliases)
+	return s.buildPlaybackInfoWithOptions(ctx, files, filter, audio, s.trickplay, playbackInfoOptions{markerPreviews: true, candidateScores: candidateScores}, aliases)
 }
 
 // buildPlaybackInfoWith is buildPlaybackInfo with a caller-owned audio
@@ -4701,6 +4710,7 @@ type playbackInfoOptions struct {
 	skipChapters         bool
 	skipMarkers          bool
 	skipAudioPreferences bool
+	candidateScores      map[int]VirtualCandidateScore
 }
 
 func (s *DetailService) buildPlaybackInfoWith(
@@ -4724,10 +4734,26 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 	opts playbackInfoOptions,
 	aliases EditionAliases,
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
+	// Collapse byte-identical duplicate catalog rows before projecting versions:
+	// duplicate virtual rows for one release share candidate URIs/neutral keys
+	// and would otherwise list the same release more than once (and let a later
+	// serve pick the wrong sibling). A probed copy is preferred and an unprobed
+	// placeholder is kept only when no probed copy exists.
+	files = collapseDuplicateVirtualVersionFiles(files)
+
 	versions := make([]FileVersion, 0, len(files))
 	subtitleSet := make(map[string]SubtitleInfo)
 	var firstIntro, firstCredits, firstRecap, firstPreview *Marker
 
+	// Runtime fallbacks are request-invariant too. Every file in one call shares
+	// one item (movies, extras) and, for episode versions, one episode, so a
+	// multi-version item used to pay a fresh GetByID per version when its files
+	// carried no duration. Memoize within the call so each distinct ID costs one
+	// lookup; the zero value also records "looked up, no runtime" so a failed or
+	// empty lookup is not retried per file. Keys are the raw IDs, so a caller
+	// that ever mixes episodes still resolves each one correctly.
+	episodeDuration := make(map[string]int)
+	itemDuration := make(map[string]int)
 	for _, f := range files {
 		if f == nil {
 			continue
@@ -4739,6 +4765,32 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 			effectiveAudioTrackIndex = intPtr(effectiveAudioSelection.Index)
 			effectiveAudioLanguage = effectiveAudioSelection.Language
 		}
+		fileDuration := f.Duration
+		if fileDuration <= 0 && f.EpisodeID != "" && s.episodeRepo != nil {
+			if cached, ok := episodeDuration[f.EpisodeID]; ok {
+				fileDuration = cached
+			} else {
+				duration := 0
+				if ep, epErr := s.episodeRepo.GetByID(ctx, f.EpisodeID); epErr == nil && ep != nil && ep.Runtime > 0 {
+					duration = ep.Runtime * 60
+				}
+				episodeDuration[f.EpisodeID] = duration
+				fileDuration = duration
+			}
+		}
+		if fileDuration <= 0 && f.ContentID != "" && s.itemRepo != nil {
+			if cached, ok := itemDuration[f.ContentID]; ok {
+				fileDuration = cached
+			} else {
+				duration := 0
+				if item, itemErr := s.itemRepo.GetByID(ctx, f.ContentID); itemErr == nil && item != nil && item.Runtime > 0 {
+					duration = item.Runtime * 60
+				}
+				itemDuration[f.ContentID] = duration
+				fileDuration = duration
+			}
+		}
+		audioTracks := ensureTrackLanguages(append([]models.AudioTrack(nil), f.AudioTracks...))
 		markers := extractFileVersionMarkers(f, opts.skipMarkers, &firstIntro, &firstCredits, &firstRecap, &firstPreview)
 		var previews []VersionMarkerPreview
 		if opts.markerPreviews && !opts.skipMarkers {
@@ -4750,10 +4802,11 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 		if !opts.skipChapters {
 			chapters = s.buildVersionChapters(ctx, f)
 		}
+		fileName := fspath.Display(filepath.Base(f.FilePath))
 		versions = append(versions, FileVersion{
 			FileID:                   f.ID,
 			LibraryID:                f.MediaFolderID,
-			FileName:                 fspath.Display(filepath.Base(f.FilePath)),
+			FileName:                 fileName,
 			FilePath:                 f.FilePath,
 			Resolution:               f.Resolution,
 			CodecVideo:               f.CodecVideo,
@@ -4761,11 +4814,14 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 			HDR:                      f.HDR,
 			Container:                f.Container,
 			FileSize:                 f.FileSize,
-			Duration:                 f.Duration,
+			Duration:                 fileDuration,
 			Bitrate:                  f.Bitrate,
 			AddedAt:                  f.CreatedAt,
 			EditionRaw:               f.EditionRaw,
 			EditionKey:               aliases.Key(f.EditionKey),
+			ReleaseName:              f.ReleaseName,
+			ReleaseGroup:             f.ReleaseGroup,
+			DisplayName:              versionDisplayName(f.ReleaseName, f.EditionRaw, fileName, f.Resolution, f.CodecVideo, f.CodecAudio, f.HDR, f.FileSize),
 			PresentationKind:         f.PresentationKind,
 			PresentationGroupKey:     f.PresentationGroupKey,
 			PresentationPartIndex:    f.PresentationPartIndex,
@@ -4774,8 +4830,12 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 			MultiEpisodeEnd:          f.MultiEpisodeEnd,
 			EffectiveAudioTrackIndex: effectiveAudioTrackIndex,
 			EffectiveAudioLanguage:   effectiveAudioLanguage,
+			Failed:                   f.FailedAt != nil,
+			FailedAt:                 f.FailedAt,
+			Available:                versionAvailability(f),
+			SourceMismatch:           s.versionSourceMismatchFor(f),
 			VideoTracks:              append([]models.VideoTrack(nil), f.VideoTracks...),
-			AudioTracks:              append([]models.AudioTrack(nil), f.AudioTracks...),
+			AudioTracks:              audioTracks,
 			SubtitleTracks:           buildVersionSubtitleTracks(f),
 			Chapters:                 chapters,
 			Intro:                    markers.intro,
@@ -4785,6 +4845,7 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 			MarkerSegments:           markers.segments,
 			MarkerPreviews:           previews,
 			Unreadable:               f.ProbeRejected(),
+			ProbedAt:                 f.ProbeUpdatedAt,
 		})
 		collectVersionSubtitleInfo(f, subtitleSet)
 	}
@@ -4794,6 +4855,10 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 		subtitles = append(subtitles, sub)
 	}
 
+	if len(opts.candidateScores) > 0 {
+		applyVirtualCandidateScores(versions, opts.candidateScores)
+		preserveProviderVersionOrder(versions)
+	}
 	s.markTrickplay(ctx, versions, availability)
 	variants := buildPlaybackVariants(versions, filter.SelectedFileID)
 	for i := range variants {
@@ -4807,7 +4872,7 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 		firstIntro, firstCredits, firstRecap, firstPreview,
 	)
 
-	return versions, variants, subtitles, intro, credits, recap, preview
+	return partitionPreparedVersions(versions), variants, subtitles, intro, credits, recap, preview
 }
 
 // SelectPlaybackMarkers picks the top-level intro, credits, recap, and preview
@@ -5154,6 +5219,30 @@ func sortFileVersions(versions []FileVersion) {
 		}
 		return a.FileSize > b.FileSize
 	})
+	preserveProviderVersionOrder(versions)
+}
+
+// preserveProviderVersionOrder reorders only provider rows, leaving local and
+// unlisted versions in their existing slots. Provider preferences must not
+// promote remote files over local files.
+func preserveProviderVersionOrder(versions []FileVersion) {
+	var ranked []FileVersion
+	for _, version := range versions {
+		if version.providerOrder != nil {
+			ranked = append(ranked, version)
+		}
+	}
+	if len(ranked) < 2 {
+		return
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return *ranked[i].providerOrder < *ranked[j].providerOrder })
+	next := 0
+	for i := range versions {
+		if versions[i].providerOrder != nil {
+			versions[i] = ranked[next]
+			next++
+		}
+	}
 }
 
 func chooseDefaultVariantVersion(versions []FileVersion, selectedFileID int) *FileVersion {

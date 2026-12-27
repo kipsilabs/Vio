@@ -648,7 +648,7 @@ function WatchPagePlayer({
       ),
     );
     setIndexerReleaseRows(detail.indexer_releases ?? []);
-  }, [awaitAdminJob, contentId, fileId, libraryId, queryClient, versionLiveness, versions]);
+  }, [awaitAdminJob, contentId, detailFileId, libraryId, queryClient, versionLiveness, versions]);
   const handleCancelRefresh = useCallback(async () => {
     await cancelVirtualCandidatesRefresh(contentId);
   }, [contentId]);

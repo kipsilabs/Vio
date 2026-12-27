@@ -22,7 +22,7 @@ func (h *OnboardingHandler) ReadOnboardingFlow(ctx context.Context, userID int, 
 	if profile == nil {
 		return onboarding.Flow{}, apiError(http.StatusNotFound, "not_found", "Profile not found")
 	}
-	return onboarding.FlowFor(ctx, h.gates, surface, profile.IsChild || profile.RequestsBlocked), nil
+	return onboarding.FlowFor(ctx, h.gates, surface, profile.IsChild), nil
 }
 
 type onboardingStore interface {

@@ -3,14 +3,7 @@ package audiobooks
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
 	"strconv"
-	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/auth"
@@ -18,130 +11,75 @@ import (
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
-// APIKeyLookup finds a Silo API key by its full bearer. *auth.APIKeyRepository
-// satisfies it.
-type APIKeyLookup interface {
+// ABSAPIKeyValidator and ABSAPIKeyUserLoader are the slices of the auth
+// repositories the ABS API-key authenticator reads.
+type ABSAPIKeyValidator interface {
 	GetByKey(ctx context.Context, key string) (*models.APIKey, error)
+	UpdateLastUsed(ctx context.Context, id int64) error
 }
 
-// ABSAPIKeyAuthenticator implements abs.APIKeyAuthenticator with Silo's API
-// keys. Only an unscoped account key signs in: scopes name native routes
-// only, so a scoped or profile-bound key is refused, as on the
-// Jellyfin-compatible surface. The key acts as its account's primary profile,
-// as an account key does on the native API, without that profile's PIN.
-// Every request reads the key and account again, so revoking the key or
-// disabling the account takes effect at once.
+type ABSAPIKeyUserLoader interface {
+	GetByID(ctx context.Context, id int) (*models.User, error)
+}
+
+// ABSAPIKeyAuthenticator lets an unscoped Silo account key sign in to the
+// Audiobookshelf-compatible listener, as AudioBooth's API-key sign-in expects.
+// The key acts as its account's primary profile without that profile's PIN.
 type ABSAPIKeyAuthenticator struct {
-	Keys   APIKeyLookup
-	Pool   *pgxpool.Pool
-	Stores userstore.UserStoreProvider
-	// LastUsed records each key's use, throttled; nil records nothing.
-	LastUsed *auth.APIKeyLastUsedTracker
+	keys   ABSAPIKeyValidator
+	users  ABSAPIKeyUserLoader
+	stores userstore.UserStoreProvider
 }
 
-var _ abs.APIKeyAuthenticator = (*ABSAPIKeyAuthenticator)(nil)
-
-// storesUsePool reports whether stores keeps every account's profiles in pool's
-// shared user_profiles table (Postgres backend), vs a separate backend such as
-// per-user SQLite files.
-func storesUsePool(stores userstore.UserStoreProvider, pool *pgxpool.Pool) bool {
-	if stores == nil {
-		return true
-	}
-	shared, ok := stores.(interface{ StoresAccountsIn(*pgxpool.Pool) bool })
-	return ok && shared.StoresAccountsIn(pool)
+func NewABSAPIKeyAuthenticator(keys ABSAPIKeyValidator, users ABSAPIKeyUserLoader, stores userstore.UserStoreProvider) *ABSAPIKeyAuthenticator {
+	return &ABSAPIKeyAuthenticator{keys: keys, users: users, stores: stores}
 }
 
-// primaryProfileFromProvider returns the primary profile ID of uid from stores,
-// ordered identically to the Postgres query (is_primary DESC, created_at, id).
-func primaryProfileFromProvider(ctx context.Context, stores userstore.UserStoreProvider, uid int) (string, error) {
-	store, err := stores.ForUser(ctx, uid)
-	if err != nil {
-		return "", fmt.Errorf("open user store: %w", err)
-	}
-	profiles, err := store.ListProfiles(ctx)
-	if err != nil {
-		return "", fmt.Errorf("list profiles: %w", err)
-	}
-	if len(profiles) == 0 {
-		return "", nil
-	}
-	ordered := slices.Clone(profiles)
-	slices.SortStableFunc(ordered, func(a, b userstore.Profile) int {
-		if a.IsPrimary != b.IsPrimary {
-			if a.IsPrimary {
-				return -1
-			}
-			return 1
-		}
-		if a.CreatedAt != b.CreatedAt {
-			return strings.Compare(a.CreatedAt, b.CreatedAt)
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return ordered[0].ID, nil
-}
-
-func parseProfileCreatedAt(raw string) (time.Time, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return time.Time{}, false
-	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
-}
-
-// AuthenticateAPIKey implements abs.APIKeyAuthenticator.
-func (a *ABSAPIKeyAuthenticator) AuthenticateAPIKey(ctx context.Context, key string) (abs.Principal, error) {
-	apiKey, err := a.Keys.GetByKey(ctx, key)
+// AuthenticateAPIKey resolves the account and primary profile an unscoped
+// account key acts as. Scoped and profile-bound keys, unknown keys and
+// disabled accounts are refused, as no API-key scope admits an
+// Audiobookshelf-compatible route.
+func (a *ABSAPIKeyAuthenticator) AuthenticateAPIKey(ctx context.Context, raw string) (abs.Principal, error) {
+	key, err := a.keys.GetByKey(ctx, raw)
 	if errors.Is(err, auth.ErrAPIKeyNotFound) {
 		return abs.Principal{}, abs.ErrAPIKeyRefused
 	}
 	if err != nil {
-		return abs.Principal{}, fmt.Errorf("abs api key: look up key: %w", err)
+		return abs.Principal{}, err
 	}
-	if apiKey == nil || apiKey.UserID <= 0 || len(apiKey.Scopes) > 0 || apiKey.ProfileID != "" {
+	if len(key.Scopes) > 0 || key.ProfileID != "" {
 		return abs.Principal{}, abs.ErrAPIKeyRefused
 	}
-	var (
-		enabled bool
-		profile *string
-	)
-	if storesUsePool(a.Stores, a.Pool) {
-		err = a.Pool.QueryRow(ctx, `
-			SELECT u.enabled,
-			       (SELECT id FROM user_profiles WHERE user_id = u.id
-			        ORDER BY is_primary DESC, created_at, id LIMIT 1)
-			FROM users u WHERE u.id = $1`, apiKey.UserID,
-		).Scan(&enabled, &profile)
-	} else {
-		err = a.Pool.QueryRow(ctx, `SELECT u.enabled FROM users u WHERE u.id = $1`, apiKey.UserID).Scan(&enabled)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	user, err := a.users.GetByID(ctx, key.UserID)
+	if errors.Is(err, auth.ErrNotFound) {
 		return abs.Principal{}, abs.ErrAPIKeyRefused
 	}
 	if err != nil {
-		return abs.Principal{}, fmt.Errorf("abs api key: read account %d: %w", apiKey.UserID, err)
+		return abs.Principal{}, err
 	}
-	if !enabled {
+	if user == nil || !user.Enabled {
 		return abs.Principal{}, abs.ErrAPIKeyRefused
 	}
-	principal := abs.Principal{UserID: strconv.Itoa(apiKey.UserID), APIKeyID: apiKey.ID}
-	if storesUsePool(a.Stores, a.Pool) {
-		if profile != nil {
-			principal.ProfileID = *profile
-		}
-	} else {
-		pid, perr := primaryProfileFromProvider(ctx, a.Stores, apiKey.UserID)
-		if perr != nil {
-			return abs.Principal{}, fmt.Errorf("abs api key: read profile %d: %w", apiKey.UserID, perr)
-		}
-		principal.ProfileID = pid
+	store, err := a.stores.ForUser(ctx, key.UserID)
+	if err != nil {
+		return abs.Principal{}, err
 	}
-	a.LastUsed.Touch(apiKey.ID)
-	return principal, nil
+	profiles, err := store.ListProfiles(ctx)
+	if err != nil {
+		return abs.Principal{}, err
+	}
+	primaryID := ""
+	for _, profile := range profiles {
+		if profile.IsPrimary {
+			primaryID = profile.ID
+			break
+		}
+	}
+	_ = a.keys.UpdateLastUsed(ctx, key.ID)
+	return abs.Principal{
+		UserID:      strconv.Itoa(key.UserID),
+		ProfileID:   primaryID,
+		DisplayName: user.Username,
+		APIKeyID:    key.ID,
+	}, nil
 }

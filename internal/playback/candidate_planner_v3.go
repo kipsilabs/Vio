@@ -26,15 +26,7 @@ type candidateV3 struct {
 type candidateRouteV3 int
 
 const (
-	// candidateSurroundBitstreamV3 is a copy-video HLS remux that converts a
-	// surround track the client would decode to PCM into E-AC-3 or AC-3 5.1
-	// its sink passes through (see surround_conversion_v3.go). It improves on
-	// the original file, so it comes first.
-	candidateSurroundBitstreamV3 candidateRouteV3 = iota
-	candidateOriginalV3
-	// Rank the web player's preferred native remuxes before the managed
-	// original, and both before the remaining remuxes and any DV strip.
-	candidateWebHDRV3
+	candidateOriginalV3 candidateRouteV3 = iota
 	candidateRemuxV3
 	candidateTranscodeV3
 )
@@ -81,8 +73,7 @@ const (
 // candidatePreferenceV3 orders candidates; each rule breaks the ties the rules
 // before it leave.
 var candidatePreferenceV3 = []func(a, b candidateV3) int{
-	// A surround bitstream remux, then the original file, then a copy remux,
-	// then an encode.
+	// The original file, then a copy remux, then an encode.
 	func(a, b candidateV3) int { return cmp.Compare(a.route, b.route) },
 	// Dolby Vision conversions before the copy, the copy before the strip,
 	// HEVC before H.264.
@@ -118,20 +109,22 @@ type candidatePlannerV3 struct {
 	file              *models.MediaFile
 	source            SourceDescriptorV3
 	capRequiresEncode bool
-	// serverCapBinds is set when the server's stream bitrate limit, not the
-	// request's own cap, is the one the request plans under.
-	serverCapBinds bool
-	video          videoFactsV3
+	video             videoFactsV3
 	// hlsAACMissing is set when an HLS copy remux needed an AAC conversion no
 	// HLS remux executor offers.
 	hlsAACMissing string
 	transcode     *transcodeSetupV3
 	transcodeStop *PlannerResultV3
+	// mkvQuirk records the Apple AVPlayer container correction when it fires.
+	mkvQuirk *AppliedQuirkV3
+	// sourcePreservingEncodeForced records that an encode took over a
+	// source-preserving quality, so the plan warns.
+	sourcePreservingEncodeForced bool
 }
 
-// PlanPlaybackV3 chooses a playable protocol-v3 route for one file from
+// PlanPlaybackCandidateV3 chooses a playable protocol-v3 route for one file from
 // source and client facts.
-func PlanPlaybackV3(input PlannerInputV3) PlannerResultV3 {
+func PlanPlaybackCandidateV3(input PlannerInputV3) PlannerResultV3 {
 	if input.RequestedFile == nil {
 		return terminalPlannerResultV3("source_unavailable", "The requested media source is unavailable.", false)
 	}
@@ -142,8 +135,12 @@ func PlanPlaybackV3(input PlannerInputV3) PlannerResultV3 {
 	if file.ProbeRejected() {
 		return terminalPlannerResultV3(TerminalSourceUnreadableV3, TerminalSourceUnreadableMessageV3, false)
 	}
-	// No route plays an audio track FFmpeg cannot decode; another track can.
-	if input.AudioTrackIndex >= 0 && input.AudioTrackIndex < len(file.AudioTracks) && !AudioTrackDecodable(file.AudioTracks, input.AudioTrackIndex, file.CodecAudio) {
+	// No route plays an audio track FFmpeg cannot decode; another track can. The
+	// verdict may only come from measurement: a row the provider re-declared
+	// without codec ids plans like its first play and answers a retryable
+	// transport cause instead.
+	if AudioCodecVerdictSupported(file) &&
+		input.AudioTrackIndex >= 0 && input.AudioTrackIndex < len(file.AudioTracks) && !AudioTrackDecodable(file.AudioTracks, input.AudioTrackIndex, file.CodecAudio) {
 		message := TerminalAudioTrackUndecodableMessageV3
 		if !AnyAudioTrackDecodable(file.AudioTracks, file.CodecAudio) {
 			message = TerminalNoDecodableAudioMessageV3
@@ -155,8 +152,23 @@ func PlanPlaybackV3(input PlannerInputV3) PlannerResultV3 {
 	}
 	p := &candidatePlannerV3{input: memoizeLookupsV3(input), file: file}
 	p.source = SourceDescriptorFromFileV3(file, input.AudioTrackIndex)
-	requestCapKbps := optionalValueV3(input.Request.BandwidthCapKbps)
-	p.serverCapBinds = input.ServerBitrateCapKbps > 0 && (requestCapKbps == 0 || input.ServerBitrateCapKbps <= requestCapKbps)
+	// Apple AVPlayer clients advertise "mkv" but cannot play raw Matroska over
+	// HTTP progressive. Correct the claim before container eligibility so the
+	// planner selects a remux route, and record the quirk on the plan.
+	if quirk, fired := appleAVPlayerMKVContainerFallback(p.source, p.input.Request); fired {
+		p.input.Request.Capabilities.Containers = filterContainersV3(p.input.Request.Capabilities.Containers, "mkv", "matroska")
+		p.mkvQuirk = quirk
+	}
+	// A Dolby Vision row whose base-layer facts the probe has not recorded yet
+	// cannot choose a DV route or a safe tone-map kind. That is unknown
+	// evidence, not proof the client cannot play it: report the retryable
+	// incompleteness so the caller's probe runs and the next plan can take the
+	// DV route this client is capable of.
+	if DVProvenancePendingV3(file, p.source) {
+		return terminalPlannerResultV3WithDetail("source_metadata_incomplete",
+			"The source is missing video metadata required for a validated playback route.",
+			DVProvenancePendingDetailV3(p.source), true)
+	}
 	p.capRequiresEncode = applyServerBitrateCapV3(&p.input, file, p.source)
 	var result PlannerResultV3
 	if file.IsAudioOnly() {
@@ -172,6 +184,11 @@ func PlanPlaybackV3(input PlannerInputV3) PlannerResultV3 {
 	if result.Plan != nil {
 		result.Plan.ActiveQuality = activeQualityV3(p.input.Request, *result.Plan)
 		markNativeSelectableV3(result.Plan, file, p.input)
+	}
+	if result.Plan == nil && result.Terminal != nil && result.Terminal.Reason == "adaptation_unavailable" &&
+		p.input.AudioInitFailureDetail != "" {
+		result.Terminal = terminalPlannerResultV3WithDetail(TerminalAudioOutputUnsupportedV3,
+			TerminalAudioOutputUnsupportedMessageV3, p.input.AudioInitFailureDetail, true).Terminal
 	}
 	return result
 }
@@ -205,27 +222,15 @@ func memoV3[T any](lookup func() T) func() T {
 // at the end for routes without one, and may end planning with a refusal.
 // evaluate returns a candidate's result, nil when it is not viable, or a
 // refusal that ends planning.
-//
-// A candidate that converts audio is passed over when the viewer's account
-// may not convert audio, since admission would refuse it. When no later
-// candidate plays, that is the refusal: the passed-over candidate would have
-// played but for the account's audio permission.
 func (p *candidatePlannerV3) selectCandidateV3(candidates []candidateV3, enter func(candidateRouteV3) *PlannerResultV3,
 	evaluate func(candidateV3) (*PlannerResultV3, *PlannerResultV3), exhausted PlannerResultV3) PlannerResultV3 {
 	output := p.input.Request.ClientPlaybackContext.Output.OutputContextID
 	end := candidateTranscodeV3 + 1
-	next := candidateSurroundBitstreamV3
-	audioRefused := false
-	refuse := func(refusal PlannerResultV3) PlannerResultV3 {
-		if audioRefused {
-			return terminalPlannerResultV3(TerminalAudioTranscodingDisabledV3, TerminalAudioTranscodingDisabledMessageV3, false)
-		}
-		return refusal
-	}
+	next := candidateOriginalV3
 	for _, candidate := range append(candidates, candidateV3{route: end}) {
 		for ; next <= candidate.route && next < end; next++ {
 			if stop := enter(next); stop != nil {
-				return refuse(*stop)
+				return *stop
 			}
 		}
 		if candidate.route == end {
@@ -233,17 +238,13 @@ func (p *candidatePlannerV3) selectCandidateV3(candidates []candidateV3, enter f
 		}
 		result, stop := evaluate(candidate)
 		if stop != nil {
-			return refuse(*stop)
+			return *stop
 		}
 		if result != nil && !planAttemptedV3(*result.Plan, output, p.input.AttemptedKeys) {
-			if result.TranscodeAudio && p.input.Settings.ViewerAudioTranscodeDisabled {
-				audioRefused = true
-				continue
-			}
 			return *result
 		}
 	}
-	return refuse(exhausted)
+	return exhausted
 }
 
 func refusalV3(result PlannerResultV3) *PlannerResultV3 { return &result }
@@ -267,12 +268,43 @@ func (p *candidatePlannerV3) newPlanV3(subtitle SubtitlePolicyResultV3) PlanV3 {
 		RequestedMediaFileID:   p.input.RequestedFile.ID,
 		EffectiveMediaFileID:   p.file.ID,
 		Source:                 p.source,
+		AudioTracks:            audioInventoryV3(p.file),
 		SubtitleFidelityPolicy: subtitlePolicyNameV3(request.SubtitleFidelityPreference),
-		Timeline:               TimelineV3{SourceStartSeconds: floatOrZeroV3(request.StartPosition), PlayerStartSeconds: floatOrZeroV3(request.StartPosition), CanSeekAnywhere: true, SeekRestoration: "player_position"},
+		EffectiveVirtualURI:    effectiveVirtualURIV3(p.input),
+		InventoryProvenance:    p.input.InventoryProvenance,
+		VirtualSourceRevision:  virtualSourceRevisionV3(p.input),
+		Timeline:               TimelineV3{SourceStartSeconds: floatOrZeroV3(request.StartPosition), PlayerStartSeconds: floatOrZeroV3(request.StartPosition), CanSeekAnywhere: true, SeekRestoration: candidatePlayerPositionRestorationV3},
 	}
 }
 
 func (p *candidatePlannerV3) finalizeV3(plan *PlanV3) {
+	if p.mkvQuirk != nil {
+		appendAppliedQuirkV3(plan, *p.mkvQuirk, "")
+	}
+	// The coarse stamp-derived status is distinct from the resolver's own
+	// provenance: a probe stamp outranks what a declared listing says, but must
+	// never overwrite the resolve's verdict.
+	inventoryStatus := "declared"
+	if p.file != nil && p.file.ProbeUpdatedAt != nil {
+		inventoryStatus = "verified"
+	}
+	plan.InventoryStatus = inventoryStatus
+	plan.InventoryRevision = ComputeInventoryRevisionV3(inventoryStatus, plan.AudioTracks, plan.Subtitle.Inventory)
+	// An empty subtitle list is evidence the file has no subtitles only when the
+	// inventory is verified. Say so additively instead of publishing a complete,
+	// empty menu for declared or unprobed metadata.
+	//
+	// Only a direct plan keeps this claim. The walk sets it on the base plan and
+	// every adapted route overwrites the subtitle claims with the resolved
+	// policy's; repeating it here for an adapted route would tell the client a
+	// transcode's menu is still unestablished, and the client answers that by
+	// polling the inventory and replanning the same no-op selection on every
+	// poll.
+	if plan.Delivery == DeliveryOriginalHTTPV3 &&
+		len(plan.Subtitle.Inventory) == 0 && plan.Claims.Subtitles.Reason == "" &&
+		!subtitleInventoryVerifiedV3(p.file, p.input.InventoryProvenance) {
+		plan.Claims.Subtitles.Reason = SubtitleReasonInventoryUnavailableV3
+	}
 	finalizePlanIdentityV3(plan, p.input.Request.PlaybackAttemptID, p.input.Request.ClientPlaybackContext.Output.OutputContextID)
 }
 
@@ -327,9 +359,7 @@ func (p *candidatePlannerV3) planAudioOnly() PlannerResultV3 {
 		}
 		return &PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}, nil
 	}
-	result := p.selectCandidateV3(candidates, enter, evaluate, exhaustedV3())
-	result.AdaptationReasons = p.audioOnlyAdaptationReasonsV3(result, audioOK, capExceeded)
-	return result
+	return p.selectCandidateV3(candidates, enter, evaluate, exhaustedV3())
 }
 
 func (p *candidatePlannerV3) audioOnlyRemux(plan PlanV3, convert, forced, capExceeded bool) (*PlannerResultV3, *PlannerResultV3) {

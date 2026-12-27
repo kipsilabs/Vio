@@ -75,8 +75,7 @@ const metaDirectDownloadLink = "silo.direct_download_link"
 func registerDirectDownloadLinks(reg *Registry) {
 	op := Operation{Operation: humaOp(http.MethodPost, Prefix+directDownloadPath+"/links", "createDirectDownloadLink", directDownloadsTag, "Authorize one original file for the selected profile and return a short-lived direct-download URL that a browser navigation can open without headers."), Class: ClassProfileScoped, ServiceBacked: true, RetrySafety: RetrySafetyNaturalIdempotent}
 	op.MaxBodyBytes = 1024
-	op.Errors = []int{429}
-	Register(reg, withOrigins(op, grantedOwnDownload), func(ctx context.Context, in *DirectDownloadLinkInput) (*DirectDownloadLinkOutput, error) {
+	Register(reg, op, func(ctx context.Context, in *DirectDownloadLinkInput) (*DirectDownloadLinkOutput, error) {
 		svc := reg.deps.DirectDownloadLinks
 		if svc == nil {
 			return nil, unavailable("direct download links")
@@ -100,8 +99,6 @@ func registerDirectDownloadLinks(reg *Registry) {
 
 func directDownloadLinkProblem(err error) *Problem {
 	switch {
-	case downloads.LimitRetryAfter(err) > 0:
-		return downloadLimitProblem(err)
 	case errors.Is(err, handlers.ErrDirectDownloadLinksUnavailable):
 		return unavailable("direct download links")
 	case errors.Is(err, handlers.ErrDirectDownloadLinkSession):
@@ -161,12 +158,12 @@ func registerDirectDownloads(reg *Registry) {
 		if route.proxy {
 			responses["307"] = &huma.Response{Description: "Authorized target on the selected proxy; short-lived signed URL. Not a receipt for successful transfer.", Headers: map[string]*huma.Param{jobLocationHeader: {Schema: &huma.Schema{Type: huma.TypeString}}}}
 		}
-		for _, status := range []int{400, 404, 409, 412, 416, 422, 429, 500, 503} {
+		for _, status := range []int{400, 403, 404, 409, 412, 416, 422, 500, 501, 503} {
 			responses[strconv.Itoa(status)] = &huma.Response{Description: http.StatusText(status), Content: map[string]*huma.MediaType{problemContentType: {Schema: reg.api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[Problem](), true, "")}}}
 		}
 		responses["416"].Headers = map[string]*huma.Param{directContentRange: {Schema: &huma.Schema{Type: huma.TypeString}}}
 		raw := RawOperation{Operation: Operation{Operation: huma.Operation{Method: route.method, Path: Prefix + route.path, OperationID: route.id, Tags: []string{directDownloadsTag}, Parameters: params, Responses: responses, Metadata: map[string]any{metaDirectDownloadLink: true}}, Class: ClassProfileScoped, ProfileOptional: true, HouseholdProfileGate: true, DemoRestricted: isMutatingMethod(route.method), ServiceBacked: true, Untimed: true}, Protocol: "download-bytes", Reason: "Original downloads retain streaming, HEAD, range and optional proxy redirect semantics without JSON buffering or a persistent download record."}
-		RegisterRaw(reg, withRawOrigins(raw, grantedOwnDownload), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		RegisterRaw(reg, raw, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			query, err := parseDirectDownloadQuery(r)
 			if err != nil {
 				writeProblem(w, r, err)
@@ -227,13 +224,50 @@ func urlParseDirectQuery(r *http.Request) (url.Values, *Problem) {
 // This adapter is independent of the held playback executor/runtime transport.
 type directDownloadWriter struct {
 	http.ResponseWriter
-	request *http.Request
-	inner   *streamResponseWriter
+	request     *http.Request
+	inner       *streamResponseWriter
+	problemCode string
+}
+
+// SetPlaybackProblemCode captures the v1 machine-readable code for the next
+// pre-body WriteHeader. writeError discards its JSON body in favor of a
+// Problem envelope keyed on status; without the code, a stale file_id and any
+// other 404 would both read `not_found`. It is a no-op after commitment.
+func (w *directDownloadWriter) SetPlaybackProblemCode(code string) {
+	if w.problemCode == "" {
+		w.problemCode = code
+	}
+}
+
+// directDownloadProblemType maps a pre-body failure onto the catalog. The
+// direct-download resolver writes file_unavailable (a stale/unknown file_id)
+// and file_access_denied (an access refusal) with statuses that the catalog
+// otherwise collapses onto not_found and permission_denied. The code is only
+// honored when its declared status agrees with the response status, so a
+// mismatched handler can never mint a type whose status disagrees.
+func directDownloadProblemType(status int, code string) ProblemType {
+	switch status {
+	case http.StatusNotFound:
+		if code == TypeFileUnavailable.ID {
+			return TypeFileUnavailable
+		}
+	case http.StatusForbidden:
+		if code == TypeFileAccessDenied.ID {
+			return TypeFileAccessDenied
+		}
+	case http.StatusNotImplemented:
+		if code == TypeFormatUnavailable.ID {
+			return TypeFormatUnavailable
+		}
+	}
+	return TypeForStatus(status)
 }
 
 func (w *directDownloadWriter) transport() *streamResponseWriter {
 	if w.inner == nil {
-		w.inner = &streamResponseWriter{ResponseWriter: w.ResponseWriter, request: w.request, problemType: TypeForStatus, redactHeaders: []string{directContentLength, directContentType, directDisposition, directContentEncoding, jobLocationHeader, etagField, directLastModified}}
+		w.inner = &streamResponseWriter{ResponseWriter: w.ResponseWriter, request: w.request, problemType: func(status int) ProblemType {
+			return directDownloadProblemType(status, w.problemCode)
+		}, redactHeaders: []string{directContentLength, directContentType, directDisposition, directContentEncoding, jobLocationHeader, etagField, directLastModified}}
 	}
 	return w.inner
 }

@@ -36,7 +36,7 @@ func (p *candidatePlannerV3) originalCandidate(c candidateV3) *PlannerResultV3 {
 		plan.EffectiveRecipe.DynamicRange = DynamicRangeDolbyVisionV3
 		plan.Claims.Video = VideoClaimsV3{DolbyVision: true, DolbyVisionReason: "client_profile7_to_profile81"}
 		plan.Transformations = append(plan.Transformations, TransformationV3{Name: ClientDV7ToDV81V3, Executor: ExecutorClientV3, RecipeVersion: ClientDVTransformVersionV3, ValidatedClaims: DV7ToDV81ClaimsV3()})
-		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: "dolby_vision_enhancement_layer_discarded", Message: "Dolby Vision Profile 7 is played as Profile 8.1 base-layer Dolby Vision; enhancement-layer pixel data is discarded."})
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: candidateDVDiscardedWarningCodeV3, Message: "Dolby Vision Profile 7 is played as Profile 8.1 base-layer Dolby Vision; enhancement-layer pixel data is discarded."})
 	case candidateClientHDR10V3:
 		plan.DecisionReason = ClientDV7ToHDR10V3
 		plan.EffectiveRecipe.DynamicRange = DynamicRangeHDR10V3
@@ -82,7 +82,7 @@ func (p *candidatePlannerV3) remuxBase(video candidateVideoV3) PlanV3 {
 		plan.Transformations = append(plan.Transformations, TransformationV3{Name: TransformationServerDV7DV81V3, Executor: ExecutorServerV3, RecipeVersion: TransformationServerDV7DV81RecipeVersionV3, ValidatedClaims: DV7ToDV81ClaimsV3()})
 		plan.EffectiveRecipe.DynamicRange = DynamicRangeDolbyVisionV3
 		plan.Claims.Video = VideoClaimsV3{DolbyVision: true, DolbyVisionReason: "server_profile7_to_profile81"}
-		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: "dolby_vision_enhancement_layer_discarded", Message: "Dolby Vision Profile 7 is converted to Profile 8.1 base-layer Dolby Vision; enhancement-layer pixel data is discarded."})
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{Code: candidateDVDiscardedWarningCodeV3, Message: "Dolby Vision Profile 7 is converted to Profile 8.1 base-layer Dolby Vision; enhancement-layer pixel data is discarded."})
 	case candidateServerStripV3:
 		plan.Transformations = append(plan.Transformations, TransformationV3{Name: TransformationServerDV7HDR10V3, Executor: ExecutorServerV3, RecipeVersion: TransformationServerDV7HDR10RecipeVersionV3, ValidatedClaims: DV7ToHDR10ClaimsV3()})
 		plan.EffectiveRecipe.DynamicRange = DynamicRangeHDR10V3
@@ -118,7 +118,7 @@ func convertRemuxAudioV3(plan *PlanV3, channels int, reason, message string) {
 
 func (p *candidatePlannerV3) progressiveCandidate(c candidateV3) *PlannerResultV3 {
 	f, a, request, source := &p.video, &p.video.remuxAudio, p.input.Request, p.source
-	if !f.remuxActive || !f.remuxSubtitleOK || c.video == candidateServerStripV3 && !f.stripProgressive {
+	if !f.remuxSubtitleOK || c.video == candidateServerStripV3 && !f.stripProgressive {
 		return nil
 	}
 	channels := 0
@@ -149,7 +149,7 @@ func (p *candidatePlannerV3) progressiveCandidate(c candidateV3) *PlannerResultV
 
 func (p *candidatePlannerV3) hlsRemuxCandidate(c candidateV3) *PlannerResultV3 {
 	f, a, request, source := &p.video, &p.video.remuxAudio, p.input.Request, p.source
-	if !f.remuxActive || !deliveryAvailableV3(request, DeliveryClassHLSV3) || !f.hlsSubtitleOK || c.video == candidateServerStripV3 && !f.stripHLS ||
+	if !deliveryAvailableV3(request, DeliveryClassHLSV3) || !f.hlsSubtitleOK || c.video == candidateServerStripV3 && !f.stripHLS ||
 		a.hlsConverts && !audioRemuxFitsServerCapV3(p.input, p.file, a.hlsAACChannels) {
 		return nil
 	}
@@ -270,7 +270,7 @@ func (p *candidatePlannerV3) transcodeCandidate(c candidateV3) (*PlannerResultV3
 	if !ok {
 		return nil, nil
 	}
-	result := &PlannerResultV3{SubtitleRendition: renditions.carried, SubtitleRenditionTracks: renditions.tracks, SubtitleRenditionSource: renditions.source, Plan: &plan, PlayMethod: PlayTranscode, TranscodeAudio: true, TargetVideoCodec: codec, TargetAudioCodec: audioCodecAACV3, SourceAudioChannels: stereoDownmixSourceChannelsV3(p.source.AudioChannels, setup.audioChannels, true), TargetAudioChannels: setup.audioChannels, TargetAudioBitrateKbps: setup.audioKbps, TargetResolution: quality.Label, TargetBitrateKbps: quality.BitrateKbps, SubtitleTrackIndex: sub.SelectedIndex, SubtitleTransportTrackIndex: sub.TransportIndex, SubtitleBurnIn: sub.RequiresBurn, SubtitleCodec: sub.Codec, DownloadedSubtitleID: sub.DownloadedSubtitleID}
+	result := &PlannerResultV3{SubtitleRendition: renditions.carried, SubtitleRenditionTracks: renditions.tracks, SubtitleRenditionSource: renditions.source, Plan: &plan, PlayMethod: PlayTranscode, TranscodeAudio: true, TargetVideoCodec: codec, TargetAudioCodec: audioCodecAACV3, SourceAudioChannels: stereoDownmixSourceChannelsV3(p.source.AudioChannels, setup.audioChannels, true), TargetAudioChannels: setup.audioChannels, TargetAudioBitrateKbps: setup.audioKbps, TargetResolution: quality.Label, TargetBitrateKbps: quality.BitrateKbps, SourceFrameRate: p.source.FrameRate, SourceHeight: p.source.Height, SubtitleTrackIndex: sub.SelectedIndex, SubtitleTransportTrackIndex: sub.TransportIndex, SubtitleBurnIn: sub.RequiresBurn, SubtitleCodec: sub.Codec, DownloadedSubtitleID: sub.DownloadedSubtitleID}
 	if tone := setup.tone; tone.ok {
 		result.ToneMapPolicy, result.ToneMapMode, result.ToneMapSourceKind = tone.policy, tone.mode, tone.resolution.Kind
 		result.ToneMapRecipeVersion, result.ToneMapPreflightRequired, result.ToneMapSourceRevision = TransformationHDRToSDRToneMapRecipeVersionV3, tone.resolution.PreflightRequired, tone.revision
@@ -281,6 +281,12 @@ func (p *candidatePlannerV3) transcodeCandidate(c candidateV3) (*PlannerResultV3
 func (p *candidatePlannerV3) encodePlan(setup *transcodeSetupV3, codec string, quality QualityResultV3) PlanV3 {
 	f := &p.video
 	plan := cloneRemuxPlanCandidateV3(f.base)
+	if p.sourcePreservingEncodeForced {
+		plan.DegradationWarnings = append(plan.DegradationWarnings, DegradationWarningV3{
+			Code:    "quality_source_requires_transcode",
+			Message: "This route must re-encode the source; the encode uses the source-class quality ladder rung instead of the source bitrate.",
+		})
+	}
 	plan.Delivery = DeliveryTranscodeHLSV3
 	plan.Stream = streamV3(StreamHLSV3, containerHLSV3, mimeHLSV3)
 	plan.EffectiveRecipe.VideoCodec = codec
@@ -292,6 +298,9 @@ func (p *candidatePlannerV3) encodePlan(setup *transcodeSetupV3, codec string, q
 	plan.EffectiveRecipe.BitrateKbps = intPointerV3(quality.BitrateKbps)
 	plan.EffectiveRecipe.AudioChannels = intPointerV3(setup.audioChannels)
 	plan.EffectiveRecipe.AudioLayout = audioLayoutForChannelsV3(setup.audioChannels)
+	// A failure-recovery retry freezes the software decode into the recipe so
+	// its plan key differs from the hardware plan it replaces.
+	plan.EffectiveRecipe.SoftwareVideoDecode = f.base.EffectiveRecipe.SoftwareVideoDecode || p.input.ForceSoftwareVideoDecode
 	plan.Transformations = append(plan.Transformations, videoTransformationForTargetV3(codec),
 		TransformationV3{Name: TransformationAudioToAACV3, Executor: ExecutorServerV3, RecipeVersion: TransformationAudioToAACRecipeVersionV3, ValidatedClaims: []string{ClaimAudioDecodeV3}})
 	if setup.tone.ok {
@@ -318,7 +327,7 @@ func (p *candidatePlannerV3) encodePlan(setup *transcodeSetupV3, codec string, q
 // through, without its refusals. The 4K test runs first so that a 4K source
 // with 4K transcoding off makes no lookups.
 func encodeCanRunV3(input PlannerInputV3, source SourceDescriptorV3) bool {
-	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) || !input.Settings.transcodes() ||
+	if !deliveryAvailableV3(input.Request, DeliveryClassHLSV3) || !input.Settings.TranscodeEnabled ||
 		is4KSourceV3(input.EffectiveFile, source) && !input.Settings.Allow4KTranscode ||
 		source.DynamicRange != "" && source.DynamicRange != DynamicRangeSDRV3 && !resolveToneMapRecipeV3(input, source, nil).ok {
 		return false
@@ -343,10 +352,10 @@ func (p *candidatePlannerV3) transcodeGates() (*transcodeSetupV3, *PlannerResult
 		return nil, refusalV3(terminalPlannerResultV3("client_hls_unsupported", "The client cannot execute the required HLS adaptation route.", false))
 	case f.hlsSubtitle.Terminal != nil:
 		return nil, &PlannerResultV3{Terminal: f.hlsSubtitle.Terminal, SubtitleTrackIndex: -1, SubtitleTransportTrackIndex: -1}
-	case !in.Settings.transcodes() && f.subtitleForced:
+	case !in.Settings.TranscodeEnabled && f.subtitleForced:
 		return nil, refusalV3(terminalPlannerResultV3(TerminalSubtitleConversionUnsupportedV3, "The selected subtitle must be burned into the video, but transcoding is unavailable.", false))
-	case !in.Settings.transcodes():
-		return nil, refusalV3(terminalPlannerResultV3(TerminalTranscodingDisabledV3, "The source requires video adaptation, but transcoding is unavailable.", false))
+	case !in.Settings.TranscodeEnabled:
+		return nil, refusalV3(terminalPlannerResultV3("transcoding_disabled", "The source requires video adaptation, but transcoding is unavailable.", false))
 	}
 	setup := &transcodeSetupV3{}
 	var registry *TransformationRegistryV3
@@ -377,6 +386,12 @@ func (p *candidatePlannerV3) transcodeGates() (*transcodeSetupV3, *PlannerResult
 // HEVC when the executor and the device both take it.
 func (p *candidatePlannerV3) sizeTranscode(setup *transcodeSetupV3, registry *TransformationRegistryV3) (*transcodeSetupV3, *PlannerResultV3) {
 	in, source, quality := p.input, p.source, p.video.quality
+	if quality.PreservesSource {
+		// A forced encode over a source-preserving quality keeps the
+		// source-class rung the resolver already chose, but must say the route
+		// re-encodes the source.
+		p.sourcePreservingEncodeForced = true
+	}
 	capKbps := optionalValueV3(in.Request.BandwidthCapKbps)
 	// An automatic encode spends no more than the best rung of its class,
 	// except on the local network with neither an estimate nor a cap.
@@ -392,7 +407,7 @@ func (p *candidatePlannerV3) sizeTranscode(setup *transcodeSetupV3, registry *Tr
 	}
 	// A cap or an estimate budget reserves the audio share before the video
 	// is sized, so the stream fits as a whole.
-	setup.audioChannels = aacOutputChannelsV3(in.Request, DeliveryClassHLSV3, source.AudioChannels, true)
+	setup.audioChannels = aacOutputChannelsForPlanV3(in, DeliveryClassHLSV3, source.AudioChannels, true)
 	_, defaultAudioKbps := ResolveAACOutputV3(setup.audioChannels, 0)
 	audioShare := func(budget int) int { return min(defaultAudioKbps, max(64, budget/4)) }
 	budget := quality.BudgetKbps * 95 / 100

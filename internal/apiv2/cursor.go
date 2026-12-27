@@ -149,20 +149,10 @@ type cursorBody struct {
 	Pos json.RawMessage `json:"p"`
 }
 
-// Unconfigured is the 503 dependency_unavailable Encode and Decode answer
-// when no secret is configured, or nil when one is. A collection that mints a
-// cursor on every page checks it before doing any work.
-func (c *Cursors) Unconfigured() *Problem {
-	if len(c.secret) == 0 {
-		return NewProblem(TypeDependencyUnavailable, "Pagination signing is not configured.")
-	}
-	return nil
-}
-
 // Encode mints a cursor for a position within a scope.
 func (c *Cursors) Encode(scope CursorScope, position any) (string, error) {
-	if p := c.Unconfigured(); p != nil {
-		return "", p
+	if len(c.secret) == 0 {
+		return "", NewProblem(TypeDependencyUnavailable, "Pagination signing is not configured.")
 	}
 	pos, err := json.Marshal(position)
 	if err != nil {
@@ -180,8 +170,8 @@ func (c *Cursors) Encode(scope CursorScope, position any) (string, error) {
 // Invalid cursors return invalid_cursor (400); missing server configuration
 // returns dependency_unavailable (503).
 func (c *Cursors) Decode(scope CursorScope, cursor string, position any) *Problem {
-	if p := c.Unconfigured(); p != nil {
-		return p
+	if len(c.secret) == 0 {
+		return NewProblem(TypeDependencyUnavailable, "Pagination signing is not configured.")
 	}
 	invalid := NewProblem(TypeInvalidCursor, "The cursor is malformed, tampered with, or belongs to a different query.")
 	body64, mac64, ok := strings.Cut(cursor, ".")
@@ -209,10 +199,16 @@ func (c *Cursors) Decode(scope CursorScope, cursor string, position any) *Proble
 	return nil
 }
 
-// seal encrypts a value a cursor carries but its holder must not read, such as
-// the id of a collection member the viewer can't open. The cursor's
-// signature still covers the sealed value; only a server holding the secret
-// can open it.
+// Unconfigured is the 503 dependency_unavailable Encode and Decode answer
+// when no secret is configured, or nil when one is.
+func (c *Cursors) Unconfigured() *Problem {
+	if len(c.secret) == 0 {
+		return NewProblem(TypeDependencyUnavailable, "Pagination signing is not configured.")
+	}
+	return nil
+}
+
+// seal encrypts a value a cursor carries but its holder must not read.
 func (c *Cursors) seal(value string) (string, error) {
 	aead, err := c.sealer()
 	if err != nil {
@@ -223,7 +219,7 @@ func (c *Cursors) seal(value string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(value), nil)), nil
 }
 
-// open is seal's inverse; false when sealed is not a value this server sealed.
+// open is seal's inverse.
 func (c *Cursors) open(sealed string) (string, bool) {
 	aead, err := c.sealer()
 	if err != nil {
@@ -240,8 +236,6 @@ func (c *Cursors) open(sealed string) (string, bool) {
 	return string(value), true
 }
 
-// sealer is the AEAD seal and open use, keyed from the cursor secret apart
-// from the signing key.
 func (c *Cursors) sealer() (cipher.AEAD, error) {
 	h := hmac.New(sha256.New, c.secret)
 	h.Write([]byte("silo cursor seal v1"))

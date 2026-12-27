@@ -41,6 +41,25 @@ func SeedDefaults(ctx context.Context, store SettingsStore) error {
 	return store.Set(ctx, keyRetentionDays, defaultRetentionStr)
 }
 
+// RunCleanup starts a background goroutine that runs batched deletes daily.
+// Blocks until ctx is canceled.
+func RunCleanup(ctx context.Context, pool *pgxpool.Pool, store SettingsStore, pm PartitionManager) {
+	// Run once at startup, then every 24 hours
+	CleanupOnce(ctx, pool, store, pm)
+
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			CleanupOnce(ctx, pool, store, pm)
+		}
+	}
+}
+
 // CleanupOnce runs a single activity log retention pass.
 func CleanupOnce(ctx context.Context, pool *pgxpool.Pool, store SettingsStore, pm PartitionManager) int64 {
 	deleted := deleteExpiredActivity(ctx, pool, store, pm)
@@ -130,6 +149,6 @@ func deleteExpiredRowsBefore(ctx context.Context, pool *pgxpool.Pool, cutoff tim
 
 func parseInt(s string) int {
 	var v int
-	fmt.Sscanf(s, "%d", &v)
+	_, _ = fmt.Sscanf(s, "%d", &v)
 	return v
 }

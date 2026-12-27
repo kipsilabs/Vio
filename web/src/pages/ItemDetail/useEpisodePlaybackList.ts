@@ -21,9 +21,7 @@ export function useEpisodePlaybackList(
   const libraryId = oldShape ? libraryOrSeason : (episodesOrLibrary as number | undefined);
   const needsUnscopedFiles =
     libraryId !== undefined && episodes.some((episode) => (episode.files?.length ?? 0) === 0);
-  const oldQuery = useItemEpisodes(
-    oldShape && needsUnscopedFiles ? itemOrSeriesId : undefined,
-  );
+  const oldQuery = useItemEpisodes(oldShape && needsUnscopedFiles ? itemOrSeriesId : undefined);
   const seasonQuery = useSeasonEpisodes(
     !oldShape && needsUnscopedFiles ? itemOrSeriesId : undefined,
     !oldShape ? ((libraryOrSeason ?? 0) as number) : 0,

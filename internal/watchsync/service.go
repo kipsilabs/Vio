@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -628,6 +629,16 @@ func (s *Service) PollDeviceAuth(
 	return conn, nil
 }
 
+func (s *Service) ConnectAPIKey(
+	ctx context.Context,
+	userID int,
+	profileID string,
+	providerKey string,
+	apiKey string,
+) (Connection, error) {
+	return s.ConnectAPIKeyWithConfig(ctx, userID, profileID, providerKey, apiKey, nil)
+}
+
 func (s *Service) ConnectAPIKeyWithConfig(
 	ctx context.Context,
 	userID int,
@@ -1033,8 +1044,10 @@ func (s *Service) notifySignalsChanged(ctx context.Context, userID int, profileI
 // account. The pending export/removal rows are left untouched and picked up
 // by the first run after the deferral expires.
 func (s *Service) deferRateLimitedConnection(ctx context.Context, conn Connection, rle RateLimitedError) error {
-	// A reconnect can reuse the row while the RPC is in flight. Apply the
-	// throttle to the account that actually received the request.
+	fresh, err := s.reloadConnection(ctx, conn)
+	if err != nil {
+		return err
+	}
 	retryAfter := rle.RetryAfter
 	switch {
 	case retryAfter <= 0:
@@ -1048,17 +1061,15 @@ func (s *Service) deferRateLimitedConnection(ctx context.Context, conn Connectio
 	until := s.now().Add(retryAfter)
 	lastError := fmt.Sprintf("%s; sync deferred until %s", rle.Error(), until.Format(time.RFC3339))
 	deferred := 1
-	if strings.TrimSpace(conn.ProviderAccountID) != "" {
-		var err error
-		deferred, err = s.repo.DeferConnectionsForAccount(ctx, conn.Provider, conn.ProviderAccountID, until, lastError)
+	if strings.TrimSpace(fresh.ProviderAccountID) != "" {
+		deferred, err = s.repo.DeferConnectionsForAccount(ctx, fresh.Provider, fresh.ProviderAccountID, until, lastError)
 		if err != nil {
 			return err
 		}
 	} else {
 		update := connectionError(lastError)
 		update.RateLimitedUntil = &until
-		update.ExpectedProviderAccountID = &conn.ProviderAccountID
-		if err := s.repo.UpdateConnectionSyncState(ctx, conn.ID, update); err != nil {
+		if err := s.repo.UpdateConnectionSyncState(ctx, fresh.ID, update); err != nil {
 			return err
 		}
 	}
@@ -2214,9 +2225,7 @@ func (s *Service) exportLocalPlays(
 }
 
 func (s *Service) persistConnectionError(ctx context.Context, conn Connection, message string) error {
-	update := connectionError(message)
-	update.ExpectedProviderAccountID = &conn.ProviderAccountID
-	return s.repo.UpdateConnectionSyncState(ctx, conn.ID, update)
+	return s.repo.UpdateConnectionSyncState(ctx, conn.ID, connectionError(message))
 }
 
 func watchedExportBatchSize(exporter WatchedExporter, fallback int) int {
@@ -2419,6 +2428,11 @@ func intValue(value *int) int {
 	return *value
 }
 
+func parseInt(value string) int {
+	parsed, _ := strconv.Atoi(value)
+	return parsed
+}
+
 const (
 	scrobbleActionStart = "start"
 	scrobbleActionPause = "pause"
@@ -2463,14 +2477,7 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 	if event.PlaybackSessionID == "" || event.UserID == 0 || event.ProfileID == "" {
 		return nil
 	}
-	if action == scrobbleActionStop {
-		if repo := s.repo.partyStore(); repo != nil {
-			if err := repo.queueStopBehindPartyStart(ctx, event, confirm); err != nil {
-				return err
-			}
-		}
-	}
-	conns, err := s.repo.ListScrobbleConnections(ctx, event, confirm)
+	conns, err := s.repo.ListScrobbleConnections(ctx, event.UserID, event.ProfileID)
 	if err != nil {
 		return err
 	}
@@ -2516,17 +2523,14 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 		if connAction == scrobbleActionPause && event.SessionEnded && stopsEndedSessions(provider) {
 			connAction = scrobbleActionStop
 		}
-		var writeErr error
 		if connAction == scrobbleActionStart {
-			writeErr = s.repo.UpsertScrobbleSession(ctx, event, conn.ID, connAction)
+			if err := s.repo.UpsertScrobbleSession(ctx, event, conn.ID, connAction); err != nil {
+				return err
+			}
 		} else if !confirm {
-			writeErr = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.Completed, event.HistoryID, "", nil)
-		}
-		if errors.Is(writeErr, errScrobbleSuperseded) {
-			continue
-		}
-		if writeErr != nil {
-			return writeErr
+			if err := s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.HistoryID, "", nil); err != nil {
+				return err
+			}
 		}
 		// Persist completed playback before provider I/O. Immediate scrobbling
 		// remains the low-latency path; the normal history-export reconciliation
@@ -2547,7 +2551,17 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 			})
 			continue
 		}
-		s.dispatchScrobbleAsync(provider, scrobbler, conn, event, startTitles(), connAction)
+		cfg, err := s.serverConfig(ctx, conn.Provider)
+		if err != nil {
+			_ = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.HistoryID, err.Error(), nil)
+			continue
+		}
+		conn, err = s.refreshConnectionIfNeeded(ctx, provider, cfg, conn)
+		if err != nil {
+			_ = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.HistoryID, err.Error(), nil)
+			continue
+		}
+		s.dispatchScrobbleAsync(scrobbler, cfg, conn, event, startTitles(), connAction)
 	}
 	if len(confirmedTargets) > 0 {
 		confirmedTitles := startTitles()
@@ -2607,80 +2621,25 @@ func (s *Service) persistCompletedScrobbleExport(ctx context.Context, conn Conne
 	}})
 }
 
-func (s *Service) dispatchScrobbleAsync(provider Provider, scrobbler Scrobbler, conn Connection, event ScrobbleEvent, titled func() ScrobbleEvent, action string) {
+func (s *Service) dispatchScrobbleAsync(scrobbler Scrobbler, cfg ServerConfig, conn Connection, event ScrobbleEvent, titled func() ScrobbleEvent, action string) {
 	s.enqueueOrderedScrobble(scrobbleDispatchKey(scrobbler, conn, event), func() {
-		// Refresh can wait for another node or the provider. Keep it in queue
-		// order and independent of the request that submitted this event.
-		setup, cancel := context.WithTimeout(context.Background(), ConfirmedStopDispatchTimeout)
-		cfg, err := s.serverConfig(setup, conn.Provider)
-		var refreshed Connection
-		if err == nil {
-			refreshed, err = s.refreshConnectionIfNeeded(setup, provider, cfg, conn)
-		}
-		cancel()
-		if err != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, action, event.PositionSeconds, event.Completed, event.HistoryID, err.Error(), nil)
-			return
-		}
-		if refreshed.ProviderAccountID != conn.ProviderAccountID {
-			return
-		}
-		event := titled()
-		if repo := s.repo.partyStore(); repo != nil {
-			// Another node may have finished playback during setup or title lookup.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			current, err := repo.canDispatchScrobble(ctx, event.PlaybackSessionID, refreshed)
-			cancel()
-			if err != nil {
-				slog.Warn("failed to check watch provider event", "component", "watchsync", "error", err)
-				return
-			}
-			if !current {
-				return
-			}
-		}
-		_ = s.dispatchScrobble(context.Background(), scrobbler, cfg, refreshed, event, action, nil)
+		_ = s.dispatchScrobble(context.Background(), scrobbler, cfg, conn, titled(), action, nil)
 	})
 }
 
 func (s *Service) dispatchScrobbleConfirmed(ctx context.Context, provider Provider, scrobbler Scrobbler, conn Connection, event ScrobbleEvent, titled func() ScrobbleEvent) error {
 	dispatch := func() error {
-		prepare := func() (confirmedStopPreparation, time.Time, error) {
-			return s.repo.PrepareConfirmedScrobbleStop(ctx, event, conn.ID, s.now().Add(-confirmedStopLease))
-		}
-		preparation, claimVersion, err := prepare()
-		// The submitting worker releases its room lock just before recording
-		// the reply. Let a racing confirmation use that result. A slow Start
-		// leaves a durable pending Stop for the recovery worker.
-		for delay := 10 * time.Millisecond; preparation == confirmedPartyStartInProgress && delay <= 320*time.Millisecond; delay *= 2 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(delay):
-				preparation, claimVersion, err = prepare()
-			}
-		}
+		preparation, claimVersion, err := s.repo.PrepareConfirmedScrobbleStop(
+			ctx, event, conn.ID, s.now().Add(-confirmedStopLease),
+		)
 		if err != nil {
 			return err
 		}
 		switch preparation {
 		case confirmedStopAlreadySent:
 			return nil
-		case confirmedStopInProgress, confirmedPartyStartInProgress:
+		case confirmedStopInProgress:
 			return ErrConfirmedStopInProgress
-		case confirmedPartyStopPrepared:
-			// This receipt belongs to the account bound at party start.
-			// Recheck the binding after setup, just as a recovery worker does.
-			repo := s.repo.partyStore()
-			if repo == nil {
-				return errConfirmedStopClaimLost
-			}
-			claim := partyStartClaim{ClaimedAt: claimVersion, ProviderAccountID: conn.ProviderAccountID,
-				ScrobbleSession: ScrobbleSession{PlaybackSessionID: event.PlaybackSessionID, ConnectionID: conn.ID,
-					HistoryID: event.HistoryID, LastProgress: event.PositionSeconds}}
-			return s.deliverPartyStop(ctx, repo, claim, provider, scrobbler, conn, titledWithin(ctx, titled, event))
 		}
 
 		cfg, err := s.serverConfig(ctx, conn.Provider)
@@ -2752,14 +2711,22 @@ func (s *Service) dispatchScrobble(ctx context.Context, scrobbler Scrobbler, cfg
 		err = scrobbler.Start(ctx, cfg, conn, event)
 	}
 	if err != nil {
-		err, persistErr := s.handleScrobbleError(ctx, conn, err)
+		if limited, ok := AsRateLimited(err); ok {
+			if deferErr := s.deferRateLimitedConnection(ctx, conn, limited); deferErr != nil {
+				err = errors.Join(err, deferErr)
+			}
+		}
+		var persistErr error
+		if isWatchSyncInvalidCredentialError(err) {
+			persistErr = s.persistConnectionError(ctx, conn, err.Error())
+		}
 		if confirmedClaim != nil {
 			_ = s.repo.FailConfirmedScrobbleStop(
 				ctx, event.PlaybackSessionID, conn.ID,
 				event.PositionSeconds, event.HistoryID, *confirmedClaim, err.Error(),
 			)
 		} else {
-			_ = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, action, event.PositionSeconds, event.Completed, event.HistoryID, err.Error(), nil)
+			_ = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, action, event.PositionSeconds, event.HistoryID, err.Error(), nil)
 		}
 		return errors.Join(err, persistErr)
 	}
@@ -2772,7 +2739,7 @@ func (s *Service) dispatchScrobble(ctx context.Context, scrobbler Scrobbler, cfg
 			); err != nil {
 				return err
 			}
-		} else if err := s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, action, event.PositionSeconds, event.Completed, event.HistoryID, "", &stopSentAt); err != nil {
+		} else if err := s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, action, event.PositionSeconds, event.HistoryID, "", &stopSentAt); err != nil {
 			return err
 		}
 		if event.Completed && event.HistoryID != "" {
@@ -2786,16 +2753,61 @@ func (s *Service) dispatchScrobble(ctx context.Context, scrobbler Scrobbler, cfg
 	return nil
 }
 
-func (s *Service) handleScrobbleError(ctx context.Context, conn Connection, err error) (error, error) {
-	if limited, ok := AsRateLimited(err); ok {
-		if deferErr := s.deferRateLimitedConnection(ctx, conn, limited); deferErr != nil {
-			err = errors.Join(err, deferErr)
+func (s *Service) SweepOpenScrobbles(ctx context.Context) error {
+	var reconciliationErr error
+	pending, err := s.repo.ListPendingScrobbleReconciliations(ctx)
+	if err != nil {
+		reconciliationErr = err
+	} else {
+		for _, session := range pending {
+			if err := s.reconcileScrobbleHistory(ctx, session); err != nil {
+				reconciliationErr = errors.Join(reconciliationErr, err)
+			}
 		}
 	}
-	if isWatchSyncInvalidCredentialError(err) {
-		return err, s.persistConnectionError(ctx, conn, err.Error())
+	sessions, err := s.repo.ListOpenScrobbleSessions(ctx)
+	if err != nil {
+		return errors.Join(reconciliationErr, err)
 	}
-	return err, nil
+	// One title lookup covers every open session, so a slow catalog costs the
+	// sweep one timeout, not one per session.
+	mediaItemIDs := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		if session.MediaItemID != "" {
+			mediaItemIDs = append(mediaItemIDs, session.MediaItemID)
+		}
+	}
+	titles := s.mediaTitles(ctx, mediaItemIDs)
+	for _, session := range sessions {
+		conn, ok, err := s.repo.GetConnectionByID(ctx, session.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		provider, ok := s.registry.Get(conn.Provider)
+		if !ok || !provider.Capabilities().ScrobblePlayback {
+			continue
+		}
+		scrobbler, ok := provider.(Scrobbler)
+		if !ok {
+			continue
+		}
+		cfg, err := s.serverConfig(ctx, conn.Provider)
+		if err != nil {
+			_ = s.repo.UpdateScrobbleSession(ctx, session.PlaybackSessionID, session.ConnectionID, "stop", session.LastProgress, session.HistoryID, err.Error(), nil)
+			continue
+		}
+		conn, err = s.refreshConnectionIfNeeded(ctx, provider, cfg, conn)
+		if err != nil {
+			_ = s.repo.UpdateScrobbleSession(ctx, session.PlaybackSessionID, session.ConnectionID, "stop", session.LastProgress, session.HistoryID, err.Error(), nil)
+			continue
+		}
+		event := scrobbleWithTitles(scrobbleEventFromSession(session, conn, s.now()), titles)
+		_ = s.dispatchScrobble(ctx, scrobbler, cfg, conn, event, "stop", nil)
+	}
+	return reconciliationErr
 }
 
 func (s *Service) reconcileScrobbleHistory(ctx context.Context, session ScrobbleSession) error {

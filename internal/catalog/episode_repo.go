@@ -221,7 +221,7 @@ func episodeShownSQL(e string) string {
 	// PostgreSQL may answer an unfenced EXISTS under an OR by hashing every row
 	// of episode_libraries, although only unlisted rows need it. OFFSET 0 keeps
 	// it a per-episode probe.
-	return `(NOT ` + e + `.unlisted OR EXISTS (SELECT 1 FROM episode_libraries shown_el WHERE shown_el.episode_id = ` + e + `.content_id OFFSET 0))`
+	return `(NOT ` + e + `.unlisted OR EXISTS (SELECT 1 FROM episode_libraries shown_el WHERE shown_el.episode_id = ` + e + `.content_id OFFSET 0)) AND ` + episodeAliasExclusionPredicateFor(e)
 }
 
 const episodeAvailabilityPredicate = `EXISTS (
@@ -1315,6 +1315,7 @@ func (r *EpisodeRepository) buildListBySeriesGroupedBySeasonQuery(seriesID strin
 	sql := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE series_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY season_number ASC, episode_number ASC`
 	return sql, []any{seriesID}

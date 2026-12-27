@@ -58,12 +58,7 @@ func (s *PostgresUserStore) ListAllSectionOverrides(ctx context.Context) ([]user
 	return result, rows.Err()
 }
 
-// SaveSectionOverrides stores the profile's overrides for one page, merging
-// them with the stored entries under lockSectionOverrides (see
-// userstore.MergeSectionOverrides). Writes get the save's stamps; entries the
-// merge keeps keep the stamps they were read with. A refused merge returns its
-// sentinel before anything is written.
-func (s *PostgresUserStore) SaveSectionOverrides(ctx context.Context, profileID, scope, libraryID string, listed []string, overrides []userstore.SectionOverride) error {
+func (s *PostgresUserStore) SaveSectionOverrides(ctx context.Context, profileID, scope, libraryID string, overrides []userstore.SectionOverride) error {
 	// Set profile ID on all overrides.
 	for i := range overrides {
 		overrides[i].ProfileID = profileID
@@ -74,28 +69,20 @@ func (s *PostgresUserStore) SaveSectionOverrides(ctx context.Context, profileID,
 		overrides[i].CreatedAt = now
 		overrides[i].UpdatedAt = now
 	}
-	return s.updateSectionOverrides(ctx, scope, libraryID, func(existing []userstore.SectionOverride) ([]userstore.SectionOverride, error) {
-		var mine, others []userstore.SectionOverride
+	return s.updateSectionOverrides(ctx, scope, libraryID, func(existing []userstore.SectionOverride) []userstore.SectionOverride {
+		merged := make([]userstore.SectionOverride, 0, len(existing)+len(overrides))
 		for _, override := range existing {
-			if override.ProfileID == profileID {
-				mine = append(mine, override)
-			} else {
-				others = append(others, override)
+			if override.ProfileID != profileID {
+				merged = append(merged, override)
 			}
 		}
-		result, err := userstore.MergeSectionOverrides(mine, listed, overrides)
-		if err != nil {
-			return nil, err
-		}
-		merged := make([]userstore.SectionOverride, 0, len(others)+len(result))
-		merged = append(merged, others...)
-		return append(merged, result...), nil
+		return append(merged, overrides...)
 	})
 }
 
 func (s *PostgresUserStore) ResetSectionOverrides(ctx context.Context, profileID, scope, libraryID string) error {
-	return s.updateSectionOverrides(ctx, scope, libraryID, func(existing []userstore.SectionOverride) ([]userstore.SectionOverride, error) {
-		return slices.DeleteFunc(existing, func(o userstore.SectionOverride) bool { return o.ProfileID == profileID }), nil
+	return s.updateSectionOverrides(ctx, scope, libraryID, func(existing []userstore.SectionOverride) []userstore.SectionOverride {
+		return slices.DeleteFunc(existing, func(o userstore.SectionOverride) bool { return o.ProfileID == profileID })
 	})
 }
 
@@ -109,7 +96,7 @@ const sectionOverridesAdvisoryClass int32 = 0x5345434f // "SECO"
 // writers that interleave would lose one profile's change. The lock also
 // covers a value that does not exist yet, which a row lock cannot.
 func lockSectionOverrides(ctx context.Context, tx pgx.Tx, userID int) error {
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, $2)", sectionOverridesAdvisoryClass, int32(userID)); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, $2)", sectionOverridesAdvisoryClass, int32(userID)); err != nil { //nolint:gosec // Account IDs are serial integers bounded by int32; the class separates the lock namespace.
 		return fmt.Errorf("locking section overrides: %w", err)
 	}
 	return nil
@@ -118,14 +105,13 @@ func lockSectionOverrides(ctx context.Context, tx pgx.Tx, userID int) error {
 // updateSectionOverrides replaces one scope and library's overrides with
 // update's result, under lockSectionOverrides. JSON marshaling preserves
 // the full override payload, including removed. A result with no entries
-// deletes the setting. An error from update returns before the write, so the
-// transaction rolls back and the stored set is unchanged.
-func (s *PostgresUserStore) updateSectionOverrides(ctx context.Context, scope, libraryID string, update func([]userstore.SectionOverride) ([]userstore.SectionOverride, error)) error {
+// deletes the setting.
+func (s *PostgresUserStore) updateSectionOverrides(ctx context.Context, scope, libraryID string, update func([]userstore.SectionOverride) []userstore.SectionOverride) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning section overrides update: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer tx.Rollback(ctx) //nolint:errcheck // rollback after commit is a no-op; the update error is returned separately.
 	if err := lockSectionOverrides(ctx, tx, s.userID); err != nil {
 		return err
 	}
@@ -140,17 +126,12 @@ func (s *PostgresUserStore) updateSectionOverrides(ctx context.Context, scope, l
 			return fmt.Errorf("unmarshaling section overrides: %w", err)
 		}
 	}
-	next, err := update(existing)
-	if err != nil {
-		return err
-	}
+	next := update(existing)
 	if len(next) == 0 {
 		_, err = tx.Exec(ctx, "DELETE FROM user_settings WHERE user_id = $1 AND key = $2", s.userID, key)
 	} else {
 		var data []byte
-		if data, err = json.Marshal(next); err != nil {
-			return fmt.Errorf("marshaling section overrides: %w", err)
-		}
+		data, _ = json.Marshal(next)
 		_, err = tx.Exec(ctx,
 			`INSERT INTO user_settings (user_id, key, value) VALUES ($1, $2, $3)
 			 ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,

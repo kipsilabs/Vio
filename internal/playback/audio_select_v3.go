@@ -1,8 +1,9 @@
 package playback
 
 import (
+	"strings"
+
 	"github.com/Silo-Server/silo-server/internal/lang"
-	"github.com/Silo-Server/silo-server/internal/mediatrack"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -60,7 +61,7 @@ func PreferUnconvertedAudioTrackV3(file *models.MediaFile, chosen int, outcome f
 	best := -1
 	var bestOutcome StartAudioOutcomeV3
 	for i, track := range tracks {
-		if i == chosen || !mediatrack.IsMainAudioTrack(track) || !sameAudioLanguage(track.Language, tracks[chosen].Language) ||
+		if i == chosen || !mainAudioTrack(track) || !sameAudioLanguage(track.Language, tracks[chosen].Language) ||
 			!AudioTrackDecodable(tracks, i, file.CodecAudio) {
 			continue
 		}
@@ -78,13 +79,39 @@ func PreferUnconvertedAudioTrackV3(file *models.MediaFile, chosen int, outcome f
 	return best
 }
 
+// mainAudioTrack excludes commentary and audio-description tracks, which a
+// viewer never wants in place of the main mix.
+func mainAudioTrack(track models.AudioTrack) bool {
+	title := strings.ToLower(track.Title + " " + track.EmbeddedTitle)
+	return !isCommentaryTrack(track) && !strings.Contains(title, "descripti")
+}
+
 // sameAudioLanguage treats two unlabeled tracks as the same language, and
 // otherwise accepts any compatible tag.
 func sameAudioLanguage(a, b string) bool {
 	if lang.CompatibleTag(a) == lang.CompatibleTag(b) {
 		return true
 	}
-	return mediatrack.LangMatch(a, b)
+	return langMatch(a, b)
+}
+
+// SavedAudioTrackChosen reports whether SelectAudioTrack chose the track by
+// the viewer's saved series identity (its first two steps: the exact
+// signature, or the saved index still in the same language) rather than by
+// language or the file's default flag.
+func SavedAudioTrackChosen(tracks []models.AudioTrack, pref *AudioTrackPreference, chosen int) bool {
+	if pref == nil || chosen < 0 || chosen >= len(tracks) {
+		return false
+	}
+	if findExactAudioTrack(tracks, pref.TrackSignature) == chosen {
+		return true
+	}
+	return pref.AudioTrackIndex == chosen && langMatch(tracks[chosen].Language, pref.AudioLanguage)
+}
+
+func AtmosAudioTrack(track models.AudioTrack) bool {
+	detail := strings.ToLower(track.Profile + " " + track.Layout)
+	return strings.Contains(detail, "atmos") || strings.Contains(detail, "joc")
 }
 
 func betterUnconvertedAudioTrack(candidate StartAudioOutcomeV3, track models.AudioTrack, current StartAudioOutcomeV3, currentTrack models.AudioTrack) bool {

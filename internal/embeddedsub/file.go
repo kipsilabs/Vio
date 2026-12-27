@@ -99,6 +99,12 @@ func openFile(ctx context.Context, path string) (fspath.Reader, os.FileInfo, err
 // otherwise turns every small read into a fetch of the whole 4 MiB object.
 func openFileSync(ctx context.Context, path string) (fspath.Reader, os.FileInfo, error) {
 	f, err := fspath.OpenReader(ctx, path)
+	if err != nil && isLoopbackHTTP(path) {
+		// A playback relay serves a virtual source at a loopback URL that
+		// fspath doesn't own. Read it over HTTP ranges instead of giving up
+		// on an index the relay can answer in a few small reads.
+		f, err = openHTTPReader(ctx, path)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

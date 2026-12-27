@@ -1,12 +1,10 @@
 package scanner
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +25,14 @@ import (
 	"github.com/Silo-Server/silo-server/internal/titleutil"
 )
 
+type filesystemRootContentFinder interface {
+	FindContentIDByRootPath(ctx context.Context, folderID int, rootPath, preferredType string) (string, error)
+}
+
+type filesystemMediaItemWriter interface {
+	Upsert(ctx context.Context, item *models.MediaItem) error
+}
+
 type audiobookPosterExec interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
@@ -46,7 +52,7 @@ const audiobookMultipartKind = "multipart"
 // both are materialized, and media_items is read by primary key. The type is
 // tested on the materialized rows: tested on media_items itself, it lets the
 // planner scan the partial books index once per candidate.
-var audiobookDuplicateCandidateSQL = `
+const audiobookDuplicateCandidateSQL = `
 	WITH cand AS MATERIALIZED (
 		SELECT ipa.content_id
 		FROM item_people ipa
@@ -65,8 +71,7 @@ var audiobookDuplicateCandidateSQL = `
 	SELECT mi.content_id, mi.title
 	FROM items mi
 	JOIN LATERAL (
-		-- The rows of an earlier path stay for a while after a rename.
-		SELECT COALESCE(SUM(mf.duration) FILTER (WHERE mf.missing_since IS NULL), SUM(mf.duration), 0) AS dur
+		SELECT COALESCE(SUM(mf.duration), 0) AS dur
 		FROM media_files mf WHERE mf.content_id = mi.content_id
 	) f ON TRUE
 	JOIN LATERAL (
@@ -93,7 +98,6 @@ var audiobookDuplicateCandidateSQL = `
 			  )
 		  )
 	  )
-	  AND NOT ` + otherWorkWhere("mi.content_id", "$7") + `
 	  AND f.dur > 0
 	  AND ABS(f.dur - $4) <= $5
 	  AND (
@@ -155,60 +159,48 @@ func audiobookFolderUnchanged(existing []*models.MediaFile, onDisk []audiobookDi
 	return true
 }
 
-// unchangedAudiobook is an indexed book whose audio files on disk are the ones
-// its rows describe.
-type unchangedAudiobook struct {
-	contentID   string
-	rejected    []string            // parts ffprobe already rejected
-	files       []*models.MediaFile // the book's rows
-	infoChanged bool                // its info files are not as at the last read
-}
-
-// audiobookFolderShouldSkip returns the book when every part of the one rooted at
+// audiobookFolderShouldSkip returns true when every part of the book rooted at
 // folderPath (see audiobookBookParts) matches an existing media_files row by size + mtime AND the
-// linked media_items row is in a non-unmatched status. Drift, a missing
-// row, or unmatched status sends the book through the full reconcile path, and
-// nil is returned. A book of which only the info files changed is returned with
-// infoChanged set.
+// linked media_items row is in a non-unmatched status. False under any
+// drift, missing row, or unmatched status — the caller then falls through
+// to the full reconcile path.
 //
 // Errors are returned but the worker loop treats them as "do not skip".
 //
-// Audio files ffprobe already rejected are left out of the comparison and
-// returned separately.
-func (s *Scanner) audiobookFolderShouldSkip(ctx context.Context, folder *models.MediaFolder, folderPath, physical string, inventory audiobookInventory, walked *audiobookWalkedBook) (*unchangedAudiobook, error) {
+// Audio files ffprobe already rejected (rejectedAudiobookParts) have no row
+// and are left out of the comparison; unreadable counts them. files is the
+// number of the book's files when it is skipped.
+func (s *Scanner) audiobookFolderShouldSkip(ctx context.Context, folder *models.MediaFolder, folderPath, physical string, allowedPaths map[string]bool, walked *audiobookWalkedBook) (unreadable, files int, skip bool, err error) {
 	if s.fileRepo == nil || s.itemRepo == nil {
-		return nil, nil
+		return 0, 0, false, nil
 	}
 
 	// A book with no rows cannot be unchanged, so its files are not read.
 	existing, err := s.fileRepo.ListByObservedRootPath(ctx, folder.ID, folderPath)
 	if err != nil {
-		return nil, fmt.Errorf("list existing files: %w", err)
+		return 0, 0, false, fmt.Errorf("list existing files: %w", err)
 	}
 	if len(existing) == 0 {
-		return nil, nil
+		return 0, 0, false, nil
 	}
 	for _, file := range existing {
 		if file == nil || file.CanonicalRootPath != physical {
-			return nil, nil
+			return 0, 0, false, nil
 		}
 	}
-	book := &unchangedAudiobook{files: existing}
 	var onDisk []audiobookDiskFile
-	var source bookInfoSource
-	err = walked.partsOrRelist(folderPath, inventory.seen, func(parts []string) error {
-		source = audiobookInfoSource(folderPath, parts, inventory.info)
-		onDisk, book.rejected, err = statAudiobookDiskFiles(parts)
+	err = walked.partsOrRelist(folderPath, allowedPaths, func(parts []string) error {
+		onDisk, unreadable, err = statAudiobookDiskFiles(parts)
 		return err
 	})
 	if errors.Is(err, errFolderHasNoMedia) {
-		return nil, nil
+		return 0, 0, false, nil
 	}
 	if err != nil || len(onDisk) == 0 {
-		return nil, err
+		return 0, 0, false, err
 	}
 	if !audiobookFolderUnchanged(existing, onDisk) {
-		return nil, nil
+		return 0, 0, false, nil
 	}
 	// A previous scan may have retired an ignored part without rebuilding the
 	// remaining files' presentation. Matching sizes and mtimes do not make that
@@ -218,85 +210,66 @@ func (s *Scanner) audiobookFolderShouldSkip(ctx context.Context, folder *models.
 	for _, file := range existing {
 		if len(existing) == 1 {
 			if file.PresentationKind != "" || file.EditionKey != "" {
-				return nil, nil
+				return 0, 0, false, nil
 			}
 		} else if file.PresentationKind != audiobookMultipartKind || file.PresentationPartTotal != len(existing) {
-			return nil, nil
+			return 0, 0, false, nil
 		}
 	}
 
 	contentID := existing[0].ContentID
 	if contentID == "" {
-		return nil, nil
+		return 0, 0, false, nil
 	}
 	// All files must share the same content_id; fragmented folders need reconcile.
 	for _, mf := range existing[1:] {
 		if mf.ContentID != contentID {
-			return nil, nil
+			return 0, 0, false, nil
 		}
 	}
 	if audiobookTagRereadRequested(ctx, contentID) {
-		return nil, nil
+		return 0, 0, false, nil
 	}
-	var title, status, fingerprint string
-	err = s.fileRepo.Pool().QueryRow(ctx, `
-		SELECT mi.title, COALESCE(mi.status, ''), COALESCE(b.fingerprint, '')
-		FROM media_items mi
-		LEFT JOIN book_info_files b ON b.media_folder_id = $2 AND b.root_path = $3
-		WHERE mi.content_id = $1
-	`, contentID, folder.ID, folderPath).Scan(&title, &status, &fingerprint)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+	items, err := s.itemRepo.GetByIDs(ctx, []string{contentID})
 	if err != nil {
-		return nil, fmt.Errorf("get item for skip check: %w", err)
+		return 0, 0, false, fmt.Errorf("get item for skip check: %w", err)
 	}
-	if strings.TrimSpace(title) == "" || strings.EqualFold(strings.TrimSpace(status), "unmatched") {
-		return nil, nil
+	if len(items) == 0 || items[0] == nil {
+		return 0, 0, false, nil
 	}
-	book.contentID = contentID
-	if !source.unchanged(fingerprint) {
-		last, err := loadBookInfo(ctx, s.fileRepo.Pool(), folder.ID, contentID, folderPath)
-		if err != nil {
-			return nil, err
-		}
-		unread := false
-		if last == nil {
-			if unread, err = s.fileRepo.bookInfoUnread(ctx, folder.ID, folderPath, contentID, source); err != nil {
-				return nil, err
-			}
-		}
-		if !unread {
-			book.infoChanged = true
-			return book, nil
-		}
+	if strings.TrimSpace(items[0].Title) == "" {
+		return 0, 0, false, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(items[0].Status), "unmatched") {
+		return 0, 0, false, nil
 	}
 	paths := make([]string, len(existing))
 	for i, file := range existing {
 		paths[i] = file.FilePath
 	}
 	if !s.confirmUnchangedFiles(ctx, folder.ID, paths) {
-		return nil, nil
+		return 0, 0, false, nil
 	}
-	return book, nil
+	return unreadable, len(existing), true, nil
 }
 
 // statAudiobookDiskFiles stats the parts of a book (audiobookBookParts) for
-// the unchanged check, leaving out and returning the paths ffprobe already rejected.
-func statAudiobookDiskFiles(parts []string) (onDisk []audiobookDiskFile, rejected []string, err error) {
+// the unchanged check, leaving out files ffprobe already rejected and counting
+// them in unreadable.
+func statAudiobookDiskFiles(parts []string) (onDisk []audiobookDiskFile, unreadable int, err error) {
 	for _, full := range parts {
 		info, statErr := fspath.Stat(full)
 		if statErr != nil {
-			return nil, nil, fmt.Errorf("stat %s: %w", full, statErr)
+			return nil, 0, fmt.Errorf("stat %s: %w", full, statErr)
 		}
 		modTime := normalizeFileModifiedAt(info.ModTime())
 		if audiobookPartRejected(full, info.Size(), modTime) {
-			rejected = append(rejected, full)
+			unreadable++
 			continue
 		}
 		onDisk = append(onDisk, audiobookDiskFile{Path: full, Size: info.Size(), ModTime: modTime})
 	}
-	return onDisk, rejected, nil
+	return onDisk, unreadable, nil
 }
 
 // audiobookScanProgressInterval is how often an audiobook scan reports how
@@ -322,7 +295,6 @@ type audiobookRootScan struct {
 	candidates   []string                        // book roots: directories, or the files of loose single-file books
 	seenPaths    map[string]bool                 // audio files the walk accepted, and the disc folders it took them from
 	books        map[string]*audiobookWalkedBook // what the walk read of each book folder it found
-	info         bookInfoListing                 // the info files in each folder the walk read
 	// admit is a file an admin asked to scan by its exact path, which the
 	// walk keeps past the ignore files; "" for none.
 	admit        string
@@ -382,6 +354,7 @@ func walkAudiobookDirectories(ctx context.Context, path string, scan *audiobookR
 	discsWhole := true
 	for _, directory := range dir.directories {
 		outcome := audiobookNotDisc
+		//nolint:nestif // The walk keeps each admission check where it is decided.
 		if !inLibraryRoot && !scan.libraryRoots[directory] && isAudiobookDiscDirName(filepath.Base(directory)) {
 			var err error
 			var disc *audiobookDirFiles
@@ -537,13 +510,13 @@ func readAudiobookDirectory(ctx context.Context, path string, scan *audiobookRoo
 		onlyAdmitted = onlyAdmitted || skip
 	}
 	dir.files = &audiobookDirFiles{}
-	var bookInfoNames []string
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return dir, false, err
 		}
 		child := filepath.Join(path, entry.Name())
 		excluded := onlyAdmitted || ignoreRulesMatch(dir.childRules, child, entry.IsDir())
+		//nolint:nestif // The walk keeps each admission check where it is decided.
 		if excluded && !scan.admits(child) {
 			// An unresolved link could be a part or a disc folder; any
 			// other name is never read for parts.
@@ -557,10 +530,6 @@ func readAudiobookDirectory(ctx context.Context, path string, scan *audiobookRoo
 			continue
 		}
 		isDir := entry.IsDir()
-		if !isDir && isBookInfoName(entry.Name()) {
-			bookInfoNames = append(bookInfoNames, entry.Name())
-			continue
-		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			info, err := fspath.Stat(child)
 			if err != nil {
@@ -593,9 +562,6 @@ func readAudiobookDirectory(ctx context.Context, path string, scan *audiobookRoo
 			scan.seenPaths[child] = true
 			dir.audio = append(dir.audio, child)
 		}
-	}
-	if scan.info != nil {
-		scan.info.add(path, bookInfoNames)
 	}
 	return dir, true, nil
 }
@@ -662,7 +628,6 @@ func collectAudiobookRootScans(ctx context.Context, folderID int, roots, library
 			root:         cleanRoot,
 			libraryRoots: libraryRootSet,
 			seenPaths:    make(map[string]bool),
-			info:         make(bookInfoListing),
 			admit:        admit,
 		}
 		info, statErr := fspath.Stat(cleanRoot)
@@ -739,16 +704,11 @@ func splitAudiobookReconcileRoots(scans []audiobookRootScan) (roots []string, se
 	return roots, seenPaths, protectedPaths
 }
 
-type audiobookCandidate struct {
-	physical string
-	aliases  []string
-}
-
 // groupAudiobookCandidates dispatches each physical book once, by the
 // canonical path the walk resolved for a book folder. Retain logical aliases
 // for retry if the preferred path disappears after discovery.
-func groupAudiobookCandidates(scans []audiobookRootScan) []audiobookCandidate {
-	var groups []audiobookCandidate
+func groupAudiobookCandidates(scans []audiobookRootScan) [][]string {
+	var groups [][]string
 	byPhysical := make(map[string]int)
 	seen := make(map[string]bool)
 	for _, scan := range scans {
@@ -768,24 +728,24 @@ func groupAudiobookCandidates(scans []audiobookRootScan) []audiobookCandidate {
 				physical = path
 			}
 			if index, ok := byPhysical[physical]; ok {
-				groups[index].aliases = append(groups[index].aliases, path)
+				groups[index] = append(groups[index], path)
 			} else {
 				byPhysical[physical] = len(groups)
-				groups = append(groups, audiobookCandidate{physical: physical, aliases: []string{path}})
+				groups = append(groups, []string{path})
 			}
 		}
 	}
 	return groups
 }
 
-func (s *Scanner) reconcileAudiobookAliases(ctx context.Context, folder *models.MediaFolder, aliases []string, inventory audiobookInventory, inventoryAt time.Time, skipped, unreadable *int64, files *audiobookFileCounts) (retired []string, protect bool, err error) {
+func (s *Scanner) reconcileAudiobookAliases(ctx context.Context, folder *models.MediaFolder, aliases []string, inventory audiobookInventory, inventoryAt time.Time, skipped, unreadable *int64, files *audiobookFileCounts) error {
 	// Prefer the already indexed location. Adding an alias should not churn
 	// file IDs or overwrite a filesystem-derived title on every scan.
 	if s.fileRepo != nil && len(aliases) > 1 {
 		for i, path := range aliases {
 			id, err := s.fileRepo.FindContentIDByObservedRootPath(ctx, folder.ID, path, "audiobook")
 			if err != nil {
-				return nil, true, err
+				return err
 			}
 			if id != "" {
 				aliases[0], aliases[i] = aliases[i], aliases[0]
@@ -796,26 +756,20 @@ func (s *Scanner) reconcileAudiobookAliases(ctx context.Context, folder *models.
 	var failures []error
 	for _, path := range aliases {
 		if err := ctx.Err(); err != nil {
-			return nil, true, err
+			return err
 		}
 		walked := inventory.book(path)
-		result, err := s.reconcileAudiobookFolder(ctx, folder, path, inventory, walked, inventoryAt, len(aliases) > 1, skipped, unreadable, files)
+		err := s.reconcileAudiobookFolder(ctx, folder, path, inventory.seen, walked, inventoryAt, skipped, unreadable, files)
 		walked.release()
-		retired = append(retired, result.retired...)
-		switch {
-		case result.stale:
-			// A newer scan owns this book. Trying it through another
-			// alias would probe it again and could publish over that
-			// scan's rows.
-			return retired, true, nil
-		case err == nil:
-			return retired, false, nil
-		case !errors.Is(err, errFolderHasNoMedia):
-			failures = append(failures, err)
-			protect = protect || !result.rejected
+		if err != nil {
+			if !errors.Is(err, errFolderHasNoMedia) {
+				failures = append(failures, err)
+			}
+			continue
 		}
+		return nil
 	}
-	return retired, protect, errors.Join(failures...)
+	return errors.Join(failures...)
 }
 
 // ScanAudiobookFolder walks an audiobooks-typed media folder and writes
@@ -840,15 +794,15 @@ func (s *Scanner) ScanAudiobookFolder(ctx context.Context, folder *models.MediaF
 	if folder == nil {
 		return nil, errors.New("ScanAudiobookFolder: nil folder")
 	}
-	return s.scanAudiobookPaths(ctx, folder, folder.Paths, fullScan, true, "", "")
+	return s.scanAudiobookPaths(ctx, folder, folder.Paths, fullScan, true, "")
 }
 
-func (s *Scanner) scanAudiobookPaths(ctx context.Context, folder *models.MediaFolder, roots []string, fullScan, honorIgnores bool, admit, vanishedPath string) (*ScanResult, error) {
+func (s *Scanner) scanAudiobookPaths(ctx context.Context, folder *models.MediaFolder, roots []string, fullScan, honorIgnores bool, admit string) (*ScanResult, error) {
 	if s == nil || folder == nil {
 		return nil, errors.New("ScanAudiobookFolder: nil scanner or folder")
 	}
 	result := &ScanResult{}
-	err := s.scanAudiobookPathsInto(ctx, folder, roots, fullScan, honorIgnores, admit, vanishedPath, result)
+	err := s.scanAudiobookPathsInto(ctx, folder, roots, fullScan, honorIgnores, admit, result)
 	if err != nil {
 		return nil, err
 	}
@@ -857,7 +811,7 @@ func (s *Scanner) scanAudiobookPaths(ctx context.Context, folder *models.MediaFo
 
 // scanAudiobookPathsInto runs the scan for scanAudiobookPaths, adding its
 // counts to result as it goes.
-func (s *Scanner) scanAudiobookPathsInto(ctx context.Context, folder *models.MediaFolder, roots []string, fullScan, honorIgnores bool, admit, vanishedPath string, result *ScanResult) error {
+func (s *Scanner) scanAudiobookPathsInto(ctx context.Context, folder *models.MediaFolder, roots []string, fullScan, honorIgnores bool, admit string, result *ScanResult) error {
 	ctx = withScopedScan(ctx, fullScan)
 
 	warning, err := s.scanWarningBeforeWalk(ctx, folder.ID, fullScan)
@@ -896,29 +850,35 @@ func (s *Scanner) scanAudiobookPathsInto(ctx context.Context, folder *models.Med
 	inventory := newAudiobookInventory(seenPaths, scans)
 	reportProgress(ctx, audiobookScanProgress(folder.ID, len(candidates), 0, 0, 0))
 
-	scope := catalog.BookCleanupScope{
-		Full: fullScan, Roots: reconcileRoots, ExactPath: vanishedPath,
-		SeenPaths: seenPaths, ProtectedRoots: protectedPaths,
-	}
-	var cleanup audiobookScanCleanup
-	if len(candidates) > 0 {
-		cleanup, err = s.reconcileAudiobookCandidates(ctx, folder, candidates, inventory, inventoryAt, result)
-		if err != nil {
-			return err
+	if len(candidates) == 0 {
+		// No books on disk. Still reconcile (guarded) so a legitimately-emptied
+		// library converges — but only when a root was readable, and the
+		// empty-walk guard requires operator confirmation before deleting.
+		if len(reconcileRoots) > 0 {
+			if err := s.reconcileAudiobookMissingFiles(ctx, folder, reconcileRoots, inventoryAt, seenPaths, protectedPaths, fullScan, result); err != nil {
+				slog.WarnContext(ctx, "audiobook scan: missing-file reconcile failed", "component", "scanner", "folder_id", folder.ID, "error", err)
+			}
+		} else if len(scans) > 0 {
+			slog.WarnContext(ctx, "audiobook scan: every root walk failed; skipping missing-file reconciliation", "component", "scanner",
+				"folder_id", folder.ID)
 		}
+		s.countAudiobookFilesUnderFailedRoots(ctx, folder, scans, reconcileRoots, inventoryAt, result)
+		if walkFailures > 0 {
+			return s.setPartialWalkWarning(ctx, folder.ID, walkFailures, true)
+		}
+		if fullScan {
+			return s.clearPartialWalkWarning(ctx, folder.ID, warning)
+		}
+		return nil
 	}
 
-	// Keep observations from incomplete walks too. Their protected paths
-	// cover candidates that could not take part in missing-file marking.
-	scope.WalkFailureRoots = protectedPaths
-	if len(scope.Roots) == 0 && scope.ExactPath == "" && len(scans) > 0 {
-		slog.WarnContext(ctx, "audiobook scan: every root walk failed; skipping missing-file reconciliation", "component", "scanner",
-			"folder_id", folder.ID)
+	if err := s.reconcileAudiobookCandidates(ctx, folder, candidates, inventory, inventoryAt, result); err != nil {
+		return err
 	}
-	if err := s.reconcileAudiobookMissingFiles(ctx, folder, inventoryAt, &scope, cleanup, result); err != nil {
-		if vanishedPath != "" {
-			return err
-		}
+
+	// Reconcile files that vanished from disk now that the full walk's
+	// seenPaths is known and the scan completed without cancellation.
+	if err := s.reconcileAudiobookMissingFiles(ctx, folder, reconcileRoots, inventoryAt, seenPaths, protectedPaths, fullScan, result); err != nil {
 		slog.WarnContext(ctx, "audiobook scan: missing-file reconcile failed", "component", "scanner", "folder_id", folder.ID, "error", err)
 	}
 	s.countAudiobookFilesUnderFailedRoots(ctx, folder, scans, reconcileRoots, inventoryAt, result)
@@ -931,19 +891,13 @@ func (s *Scanner) scanAudiobookPathsInto(ctx context.Context, folder *models.Med
 	return nil
 }
 
-type audiobookScanCleanup struct {
-	failedBooks  []audiobookCandidate
-	retiredPaths []string
-}
-
 // reconcileAudiobookCandidates rebuilds or skips each discovered book in
 // parallel. ffprobe dominates per-book wall time (hundreds of ms each), so
 // single-threaded scans of a large library take days; the worker pool brings
 // this to hours. It fails when the scan is canceled, or when every attempted
-// book failed: a scan in which nothing could be read (a broken ffprobe, say)
-// proves nothing about the library, so it cleans nothing up. It adds the files
-// of the books it wrote and skipped, and the books it could not read, to result.
-func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *models.MediaFolder, candidates []audiobookCandidate, inventory audiobookInventory, inventoryAt time.Time, result *ScanResult) (audiobookScanCleanup, error) {
+// book failed. It adds the files of the books it wrote and skipped, and the
+// books it could not read, to result.
+func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *models.MediaFolder, candidates [][]string, inventory audiobookInventory, inventoryAt time.Time, result *ScanResult) error {
 	workers := audiobookScanWorkers()
 	slog.InfoContext(ctx, "audiobook scan: starting", "component", "scanner",
 		"folder_id", folder.ID,
@@ -951,7 +905,7 @@ func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *mode
 		"workers", workers,
 	)
 
-	ch := make(chan audiobookCandidate, workers*2)
+	ch := make(chan []string, workers*2)
 	var (
 		wg        sync.WaitGroup
 		processed int64
@@ -960,8 +914,7 @@ func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *mode
 		// unreadable counts audio files ffprobe rejected; their books are
 		// indexed without them.
 		unreadable int64
-		resultMu   sync.Mutex
-		cleanup    audiobookScanCleanup
+		cancelMu   sync.Mutex
 		failures   scanFailures
 		cancelErr  error
 		files      audiobookFileCounts
@@ -975,27 +928,20 @@ func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *mode
 	}()
 	for range workers {
 		wg.Go(func() {
-			for book := range ch {
-				path := book.aliases[0]
+			for aliases := range ch {
+				path := aliases[0]
 				if ctx.Err() != nil {
 					return
 				}
-				retired, protect, err := s.reconcileAudiobookAliases(ctx, folder, book.aliases, inventory, inventoryAt, &skipped, &unreadable, &files)
-				if protect || len(retired) > 0 || err != nil {
-					resultMu.Lock()
-					if protect {
-						cleanup.failedBooks = append(cleanup.failedBooks, book)
+				if err := s.reconcileAudiobookAliases(ctx, folder, aliases, inventory, inventoryAt, &skipped, &unreadable, &files); err != nil {
+					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+						cancelMu.Lock()
+						if cancelErr == nil {
+							cancelErr = err
+						}
+						cancelMu.Unlock()
+						return
 					}
-					cleanup.retiredPaths = append(cleanup.retiredPaths, retired...)
-					resultMu.Unlock()
-				}
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					resultMu.Lock()
-					cancelErr = cmp.Or(cancelErr, err)
-					resultMu.Unlock()
-					return
-				}
-				if err != nil {
 					atomic.AddInt64(&failed, 1)
 					failures.addf("%s: %w", path, err)
 					slog.WarnContext(ctx, "audiobook scan: folder failed", "component", "scanner",
@@ -1024,13 +970,16 @@ func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *mode
 		case <-ctx.Done():
 			close(ch)
 			wg.Wait()
-			return audiobookScanCleanup{}, ctx.Err()
+			return ctx.Err()
 		}
 	}
 	close(ch)
 	wg.Wait()
-	if err := cmp.Or(ctx.Err(), cancelErr); err != nil {
-		return audiobookScanCleanup{}, err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if cancelErr != nil {
+		return cancelErr
 	}
 
 	slog.InfoContext(ctx, "audiobook scan: completed", "component", "scanner",
@@ -1041,10 +990,15 @@ func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *mode
 		"unreadable_files", atomic.LoadInt64(&unreadable),
 		"elapsed_sec", int(time.Since(start).Seconds()),
 	)
-	if failed > 0 && skipped == 0 && failed == processed {
-		return audiobookScanCleanup{}, fmt.Errorf("audiobook scan failed for every attempted folder_id=%d: %w", folder.ID, failures.join())
+	if processedCount := atomic.LoadInt64(&processed); processedCount > 0 {
+		failedCount := atomic.LoadInt64(&failed)
+		skippedCount := atomic.LoadInt64(&skipped)
+		if failedCount > 0 && skippedCount == 0 && failedCount == processedCount {
+			return fmt.Errorf("audiobook scan failed for every attempted folder_id=%d: %w", folder.ID, failures.join())
+		}
 	}
-	return cleanup, nil
+
+	return nil
 }
 
 // reconcileAudiobookMissingFiles marks missing the cataloged files under the
@@ -1058,63 +1012,44 @@ func (s *Scanner) reconcileAudiobookCandidates(ctx context.Context, folder *mode
 // the files it newly marked missing, the files it left alone under a protected
 // path, and the rows its sweep removed to result, and sets EmptyRootGuarded
 // when the guard blocked cleanup.
-func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *models.MediaFolder, inventoryAt time.Time, scope *catalog.BookCleanupScope, cleanup audiobookScanCleanup, result *ScanResult) error {
-	if s.fileRepo == nil || s.libraryRepo == nil || (len(scope.Roots) == 0 && scope.ExactPath == "") {
+func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *models.MediaFolder, roots []string, inventoryAt time.Time, seenPaths map[string]bool, protectedPaths []string, fullScan bool, result *ScanResult) error {
+	if s.fileRepo == nil || s.libraryRepo == nil || len(roots) == 0 {
 		return nil
 	}
 
 	confirmedCleanup, blockAll, err := s.emptyCleanupDecision(
-		ctx, folder, scope.Roots, scope.SeenPaths, scope.Full, "audiobook",
+		ctx, folder, roots, seenPaths, fullScan, "audiobook",
 	)
 	if err != nil {
 		return err
 	}
 	if blockAll {
 		result.EmptyRootGuarded = true
-		if scope.ExactPath == "" {
-			return nil
-		}
-		// The empty-walk guard still applies to the subtree. The
-		// requested file can be checked and reconciled on its own.
-		scope.Roots = nil
+		return nil
 	}
-
 	// Protect configured roots that are unreachable or suspect-empty (a lost
 	// mount leaving its mountpoint) before marking, as the movie/series
 	// pipeline does. Marking first would let membership reconciliation remove
 	// those books even though the sweep below keeps their files.
-	scope.ProtectedRoots, err = s.sweepProtectedRoots(ctx, folder, confirmedCleanup, scope.ProtectedRoots)
+	protectedPaths, err = s.sweepProtectedRoots(ctx, folder, confirmedCleanup, protectedPaths)
 	if err != nil {
 		return err
-	}
-
-	keep := make(map[string]bool)
-	if err := s.keepFailedAudiobookFiles(ctx, folder, cleanup.failedBooks, keep); err != nil {
-		return err
-	}
-	maps.Copy(scope.SeenPaths, keep)
-	if err := s.confirmVanishedAudiobookPath(ctx, folder, scope); err != nil {
-		return err
-	}
-
-	if len(scope.Roots) == 0 && scope.ExactPath == "" {
-		return nil
 	}
 
 	now := time.Now().UTC()
 	missing := 0
 	// A file under nested library roots is listed once per root.
 	kept := make(map[string]bool)
-	for _, root := range scope.Roots {
+	for _, root := range roots {
 		existing, err := s.fileRepo.ListScanPresenceWrittenBefore(ctx, folder.ID, root, inventoryAt)
 		if err != nil {
 			return fmt.Errorf("listing existing audiobook files for %q: %w", root, err)
 		}
 		for _, mf := range existing {
-			if scope.SeenPaths[mf.FilePath] {
+			if seenPaths[mf.FilePath] {
 				continue
 			}
-			if pathWithinAnyRoot(mf.FilePath, scope.ProtectedRoots) {
+			if pathWithinAnyRoot(mf.FilePath, protectedPaths) {
 				if !kept[mf.FilePath] {
 					kept[mf.FilePath] = true
 					result.MissingSkippedProtected++
@@ -1139,15 +1074,7 @@ func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *mo
 		}
 	}
 
-	// The empty-walk guard and mark pass use the actual walk. Only the
-	// cleanup sweep treats rows retired by a successful write as absent,
-	// unless the path now belongs to a book that failed.
-	for _, path := range cleanup.retiredPaths {
-		if !keep[path] {
-			delete(scope.SeenPaths, path)
-		}
-	}
-	trashed, removedMemberships, deletedItems, err := s.sweepMissingBooks(ctx, folder, scope)
+	trashed, removedMemberships, deletedItems, err := s.sweepMissingWithProtectedRoots(ctx, folder, protectedPaths)
 	result.FilesDeleted += trashed
 	result.MembershipsRemoved += removedMemberships
 	result.ItemsDeleted += deletedItems
@@ -1202,11 +1129,10 @@ func audiobookScanProgress(folderID int, total, processed, failed, skipped int) 
 
 // audiobookFolderUnchangedOnDisk runs audiobookFolderShouldSkip for the book
 // at physical, logging a failed check, which then counts as changed.
-func (s *Scanner) audiobookFolderUnchangedOnDisk(ctx context.Context, folder *models.MediaFolder, folderPath, physical string, physicalErr error, inventory audiobookInventory, walked *audiobookWalkedBook) *unchangedAudiobook {
-	var unchanged *unchangedAudiobook
+func (s *Scanner) audiobookFolderUnchangedOnDisk(ctx context.Context, folder *models.MediaFolder, folderPath, physical string, physicalErr error, allowedPaths map[string]bool, walked *audiobookWalkedBook) (rejected, files int, unchanged bool) {
 	err := physicalErr
 	if err == nil {
-		unchanged, err = s.audiobookFolderShouldSkip(ctx, folder, folderPath, physical, inventory, walked)
+		rejected, files, unchanged, err = s.audiobookFolderShouldSkip(ctx, folder, folderPath, physical, allowedPaths, walked)
 	}
 	// A folder gone since the walk is reported by the parse that follows.
 	if err != nil && !errors.Is(physicalErr, os.ErrNotExist) {
@@ -1216,42 +1142,7 @@ func (s *Scanner) audiobookFolderUnchangedOnDisk(ctx context.Context, folder *mo
 			"error", err,
 		)
 	}
-	return unchanged
-}
-
-// readAudiobook settles the home of the book rooted at folderPath (a book folder, or
-// the file of a loose single-file book) and reads the book: from its files, or, when
-// only its info files changed, from those and what the last read stored. It returns
-// an error wrapping errFolderHasNoMedia when the book has no audio files, so the
-// caller can skip it. Every other error is a real failure.
-func (s *Scanner) readAudiobook(ctx context.Context, folder *models.MediaFolder, folderPath, physical string, physicalErr error, inventory audiobookInventory, walked *audiobookWalkedBook, unchanged *unchangedAudiobook) (book *parsedAudiobook, home bookHome, err error) {
-	if s.fileRepo == nil || s.itemRepo == nil {
-		return nil, home, errors.New("repositories not configured on Scanner")
-	}
-	err = walked.partsOrRelist(folderPath, inventory.seen, func(parts []string) error {
-		files, _, err := statAudiobookDiskFiles(parts)
-		if err == nil {
-			err = physicalErr
-		}
-		if err != nil {
-			return err
-		}
-		if err := inventory.probes.load(ctx, s, folder); err != nil {
-			return err
-		}
-		if home, err = s.settleAudiobook(ctx, s.fileRepo.Pool(), folder, inventory.probes, folderPath, physical, files, nil); err != nil {
-			return err
-		}
-		if unchanged != nil && home.last != nil && home.last.tags != nil {
-			book = unchanged.audiobook(*home.last.tags)
-		} else if book, err = parseAudiobookParts(ctx, s.ffprobePath, folderPath, parts); err != nil {
-			return err
-		}
-		book.parts, book.source = parts, audiobookInfoSource(folderPath, parts, inventory.info)
-		book.readInfo(ctx, home.last, folderPath, folder.Paths)
-		return nil
-	})
-	return book, home, err
+	return rejected, files, unchanged && err == nil
 }
 
 // audiobookRootUnmoved checks, after the parse, that folderPath still resolves
@@ -1272,73 +1163,92 @@ func audiobookRootUnmoved(folderPath, physical string, physicalErr error) error 
 	return nil
 }
 
-type audiobookReconcileOutcome struct {
-	retired  []string
-	rejected bool
-	stale    bool
-
-	// What publishAudiobook wrote.
-	contentID   string
-	added       int
-	previousIDs []string // the items the book's files belonged to before
-}
-
 // unreadable, when set, counts audio files ffprobe rejected that the book was
 // indexed without.
-func (s *Scanner) reconcileAudiobookFolder(ctx context.Context, folder *models.MediaFolder, folderPath string, inventory audiobookInventory, walked *audiobookWalkedBook, inventoryAt time.Time, multipleAliases bool, skipped, unreadable *int64, files *audiobookFileCounts) (outcome audiobookReconcileOutcome, err error) {
+func (s *Scanner) reconcileAudiobookFolder(ctx context.Context, folder *models.MediaFolder, folderPath string, allowedPaths map[string]bool, walked *audiobookWalkedBook, inventoryAt time.Time, skipped, unreadable *int64, files *audiobookFileCounts) error {
 	// Resolved once per book, so the skip check, the identity lookup and the
 	// rows it writes agree on the physical root.
 	physical, physicalErr := canonicalWalkPath(folderPath)
-	unchanged := s.audiobookFolderUnchangedOnDisk(ctx, folder, folderPath, physical, physicalErr, inventory, walked)
-	if unchanged != nil && !unchanged.infoChanged {
+	if rejected, unchangedFiles, unchanged := s.audiobookFolderUnchangedOnDisk(ctx, folder, folderPath, physical, physicalErr, allowedPaths, walked); unchanged {
 		// Linking runs when either format is added or its metadata changes.
 		// An unchanged, unlinked book must not repeat the candidate search.
 		atomic.AddInt64(skipped, 1)
-		files.skipped(len(unchanged.files))
+		files.skipped(unchangedFiles)
 		if unreadable != nil {
-			atomic.AddInt64(unreadable, int64(len(unchanged.rejected)))
+			atomic.AddInt64(unreadable, int64(rejected))
 		}
-		if len(unchanged.rejected) > 0 || multipleAliases {
-			outcome.retired = s.retiredPathsOfUnchangedAudiobook(ctx, folder.ID, unchanged.contentID, folderPath, physical, unchanged.rejected, inventoryAt)
-		}
-		return outcome, nil
+		return nil
 	}
-	parsed, home, err := s.readAudiobook(ctx, folder, folderPath, physical, physicalErr, inventory, walked, unchanged)
+	parsed, err := parseAudiobookFolder(ctx, s.ffprobePath, folderPath, allowedPaths, walked)
 	if err != nil {
-		if rejection, ok := errors.AsType[*noReadableAudiobookPartError](err); ok && s.fileRepo != nil {
-			if err := audiobookRootUnmoved(folderPath, physical, physicalErr); err != nil {
-				return outcome, err
-			}
-			return s.reconcileRejectedAudiobook(ctx, folder, folderPath, physical, inventoryAt, rejection, skipped)
+		if errors.Is(err, errFolderHasNoMedia) {
+			return err
 		}
-		return outcome, fmt.Errorf("parse audiobook folder %s: %w", folderPath, err)
+		var unreadableBook *noReadableAudiobookPartError
+		if errors.As(err, &unreadableBook) {
+			s.retireUnreadableAudiobookFiles(ctx, folder.ID, unreadableBook.paths)
+		}
+		return fmt.Errorf("parse audiobook folder %s: %w", folderPath, err)
 	}
 	if err := audiobookRootUnmoved(folderPath, physical, physicalErr); err != nil {
-		return outcome, err
+		return err
 	}
 	if unreadable != nil {
 		atomic.AddInt64(unreadable, int64(len(parsed.UnreadableParts)))
 	}
 
-	for range maxBookSettleTries {
-		home, err = s.publishAudiobook(ctx, folder, folderPath, physical, inventoryAt, inventory.probes, home, parsed, &outcome)
-		if !errors.Is(err, errBookMoved) {
-			break
-		}
-		parsed.readInfo(ctx, home.last, folderPath, folder.Paths)
-	}
-	if errors.Is(err, errAudiobookInventoryStale) {
-		noteStaleAudiobookInventory(ctx, folder.ID, folderPath, skipped)
-		outcome.stale = true
-		return outcome, nil
-	}
+	contentID, err := s.upsertAudiobookMediaItem(ctx, folder.ID, folderPath, physical, parsed)
 	if err != nil {
-		return outcome, err
+		return fmt.Errorf("upsert audiobook item: %w", err)
 	}
-	contentID := outcome.contentID
-	files.wrote(outcome.added, len(parsed.Files))
-	s.reconcilePublishedAudiobookRelinks(ctx, folder.ID, outcome.previousIDs)
+	// Keep item metadata, file rows, and folder-level audiobook indexes in one
+	// transaction. A multi-part book must not become visible with only some of
+	// its parts after a worker or database failure.
+	tx, err := s.fileRepo.Pool().Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin audiobook folder transaction: %w", err)
+	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelCleanup()
+	defer func() { _ = tx.Rollback(cleanupCtx) }()
+	if err := s.upsertAudiobookPresentationTx(ctx, tx, folder, contentID, folderPath, physical, parsed, inventoryAt); errors.Is(err, errAudiobookInventoryStale) {
+		slog.InfoContext(ctx, "audiobook scan: book changed after this scan listed it; leaving it to the scan that saw the change", "component", "scanner", "folder_id", folder.ID, "path", folderPath)
+		atomic.AddInt64(skipped, 1)
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("upsert audiobook presentation: %w", err)
+	}
+	added, err := countAudiobookFilesAddedTx(ctx, tx, parsed)
+	if err != nil {
+		return err
+	}
+	if err := s.upsertAudiobookSeriesTx(ctx, tx, contentID, parsed); err != nil {
+		return fmt.Errorf("upsert audiobook series: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (content_id, media_folder_id) DO NOTHING
+	`, contentID, folder.ID); err != nil {
+		return fmt.Errorf("upsert audiobook library membership: %w", err)
+	}
+	if parsed.ASIN != "" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO media_item_provider_ids (content_id, provider, provider_id, item_type)
+			VALUES ($1, 'asin', $2, 'audiobook')
+			ON CONFLICT DO NOTHING
+		`, contentID, parsed.ASIN); err != nil {
+			return fmt.Errorf("upsert audiobook ASIN provider id: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit audiobook folder transaction: %w", err)
+	}
+	files.wrote(added, len(parsed.Files))
 	s.applyAudiobookCovers(ctx, folder.ID, contentID, folderPath, parsed)
+	if err := s.upsertAudiobookPeople(ctx, contentID, parsed); err != nil {
+		return fmt.Errorf("upsert audiobook people: %w", err)
+	}
 	s.autoLinkLiteraryWork(ctx, contentID)
 	noteAudiobookTagReread(ctx, contentID)
 	slog.InfoContext(ctx, "audiobook scan: indexed", "component", "scanner",
@@ -1349,104 +1259,7 @@ func (s *Scanner) reconcileAudiobookFolder(ctx context.Context, folder *models.M
 		"files", len(parsed.Files),
 		"unreadable_files", len(parsed.UnreadableParts),
 	)
-	return outcome, nil
-}
-
-// publishAudiobook writes the book parsed, read for home, and notes in outcome what
-// it wrote. It returns the home the book has now, with errBookMoved when that is
-// another one, and then writes nothing.
-//
-// Item metadata, credits, file rows, and folder-level audiobook indexes are kept
-// in one transaction. A multi-part book must not become visible with only
-// some of its parts after a worker or database failure, nor be taken for read
-// when part of the read was not stored.
-func (s *Scanner) publishAudiobook(ctx context.Context, folder *models.MediaFolder, folderPath, physical string, inventoryAt time.Time, probes *bookProbes, home bookHome, parsed *parsedAudiobook, outcome *audiobookReconcileOutcome) (settled bookHome, err error) {
-	people, err := s.resolveBookPeople(ctx, parsed.credits())
-	if err != nil {
-		return home, fmt.Errorf("resolve audiobook credits: %w", err)
-	}
-	tx, err := s.fileRepo.Pool().Begin(ctx)
-	if err != nil {
-		return home, fmt.Errorf("begin audiobook folder transaction: %w", err)
-	}
-	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancelCleanup()
-	defer func() { _ = tx.Rollback(cleanupCtx) }()
-	if err := lockAudiobookInventoryTx(ctx, tx, folder.ID, physical, folderPath, parsed.Files, inventoryAt); err != nil {
-		return home, err
-	}
-	if err := lockBookInfoTx(ctx, tx, folder.ID, folderPath); err != nil {
-		return home, err
-	}
-	onDisk := make([]audiobookDiskFile, len(parsed.Files))
-	for i, file := range parsed.Files {
-		onDisk[i] = audiobookDiskFile{Path: file.Path, Size: file.Size, ModTime: file.ModifiedAt}
-	}
-	paths := audiobookLookupPaths(onDisk)
-	if err := lockBookFilesTx(ctx, tx, home.contentID, paths...); err != nil {
-		return home, err
-	}
-	settled, err = s.settleAudiobook(ctx, tx, folder, probes, folderPath, physical, onDisk, parsed)
-	if err == nil && !settled.same(home) {
-		err = errBookMoved
-	}
-	if err != nil {
-		return settled, err
-	}
-	contentID, created := settled.contentID, settled.contentID == ""
-	if created {
-		if contentID, err = idgen.NextID(); err != nil {
-			return settled, fmt.Errorf("generate content_id: %w", err)
-		}
-	}
-	outcome.contentID = contentID
-	if outcome.previousIDs, err = previousAudiobookFileLinks(ctx, tx, folder.ID, contentID, paths); err != nil {
-		return settled, err
-	}
-	if outcome.retired, err = s.upsertAudiobookPresentationTx(ctx, tx, folder, contentID, created, settled.left, folderPath, physical, parsed, inventoryAt); err != nil {
-		return settled, fmt.Errorf("upsert audiobook presentation: %w", err)
-	}
-	if outcome.added, err = countAudiobookFilesAddedTx(ctx, tx, paths); err != nil {
-		return settled, err
-	}
-	// A match does not own the series, so the files' series follows the same rule
-	// with or without one.
-	said, before := parsed.said(), parsed.last.before()
-	if err := writeBookSeriesTx(ctx, tx, "audiobook_series", contentID, said, before, false); err != nil {
-		return settled, err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at)
-		VALUES ($1, $2, NOW())
-		ON CONFLICT (content_id, media_folder_id) DO NOTHING
-	`, contentID, folder.ID); err != nil {
-		return settled, fmt.Errorf("upsert audiobook library membership: %w", err)
-	}
-	matched, err := audiobookProviderMatched(ctx, tx, contentID)
-	if err != nil {
-		return settled, err
-	}
-	// An earlier build stored the one of the tags or of the folder's name then.
-	gaveASIN := []string{parsed.tags.ASIN, parsed.pathASIN}
-	for _, row := range settled.left {
-		gaveASIN = append(gaveASIN, parseAudiobookPath(audiobookBookPath(row.ObservedRootPath, folder.Paths)).ASIN)
-	}
-	if before != nil {
-		gaveASIN = []string{before.ASIN}
-	}
-	if err := setBookFileIDTx(ctx, tx, contentID, "audiobook", "asin", said.ASIN, matched, gaveASIN...); err != nil {
-		return settled, err
-	}
-	if err := s.writeBookCreditsTx(ctx, tx, contentID, people, before, matched, lockedFieldCrew); err != nil {
-		return settled, fmt.Errorf("upsert audiobook people: %w", err)
-	}
-	if err := storeBookInfoTx(ctx, tx, folder.ID, folderPath, contentID, parsed.last, parsed.read, said, &parsed.tags); err != nil {
-		return settled, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return settled, fmt.Errorf("commit audiobook folder transaction: %w", err)
-	}
-	return settled, nil
+	return nil
 }
 
 // applyAudiobookCovers sets a book's poster from a sidecar image in its folder
@@ -1474,6 +1287,23 @@ func (s *Scanner) applyAudiobookCovers(ctx context.Context, folderID int, conten
 				"error", err,
 			)
 		}
+	}
+}
+
+// retireUnreadableAudiobookFiles marks missing the rows of a book whose every
+// file ffprobe now rejects. The files are still on disk, so the missing-file
+// sweep would otherwise keep offering a book that cannot play. Failure only
+// delays this to the next scan, so it is logged rather than returned.
+func (s *Scanner) retireUnreadableAudiobookFiles(ctx context.Context, folderID int, paths []string) {
+	if s.fileRepo == nil || len(paths) == 0 {
+		return
+	}
+	if _, err := s.fileRepo.Pool().Exec(ctx, `
+		UPDATE media_files SET missing_since = COALESCE(missing_since, NOW())
+		WHERE media_folder_id = $1 AND file_path = ANY($2) AND missing_since IS NULL
+	`, folderID, paths); err != nil {
+		slog.WarnContext(ctx, "audiobook scan: could not retire unreadable files", "component", "scanner",
+			"folder_id", folderID, "error", err)
 	}
 }
 
@@ -1513,27 +1343,118 @@ func applyAudiobookEmbeddedCover(
 	return true, nil
 }
 
+// upsertAudiobookMediaItem reuses an item already linked to the same filesystem
+// root, then falls back to the stricter ABS duplicate rule, or creates a new row.
+// It intentionally avoids title/year-only dedupe because audiobooks often share
+// titles, unknown years, or edition-specific credits. Returns the content_id used.
+func (s *Scanner) upsertAudiobookMediaItem(ctx context.Context, folderID int, folderPath, physical string, book *parsedAudiobook) (string, error) {
+	if s.itemRepo == nil {
+		return "", fmt.Errorf("itemRepo not configured on Scanner")
+	}
+	if s.fileRepo == nil {
+		return "", fmt.Errorf("fileRepo not configured on Scanner")
+	}
+
+	// Include missing rows so a surviving alias restores the same identity.
+	var existingID string
+	err := s.fileRepo.Pool().QueryRow(ctx, `
+		SELECT mf.content_id FROM media_files mf
+		JOIN media_items mi ON mi.content_id = mf.content_id
+		WHERE mf.media_folder_id = $1 AND mf.canonical_root_path = $2
+		  AND mi.type = 'audiobook'
+		ORDER BY mf.missing_since NULLS FIRST, mf.id
+		LIMIT 1
+	`, folderID, physical).Scan(&existingID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("find audiobook by physical root: %w", err)
+	}
+	if existingID == "" {
+		// Upgrade books indexed before canonical roots followed symlinks.
+		existingID, err = s.fileRepo.FindContentIDByRootPath(ctx, folderID, folderPath, "audiobook")
+	} else {
+		err = nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find audiobook by root path: %w", err)
+	}
+	cleanTitle := stripNarratorSuffix(book.Title)
+	if cleanTitle == "" {
+		cleanTitle = book.Title
+	}
+	if existingID == "" {
+		if existing := s.findAudiobookByFilePath(ctx, folderID, book); existing != nil {
+			existingID = existing.ContentID
+		} else if existing := s.findAudiobookDuplicate(ctx, folderID, book, cleanTitle); existing != nil {
+			existingID = existing.ContentID
+		}
+	}
+	contentID, err := s.claimAudiobookIdentity(ctx, folderID, physical, existingID, book, cleanTitle)
+	if err != nil {
+		return "", err
+	}
+	return contentID, nil
+}
+
+// Use the existing root-claim table so concurrent scoped scans through different
+// aliases agree on identity before either has written its media files.
+func (s *Scanner) claimAudiobookIdentity(ctx context.Context, folderID int, physical, existingID string, book *parsedAudiobook, title string) (string, error) {
+	tx, err := s.fileRepo.Pool().Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	defer func() { _ = tx.Rollback(cleanupCtx) }()
+	if err := lockAudiobookRoot(ctx, tx, folderID, physical); err != nil {
+		return "", err
+	}
+	var claimedID string
+	err = tx.QueryRow(ctx, `SELECT content_id FROM media_item_roots
+		WHERE media_folder_id = $1 AND canonical_root_path = $2`, folderID, physical).Scan(&claimedID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if claimedID == "" {
+		claimedID = existingID
+		if claimedID == "" {
+			claimedID, err = idgen.NextID()
+			if err != nil {
+				return "", err
+			}
+			item := &models.MediaItem{ContentID: claimedID, SortTitle: titleutil.DeriveDefaultSortTitle(title)}
+			applyBookToMediaItem(item, book, false)
+			if err := s.itemRepo.UpsertTx(ctx, tx, item); err != nil {
+				return "", err
+			}
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO media_item_roots (media_folder_id, canonical_root_path, content_id)
+			VALUES ($1, $2, $3) ON CONFLICT (media_folder_id, canonical_root_path)
+			DO UPDATE SET last_seen_at = NOW() RETURNING content_id`, folderID, physical, claimedID).Scan(&claimedID); err != nil {
+			return "", err
+		}
+	} else if err := catalog.NewRootClaimRepository(s.fileRepo.Pool()).Claim(ctx, tx, folderID, physical, claimedID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return claimedID, nil
+}
+
 func lockAudiobookRoot(ctx context.Context, tx pgx.Tx, folderID int, physical string) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("audiobook:%d:%s", folderID, physical))
 	return err
 }
 
-func (s *Scanner) updateAudiobookMediaItemTx(ctx context.Context, tx pgx.Tx, contentID string, created bool, book *parsedAudiobook) error {
-	if created {
-		item := &models.MediaItem{ContentID: contentID}
-		applyBookToMediaItem(item, book, false)
-		return s.itemRepo.UpsertTx(ctx, tx, item)
-	}
+func (s *Scanner) updateAudiobookMediaItemTx(ctx context.Context, tx pgx.Tx, contentID string, book *parsedAudiobook) error {
 	// Lock the row before reading it and its match: the enricher writes a
 	// match under the same lock, so this write cannot replace one that
 	// commits in between with values from the tags.
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM media_items WHERE content_id = $1 FOR UPDATE`, contentID); err != nil {
 		return fmt.Errorf("lock audiobook media item %s: %w", contentID, err)
 	}
-	if reset, err := runAudiobookTagRereadReset(ctx, tx, contentID); err != nil {
+	if err := runAudiobookTagRereadReset(ctx, tx, contentID); err != nil {
 		return fmt.Errorf("reset audiobook match %s: %w", contentID, err)
-	} else if reset {
-		book.last = nil // the item no longer shows what that read gave it
 	}
 	item, err := s.itemRepo.GetByIDTx(ctx, tx, contentID)
 	if err != nil {
@@ -1547,46 +1468,89 @@ func (s *Scanner) updateAudiobookMediaItemTx(ctx context.Context, tx pgx.Tx, con
 	return s.itemRepo.UpsertTx(ctx, tx, item)
 }
 
+func resolveAudiobookMediaItem(
+	ctx context.Context,
+	rootFinder filesystemRootContentFinder,
+	itemWriter filesystemMediaItemWriter,
+	folderID int,
+	folderPath string,
+	book *parsedAudiobook,
+) (string, error) {
+	if rootFinder == nil {
+		return "", fmt.Errorf("root content finder not configured")
+	}
+	if itemWriter == nil {
+		return "", fmt.Errorf("media item writer not configured")
+	}
+	existingID, err := rootFinder.FindContentIDByRootPath(ctx, folderID, folderPath, "audiobook")
+	if err != nil {
+		return "", fmt.Errorf("find audiobook by root path: %w", err)
+	}
+	if existingID != "" {
+		return existingID, nil
+	}
+
+	cleanTitle := stripNarratorSuffix(book.Title)
+	if cleanTitle == "" {
+		cleanTitle = book.Title
+	}
+	return createAudiobookMediaItem(ctx, itemWriter, book, cleanTitle)
+}
+
+func createAudiobookMediaItem(ctx context.Context, itemWriter filesystemMediaItemWriter, book *parsedAudiobook, cleanTitle string) (string, error) {
+	id, err := idgen.NextID()
+	if err != nil {
+		return "", fmt.Errorf("generate content_id: %w", err)
+	}
+	item := &models.MediaItem{
+		ContentID: id,
+		Type:      "audiobook",
+		Title:     cleanTitle,
+		SortTitle: titleutil.DeriveDefaultSortTitle(cleanTitle),
+		Year:      book.Year,
+	}
+	applyBookToMediaItem(item, book, false)
+	if err := itemWriter.Upsert(ctx, item); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 // findAudiobookDuplicate returns an existing audiobook media_items row that
 // matches the parsed book on (author, narrator, year, duration ±0.5%/±10s,
-// punctuation-normalized title) and that this folder replaces, with the rows of
-// the folders the item was at. Used after the lookups by place and files miss, so
-// a folder that was moved and edited keeps its item and listening progress.
-// Returns "" when no match exists or any required attribute (author, narrator,
-// year, duration) is missing — under-tagged files don't qualify for automatic
-// dedup.
+// punctuation-normalized title) and that this folder replaces. Used after the
+// file-path lookup misses, so a moved or renamed folder keeps its item and
+// listening progress. Returns nil when no match exists or any required
+// attribute (author, narrator, year, duration) is missing — under-tagged files
+// don't qualify for automatic dedup.
 //
-// The rule: a moved or renamed folder keeps its item; two copies on disk are two
-// items. The first candidate, in query order, is reused that passes both checks:
-//   - Credits: the query matches on the first author and narrator only, and
-//     recordings that share those but differ in the rest of the cast are
-//     different editions, so every tagged credit must be on the candidate. The
-//     candidate may have more, as a provider match stores fuller credits.
-//   - Location: the files of all the candidate's folders in this library are gone
-//     from disk. A row marked missing is no proof: a mount that dropped looks so.
-//
-// One whose files name another work is another book.
-func (s *Scanner) findAudiobookDuplicate(ctx context.Context, q bookQueryer, folder *models.MediaFolder, probes *bookProbes, book *parsedAudiobook) (contentID string, left []*models.MediaFile, err error) {
+// The rule, per pickAudiobookDuplicate: a moved or renamed folder keeps its
+// item; two copies on disk are two items. A candidate is reused only when it
+// carries every tagged credit and none of its indexed files in this library
+// is still on disk.
+func (s *Scanner) findAudiobookDuplicate(ctx context.Context, folderID int, book *parsedAudiobook, cleanTitle string) *models.MediaItem {
+	if s.fileRepo == nil {
+		return nil
+	}
 	if book.Author == "" || book.Narrator == "" || book.Year == 0 {
-		return "", nil, nil
+		return nil
 	}
 	var totalDuration int
 	for _, f := range book.Files {
 		totalDuration += f.Duration
 	}
 	if totalDuration <= 0 {
-		return "", nil, nil
+		return nil
 	}
 	tolerance := totalDuration / 200 // 0.5%
 	if tolerance < 10 {
 		tolerance = 10
 	}
-	cleanTitle := book.cleanTitle()
 	titleKey := normalizeAudiobookDedupeTitle(cleanTitle)
 	if titleKey == "" {
-		return "", nil, nil
+		return nil
 	}
-	rows, err := q.Query(ctx,
+	rows, err := s.fileRepo.Pool().Query(ctx,
 		audiobookDuplicateCandidateSQL,
 		book.Author,
 		book.Narrator,
@@ -1594,87 +1558,103 @@ func (s *Scanner) findAudiobookDuplicate(ctx context.Context, q bookQueryer, fol
 		totalDuration,
 		tolerance,
 		titleKey,
-		book.WorkIDs,
 	)
 	if err != nil {
-		return "", nil, err
+		return nil
 	}
-	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Title string }])
-	if err != nil {
-		return "", nil, err
-	}
+	defer rows.Close()
+
+	var existingID string
 	var candidates []string
-	for _, item := range found {
-		if audiobookDedupeTitlesMatch(item.Title, cleanTitle) {
-			candidates = append(candidates, item.ID)
+	for rows.Next() {
+		var candidateID, candidateTitle string
+		if err := rows.Scan(&candidateID, &candidateTitle); err != nil {
+			return nil
+		}
+		if audiobookDedupeTitlesMatch(candidateTitle, cleanTitle) {
+			candidates = append(candidates, candidateID)
 		}
 	}
-	credits, err := bookCredits(ctx, q, candidates)
+	if rows.Err() != nil {
+		return nil
+	}
+	rows.Close()
+	credits, err := s.audiobookCandidateCredits(ctx, candidates)
 	if err != nil {
-		return "", nil, err
+		return nil
 	}
-	folders, err := audiobookFolders(ctx, q, folder.ID, candidates...)
+	files, err := s.audiobookCandidateFiles(ctx, folderID, candidates)
 	if err != nil {
-		return "", nil, err
+		return nil
 	}
-	for _, id := range candidates {
-		if !audiobookCreditsContain(credits[id], book.credits()) {
-			continue
-		}
-		left := slices.Concat(folders[id]...)
-		if gone, err := probes.allGone(ctx, s, folder, left); err != nil {
-			return "", nil, err
-		} else if gone {
-			return id, left, nil
-		}
+	existingID = pickAudiobookDuplicate(candidates, credits, files, book.credits(), fspath.Stat)
+	if existingID == "" {
+		return nil
 	}
-	return "", nil, nil
+
+	items, err := s.itemRepo.GetByIDs(ctx, []string{existingID})
+	if err != nil || len(items) == 0 {
+		return nil
+	}
+	return items[0]
 }
 
-// findAudiobookByFilePath returns the audiobook item whose first part is one of
-// these audio files, preferring a present row and then the earliest part, with where
-// that row says the book is, and whether the row is present. It returns "" for a new
-// folder.
+// findAudiobookByFilePath returns an existing audiobook media_items row whose
+// first part is one of this book's audio files, preferring the earliest part.
+// Returns nil when no match exists (a fresh scan of a new folder).
 //
 // Matching only an item's first part lets a regrouped library keep identities
 // without two books claiming one item: when separate disc items merge into one
 // book, the book keeps disc 1's item; when one item made of loose files splits
 // into one book per file, the first file keeps it and the rest get new items.
-func findAudiobookByFilePath(ctx context.Context, q bookQueryer, folderID int, files []audiobookDiskFile) (place audiobookPlace, present bool, err error) {
+func (s *Scanner) findAudiobookByFilePath(ctx context.Context, folderID int, book *parsedAudiobook) *models.MediaItem {
+	if s.fileRepo == nil || len(book.Files) == 0 {
+		return nil
+	}
+	paths := audiobookLookupPaths(book.Files)
+	if len(paths) == 0 {
+		return nil
+	}
 	// A file matches its own row exactly. When no row has the exact path, a
 	// row whose path differs only in case is the same file under other casing
 	// (a case-insensitive filesystem, or a case-only rename) only if both
 	// paths reach one file or the row's path is gone; on a case-sensitive
 	// filesystem "A.mp3" and "a.mp3" are two files and must not claim one item.
-	// The library is named outside the CTE for the reason bookFilesOfSizeSQL gives.
-	rows, err := q.Query(ctx, `
-		WITH mf AS MATERIALIZED (
-			SELECT f.id, f.content_id, f.media_folder_id, f.observed_root_path, f.file_path, f.missing_since, f.presentation_part_index, p.path, p.ord
-			FROM unnest($1::text[]) WITH ORDINALITY AS p(path, ord)
-			JOIN media_files f ON lower(f.file_path) = lower(p.path)
-		)
-		SELECT mf.content_id, mf.observed_root_path, mf.missing_since IS NULL, mf.file_path, mf.path
-		FROM mf JOIN media_items mi ON mi.content_id = mf.content_id
-		WHERE mf.media_folder_id = $2 AND mi.type = 'audiobook'
+	rows, err := s.fileRepo.Pool().Query(ctx, `
+		SELECT mf.content_id, mf.file_path, p.path
+		FROM unnest($1::text[]) WITH ORDINALITY AS p(path, ord)
+		JOIN media_files mf ON mf.media_folder_id = $2 AND (
+			mf.file_path = p.path
+			OR (lower(mf.file_path) = lower(p.path) AND NOT EXISTS (
+				SELECT 1 FROM media_files e WHERE e.media_folder_id = $2 AND e.file_path = p.path)))
+		JOIN media_items mi ON mi.content_id = mf.content_id
+		WHERE mi.type = 'audiobook'
 		  AND COALESCE(mf.presentation_part_index, 0) <= 1
-		  AND (mf.file_path = mf.path OR NOT EXISTS (
-			SELECT 1 FROM mf e WHERE e.media_folder_id = $2 AND e.file_path = mf.path))
-		ORDER BY mf.missing_since IS NULL DESC, mf.ord, mf.id
-	`, audiobookLookupPaths(files), folderID)
+		ORDER BY p.ord, mf.id
+	`, paths, folderID)
 	if err != nil {
-		return place, false, err
+		return nil
 	}
-	defer rows.Close()
+	var existingID string
 	for rows.Next() {
-		var rowPath, bookPath string
-		if err := rows.Scan(&place.contentID, &place.root, &present, &rowPath, &bookPath); err != nil {
-			return place, false, err
+		var id, rowPath, bookPath string
+		if rows.Scan(&id, &rowPath, &bookPath) != nil {
+			break
 		}
 		if rowPath == bookPath || sameAudiobookFileOrGone(bookPath, rowPath) {
-			return place, present, nil
+			existingID = id
+			break
 		}
 	}
-	return audiobookPlace{}, false, rows.Err()
+	rows.Close()
+	if rows.Err() != nil || existingID == "" {
+		return nil
+	}
+	items, err := s.itemRepo.GetByIDs(ctx, []string{existingID})
+	if err != nil || len(items) == 0 {
+		return nil
+	}
+	return items[0]
 }
 
 // sameAudiobookFileOrGone reports whether indexed, a path differing from the
@@ -1692,7 +1672,7 @@ func sameAudiobookFileOrGone(file, indexed string) bool {
 	return err == nil && fspath.SameFile(fileInfo, indexedInfo)
 }
 
-func audiobookLookupPaths(files []audiobookDiskFile) []string {
+func audiobookLookupPaths(files []parsedAudiobookFile) []string {
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		if path := strings.TrimSpace(f.Path); path != "" && !slices.Contains(paths, path) {
@@ -1714,8 +1694,6 @@ const (
 	lockedFieldCast         = 4
 	lockedFieldCrew         = 5
 	lockedFieldReleaseDates = 13
-	lockedFieldSeries       = 18
-	lockedFieldLanguage     = 19
 )
 
 // applyBookToMediaItem copies parsed-audiobook tag fields onto the
@@ -1726,33 +1704,24 @@ const (
 // Tags own the title. Year, release date, genres and studios belong to the
 // tags only while the book has no provider match; once matched, the provider
 // owns them and the tags only fill a field that is still empty, so a rescan
-// cannot mix a second source into a matched book. Tags here includes the info
-// files, already applied over them (describe).
+// cannot mix a second source into a matched book.
 //
-// After a read that was applied, the fields the tags own follow
-// applyBookInfoToItem. The rest of this function is the first read, which may
-// find an item an earlier build made.
-//
-// The raw title is preserved in OriginalTitle when cleanTitle differs so the
-// original is never lost.
+// Audiobook titles are stripped of trailing narrator/edition suffixes
+// (`Foo (Read by Bar)`, `Foo - read by Bar`, etc.) since that data is
+// already captured as item_people kind=8. The raw tag value is preserved
+// in OriginalTitle when it differs so the original is never lost.
 func applyBookToMediaItem(item *models.MediaItem, book *parsedAudiobook, providerMatched bool) {
 	item.Type = "audiobook"
-	cleaned, titleLocked := book.cleanTitle(), slices.Contains(item.LockedFields, lockedFieldName)
-	if raw := strings.TrimSpace(book.Title); !titleLocked && cleaned != raw && item.OriginalTitle == "" {
-		item.OriginalTitle = raw
-	}
-	before := book.last.before()
-	switch {
-	case before != nil && !providerMatched:
-		applyBookInfoToItem(item, book.said(), *before)
-		return
-	case before != nil:
-		applyBookInfoToItem(item, bookInfo{Title: cleaned}, bookInfo{Title: before.Title})
-	case !providerMatched:
-		applyBookInfoToItem(item, book.info, bookInfo{})
-	}
-	if before == nil && !titleLocked {
+	if !slices.Contains(item.LockedFields, lockedFieldName) {
+		raw := strings.TrimSpace(book.Title)
+		cleaned := stripNarratorSuffix(raw)
+		if cleaned == "" {
+			cleaned = raw
+		}
 		item.Title = cleaned
+		if cleaned != raw && item.OriginalTitle == "" {
+			item.OriginalTitle = raw
+		}
 		// The default sort title follows the title: one derived from an
 		// earlier title is derived again, so a book whose title changes does
 		// not keep sorting under its old name. Any other sort title is
@@ -1777,7 +1746,7 @@ func applyBookToMediaItem(item *models.MediaItem, book *parsedAudiobook, provide
 	if rd := normalizeReleaseDateForSQL(book.ReleaseDate); rd != "" && !releaseDatesLocked && (!providerMatched || item.ReleaseDate == nil || *item.ReleaseDate == "") {
 		item.ReleaseDate = &rd
 	}
-	if book.Language != "" && item.OriginalLanguage == "" && !slices.Contains(item.LockedFields, lockedFieldLanguage) {
+	if book.Language != "" && item.OriginalLanguage == "" {
 		item.OriginalLanguage = book.Language
 	}
 }
@@ -1837,23 +1806,6 @@ func mergeUniqueStrings(existing, additions []string) []string {
 // book after this scan listed the book's files, so this scan's list is older.
 var errAudiobookInventoryStale = errors.New("audiobook changed after this scan listed it")
 
-func noteStaleAudiobookInventory(ctx context.Context, folderID int, folderPath string, skipped *int64) {
-	slog.InfoContext(ctx, "audiobook scan: book changed after this scan listed it; leaving it to the scan that saw the change", "component", "scanner", "folder_id", folderID, "path", folderPath)
-	atomic.AddInt64(skipped, 1)
-}
-
-func lockAudiobookInventoryTx(ctx context.Context, tx pgx.Tx, folderID int, physical, folderPath string, files []parsedAudiobookFile, inventoryAt time.Time) error {
-	if err := lockAudiobookRoot(ctx, tx, folderID, physical); err != nil {
-		return err
-	}
-	if stale, err := audiobookInventoryStaleTx(ctx, tx, folderID, physical, folderPath, files, inventoryAt); err != nil {
-		return fmt.Errorf("check audiobook inventory: %w", err)
-	} else if stale {
-		return errAudiobookInventoryStale
-	}
-	return nil
-}
-
 // audiobookInventoryStaleTx reports whether a present file of the physical
 // book, written at or after inventoryAt (the database time before this scan
 // walked), has a name the book's parsed files lack. A part's name is its path
@@ -1862,12 +1814,12 @@ func lockAudiobookInventoryTx(ctx context.Context, tx pgx.Tx, folderID int, phys
 // file was published by a scan that saw it while this one did not, so writing
 // this scan's parts would drop it and retire its alias. The caller holds the
 // book's root lock until tx ends. A zero inventoryAt skips the check.
-func audiobookInventoryStaleTx(ctx context.Context, tx pgx.Tx, folderID int, physical, folderPath string, files []parsedAudiobookFile, inventoryAt time.Time) (bool, error) {
+func audiobookInventoryStaleTx(ctx context.Context, tx pgx.Tx, folderID int, physical, folderPath string, book *parsedAudiobook, inventoryAt time.Time) (bool, error) {
 	if inventoryAt.IsZero() {
 		return false, nil
 	}
-	names := make([]string, 0, len(files))
-	for _, file := range files {
+	names := make([]string, 0, len(book.Files))
+	for _, file := range book.Files {
 		name := ""
 		if file.Path != folderPath {
 			rel, err := filepath.Rel(folderPath, file.Path)
@@ -1891,40 +1843,30 @@ func audiobookInventoryStaleTx(ctx context.Context, tx pgx.Tx, folderID int, phy
 }
 
 // upsertAudiobookPresentationTx writes item metadata and one row per audio
-// file while its caller holds the physical root lock. File and observed-root
-// paths retain the selected alias; canonical-root paths identify the physical book.
+// file under the physical root lock. File and observed-root paths retain the
+// selected logical alias; canonical-root paths identify the physical book.
 func (s *Scanner) upsertAudiobookPresentationTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	folder *models.MediaFolder,
 	contentID string,
-	created bool,
-	left []*models.MediaFile,
 	folderPath string,
 	physical string,
 	book *parsedAudiobook,
 	inventoryAt time.Time,
-) ([]string, error) {
+) error {
+	if err := lockAudiobookRoot(ctx, tx, folder.ID, physical); err != nil {
+		return err
+	}
+	if stale, err := audiobookInventoryStaleTx(ctx, tx, folder.ID, physical, folderPath, book, inventoryAt); err != nil {
+		return fmt.Errorf("check audiobook inventory: %w", err)
+	} else if stale {
+		return errAudiobookInventoryStale
+	}
 	// The selected alias supplies both filesystem-derived metadata and files.
 	// Keep them under the same lock and commit so concurrent scans agree.
-	if err := s.updateAudiobookMediaItemTx(ctx, tx, contentID, created, book); err != nil {
-		return nil, err
-	}
-	// The book here now has the root, whatever was here before, and gives up the one
-	// it was moved from.
-	leftRoots := make([]string, len(left))
-	for i, row := range left {
-		leftRoots[i] = row.CanonicalRootPath
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM media_item_roots WHERE media_folder_id = $1 AND content_id = $2 AND canonical_root_path = ANY($3)`,
-		folder.ID, contentID, leftRoots); err != nil {
-		return nil, fmt.Errorf("release former audiobook root: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO media_item_roots (media_folder_id, canonical_root_path, content_id) VALUES ($1, $2, $3)
-		ON CONFLICT (media_folder_id, canonical_root_path) DO UPDATE SET content_id = EXCLUDED.content_id, last_seen_at = now()
-	`, folder.ID, physical, contentID); err != nil {
-		return nil, fmt.Errorf("claim audiobook root: %w", err)
+	if err := s.updateAudiobookMediaItemTx(ctx, tx, contentID, book); err != nil {
+		return err
 	}
 	partTotal := len(book.Files)
 	probeUpdatedAt := time.Now().UTC()
@@ -1932,14 +1874,14 @@ func (s *Scanner) upsertAudiobookPresentationTx(
 	for idx, af := range book.Files {
 		info, err := fspath.Stat(af.Path)
 		if err != nil {
-			return nil, fmt.Errorf("stat media file %s: %w", af.Path, err)
+			return fmt.Errorf("stat media file %s: %w", af.Path, err)
 		}
 		// The probe read a specific version of the file. If size or mtime
 		// moved while it ran, the probe facts describe bytes this row would
 		// not: fail the folder so the next scan reprocesses it instead of
 		// persisting a mismatch the unchanged check would then trust.
 		if af.Size != info.Size() || !sameFileModifiedAt(&af.ModifiedAt, info.ModTime()) {
-			return nil, fmt.Errorf("media file %s changed while it was probed; will rescan", af.Path)
+			return fmt.Errorf("media file %s changed while it was probed; will rescan", af.Path)
 		}
 		modifiedAt := normalizeFileModifiedAt(info.ModTime())
 		chapters := make([]models.MediaChapter, len(af.Chapters))
@@ -1988,9 +1930,30 @@ func (s *Scanner) upsertAudiobookPresentationTx(
 		mediaFiles = append(mediaFiles, mf)
 	}
 	if err := s.fileRepo.UpsertBatchTx(ctx, tx, mediaFiles); err != nil {
-		return nil, fmt.Errorf("upsert audiobook media files: %w", err)
+		return fmt.Errorf("upsert audiobook media files: %w", err)
 	}
-	return retireAudiobookPresentationPaths(ctx, tx, folder.ID, contentID, left, folderPath, physical, book.UnreadableParts, inventoryAt)
+	// One physical recording has one playable set of parts. Retire the old
+	// alias only after its replacement files have been written in this same
+	// transaction, so a failed scan cannot take away the working location.
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_files SET missing_since = COALESCE(missing_since, NOW())
+		WHERE media_folder_id = $1 AND content_id = $2
+		  AND canonical_root_path = $3 AND observed_root_path <> $4
+	`, folder.ID, contentID, physical, folderPath); err != nil {
+		return fmt.Errorf("retire alternate audiobook paths: %w", err)
+	}
+	// A part indexed earlier that ffprobe now rejects is no longer playable.
+	// Its file is still on disk, so the missing-file sweep would keep it as a
+	// part of a book; retire it here, whichever item its row belonged to.
+	if len(book.UnreadableParts) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE media_files SET missing_since = COALESCE(missing_since, NOW())
+			WHERE media_folder_id = $1 AND file_path = ANY($2)
+		`, folder.ID, book.UnreadableParts); err != nil {
+			return fmt.Errorf("retire unreadable audiobook parts: %w", err)
+		}
+	}
+	return nil
 }
 
 // audiobookCredit pairs a person name with a credit kind. Used to compare
@@ -2000,6 +1963,35 @@ func (s *Scanner) upsertAudiobookPresentationTx(
 type audiobookCredit struct {
 	Name string
 	Kind models.PersonKind
+}
+
+// audiobookPeopleCreditsEqual returns true when the existing item_people
+// rows for an audiobook match the desired credit set one-for-one on
+// (case-insensitive name, kind). Order is irrelevant because the upsert
+// path orders by SortOrder.
+//
+// Case-insensitive comparison: audiobook tag casing drifts between rips
+// and we don't want a stylistic re-cap to trigger DELETE+INSERT on every
+// scan.
+func audiobookPeopleCreditsEqual(existing []models.ItemPerson, desired []audiobookCredit) bool {
+	if len(existing) != len(desired) {
+		return false
+	}
+	type key struct {
+		name string
+		kind models.PersonKind
+	}
+	have := make(map[key]struct{}, len(existing))
+	for _, p := range existing {
+		have[key{strings.ToLower(strings.TrimSpace(p.Name)), p.Kind}] = struct{}{}
+	}
+	for _, d := range desired {
+		k := key{strings.ToLower(strings.TrimSpace(d.Name)), d.Kind}
+		if _, ok := have[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // credits returns the book's authors then narrators, one credit per person.
@@ -2018,19 +2010,72 @@ func (b *parsedAudiobook) credits() []audiobookCredit {
 	return out
 }
 
-// audiobookCreditsContain is bookCreditsContain for credits read from tags.
-func audiobookCreditsContain(existing []models.ItemPerson, desired []audiobookCredit) bool {
-	people := make([]models.ItemPerson, len(desired))
-	for i, d := range desired {
-		people[i] = models.ItemPerson{Person: models.Person{Name: d.Name}, Kind: d.Kind}
+// pickAudiobookDuplicate returns the first candidate, in query order, that
+// this folder replaces, or "" when none does.
+//   - Credits: the query matches on the first author and narrator only, and
+//     recordings that share those but differ in the rest of the cast are
+//     different editions, so every tagged credit must be on the candidate. The
+//     candidate may have more, as a provider match stores fuller credits.
+//   - Location: the folder replaces the candidate only when none of the
+//     candidate's indexed files is still on disk, which tells a move from a
+//     second copy. A stat error other than not-exist counts as present, so a
+//     storage hiccup cannot merge two copies.
+func pickAudiobookDuplicate(
+	candidates []string,
+	credits map[string][]models.ItemPerson,
+	files map[string][]string,
+	desired []audiobookCredit,
+	stat func(string) (os.FileInfo, error),
+) string {
+	for _, candidateID := range candidates {
+		if !audiobookCreditsContain(credits[candidateID], desired) {
+			continue
+		}
+		if !anyAudiobookFilePresent(files[candidateID], stat) {
+			return candidateID
+		}
 	}
-	return bookCreditsContain(existing, people)
+	return ""
 }
 
-// bookCreditsContain reports whether every desired credit appears in existing
-// with the same kind, comparing names case-insensitively, since the case of a
-// name drifts between rips. existing may hold more credits.
-func bookCreditsContain(existing, desired []models.ItemPerson) bool {
+func anyAudiobookFilePresent(paths []string, stat func(string) (os.FileInfo, error)) bool {
+	for _, path := range paths {
+		if _, err := stat(path); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// audiobookCandidateFiles loads the duplicate candidates' indexed, not
+// missing file paths in this library in one query.
+func (s *Scanner) audiobookCandidateFiles(ctx context.Context, folderID int, contentIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(contentIDs))
+	if len(contentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.fileRepo.Pool().Query(ctx, `
+		SELECT content_id, file_path FROM media_files
+		WHERE content_id = ANY($1) AND media_folder_id = $2 AND missing_since IS NULL
+	`, contentIDs, folderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var contentID, path string
+		if err := rows.Scan(&contentID, &path); err != nil {
+			return nil, err
+		}
+		out[contentID] = append(out[contentID], path)
+	}
+	return out, rows.Err()
+}
+
+// audiobookCreditsContain reports whether every desired credit appears in
+// existing with the same kind, comparing names case-insensitively. existing
+// may hold more credits.
+func audiobookCreditsContain(existing []models.ItemPerson, desired []audiobookCredit) bool {
 	type key struct {
 		name string
 		kind models.PersonKind
@@ -2047,13 +2092,14 @@ func bookCreditsContain(existing, desired []models.ItemPerson) bool {
 	return true
 }
 
-// bookCredits loads the author and narrator credits of the items in one query.
-func bookCredits(ctx context.Context, q bookQueryer, contentIDs []string) (map[string][]models.ItemPerson, error) {
+// audiobookCandidateCredits loads the author and narrator credits of the
+// duplicate candidates in one query.
+func (s *Scanner) audiobookCandidateCredits(ctx context.Context, contentIDs []string) (map[string][]models.ItemPerson, error) {
 	out := make(map[string][]models.ItemPerson, len(contentIDs))
 	if len(contentIDs) == 0 {
 		return out, nil
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := s.fileRepo.Pool().Query(ctx, `
 		SELECT ip.content_id, p.name, ip.kind
 		FROM item_people ip JOIN people p ON p.id = ip.person_id
 		WHERE ip.content_id = ANY($1) AND ip.kind IN ($2, $3)
@@ -2073,6 +2119,86 @@ func bookCredits(ctx context.Context, q bookQueryer, contentIDs []string) (map[s
 	return out, rows.Err()
 }
 
+// upsertAudiobookPeople upserts author and narrator rows into item_people,
+// using the PersonRepository to find-or-create each person by name. For a book
+// without a provider match, differing parsed credits replace the stored ones.
+// Once a provider matched the book, its credits stay, and the tags only add a
+// kind (author or narrator) the item has no credit for. An admin's crew lock,
+// which holds authors and narrators, keeps the credits from either change.
+// Skips the write entirely when the existing credit set already matches the
+// desired set (case-insensitive on name, exact on kind).
+func (s *Scanner) upsertAudiobookPeople(ctx context.Context, contentID string, book *parsedAudiobook) error {
+	if s.personRepo == nil {
+		return fmt.Errorf("personRepo not configured on Scanner")
+	}
+
+	desired := book.credits()
+	if len(desired) == 0 {
+		return nil
+	}
+
+	existing, err := s.itemRepo.GetPeople(ctx, contentID)
+	if err == nil && audiobookPeopleCreditsEqual(existing, desired) {
+		return nil
+	}
+
+	// A person row nobody is credited with is harmless, so resolve the names
+	// before taking the item's row lock.
+	people := make([]models.ItemPerson, 0, len(desired))
+	for i, c := range desired {
+		personID, err := s.personRepo.FindOrCreate(ctx, models.Person{Name: c.Name})
+		if err != nil {
+			return fmt.Errorf("find-or-create person %q: %w", c.Name, err)
+		}
+		people = append(people, models.ItemPerson{
+			Person:    models.Person{ID: personID},
+			Kind:      c.Kind,
+			SortOrder: i,
+		})
+	}
+
+	tx, err := s.fileRepo.Pool().Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin audiobook credits: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Decide under the item's row lock, which the enricher also takes to write
+	// a match, so a match committed since the read above is seen here.
+	var locked []int
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(locked_fields, '{}'::integer[]) FROM media_items WHERE content_id = $1 FOR UPDATE`,
+		contentID).Scan(&locked); err != nil {
+		return fmt.Errorf("read audiobook field locks: %w", err)
+	}
+	if slices.Contains(locked, lockedFieldCrew) {
+		return nil
+	}
+	matched, err := audiobookProviderMatched(ctx, tx, contentID)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		if err := s.itemRepo.ReplacePeopleTx(ctx, tx, contentID, people); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	var credited []int
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(array_agg(DISTINCT kind), '{}'::integer[]) FROM item_people WHERE content_id = $1`,
+		contentID).Scan(&credited); err != nil {
+		return fmt.Errorf("read audiobook credit kinds: %w", err)
+	}
+	missing := slices.DeleteFunc(people, func(p models.ItemPerson) bool { return slices.Contains(credited, int(p.Kind)) })
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := s.itemRepo.ReplacePeopleKindsTx(ctx, tx, contentID, catalog.PersonKindsOf(missing), missing); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // audiobookProviderMatched reports whether a metadata provider identified the
 // book; see catalog.AudiobookProviderMatchedWhere.
 func audiobookProviderMatched(ctx context.Context, q fileQueryer, contentID string) (bool, error) {
@@ -2081,6 +2207,60 @@ func audiobookProviderMatched(ctx context.Context, q fileQueryer, contentID stri
 		return false, fmt.Errorf("read audiobook provider match: %w", err)
 	}
 	return matched, nil
+}
+
+// upsertAudiobookSeries writes the parsed series_name and series_index into
+// the audiobook_series table, overwriting any prior row (e.g. one populated
+// by migration 145's title-pattern backfill). A blank book.Series clears
+// the row so books explicitly retagged out of a series stop appearing in
+// the "In this series" rail on the next scan.
+func (s *Scanner) upsertAudiobookSeriesTx(ctx context.Context, tx pgx.Tx, contentID string, book *parsedAudiobook) error {
+	if s.fileRepo == nil {
+		return fmt.Errorf("fileRepo not configured on Scanner")
+	}
+	desiredName := strings.TrimSpace(book.Series)
+	desiredIdx := parseSeriesIndex(book.SeriesPosition)
+
+	// Read current row.
+	var currentName *string
+	var currentIdx *float64
+	err := tx.QueryRow(ctx, `
+		SELECT series_name, series_index FROM audiobook_series WHERE content_id = $1
+	`, contentID).Scan(&currentName, &currentIdx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("query audiobook_series: %w", err)
+	}
+
+	if desiredName == "" {
+		if currentName == nil {
+			return nil // already absent
+		}
+		if _, delErr := tx.Exec(ctx,
+			`DELETE FROM audiobook_series WHERE content_id = $1`, contentID); delErr != nil {
+			return fmt.Errorf("delete audiobook_series row: %w", delErr)
+		}
+		return nil
+	}
+
+	if currentName != nil && *currentName == desiredName && floatPtrEqual(currentIdx, desiredIdx) {
+		return nil // identical row, skip the write
+	}
+
+	var idx any
+	if desiredIdx != nil {
+		idx = *desiredIdx
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO audiobook_series (content_id, series_name, series_index, updated_at)
+		VALUES ($1, $2, $3, NOW())
+		ON CONFLICT (content_id) DO UPDATE SET
+			series_name  = EXCLUDED.series_name,
+			series_index = EXCLUDED.series_index,
+			updated_at   = NOW()
+	`, contentID, desiredName, idx); err != nil {
+		return fmt.Errorf("upsert audiobook_series row: %w", err)
+	}
+	return nil
 }
 
 func audiobookIdentityConfidence(book *parsedAudiobook, file parsedAudiobookFile) string {
@@ -2243,7 +2423,11 @@ func (c *audiobookFileCounts) skipped(files int) {
 // transaction's upsert inserted. The upsert leaves created_at alone on a row
 // it updates, and now() is the transaction's start, so only rows this
 // transaction inserted carry it.
-func countAudiobookFilesAddedTx(ctx context.Context, tx pgx.Tx, paths []string) (int, error) {
+func countAudiobookFilesAddedTx(ctx context.Context, tx pgx.Tx, book *parsedAudiobook) (int, error) {
+	paths := make([]string, len(book.Files))
+	for i, af := range book.Files {
+		paths[i] = af.Path
+	}
 	var added int
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*) FROM media_files WHERE file_path = ANY($1) AND created_at = now()

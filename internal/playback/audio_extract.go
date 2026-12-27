@@ -214,7 +214,7 @@ func parseSegmentList(listPath string) map[string]float64 {
 	if err != nil {
 		return starts
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	rows, err := csv.NewReader(f).ReadAll()
 	if err != nil {
 		return starts
@@ -275,7 +275,7 @@ func (t *segmentListTailer) read(listPath string, flush bool) []segmentListEntry
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err == nil && info.Size() < t.offset {
@@ -356,10 +356,10 @@ func ProbeAudioStartOffset(ctx context.Context, filePath string, audioTrackIndex
 	if audioTrackIndex < 0 {
 		audioTrackIndex = 0
 	}
-	ffprobe := "ffprobe"
+	ffprobe := ffprobeBinary
 	if ffmpegPath != "" {
 		// ffprobe ships next to ffmpeg in every distribution Silo supports.
-		ffprobe = filepath.Join(filepath.Dir(ffmpegPath), "ffprobe")
+		ffprobe = filepath.Join(filepath.Dir(ffmpegPath), ffprobeBinary)
 	}
 
 	cmd := fspath.CommandContext(ctx, ffprobe,

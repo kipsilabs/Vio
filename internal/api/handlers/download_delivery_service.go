@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -16,15 +17,14 @@ func (h *DownloadHandler) ServeDownloadFile(w http.ResponseWriter, r *http.Reque
 	if h == nil || h.svc == nil {
 		return &APIError{Status: 503, Message: "Downloads not configured"}
 	}
-	r = h.withDownloadNaming(r)
 	userID := apimw.GetUserID(r.Context())
 	if userID == 0 {
 		return &APIError{Status: 401, Message: "Authentication required"}
 	}
 	profileID, deviceID, _, _ := managedIdentity(r)
 	filter := requestAccessFilter(r)
-	serveCtx := downloads.WithServeAuthorized(withTransferClient(r), func(target downloads.FileTarget) { attachTransfer(r.Context(), userID, profileID, target.MediaFileID) })
-	if delegate && deviceID != "" && !apimw.GetClaims(r.Context()).IsGrantedApp() {
+	serveCtx := downloads.WithServeAuthorized(r.Context(), func(target downloads.FileTarget) { attachTransfer(r.Context(), userID, profileID, target.MediaFileID) })
+	if delegate && deviceID != "" {
 		handled, err := h.redirectManagedDownload(r.Context(), w, r, userID, profileID, deviceID, id, filter)
 		if err != nil {
 			return err
@@ -34,9 +34,18 @@ func (h *DownloadHandler) ServeDownloadFile(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	err := h.svc.ServeFile(serveCtx, httpstream.NewRollingDeadlineWriter(w), r, userID, profileID, deviceID, id, filter)
-	if errors.Is(err, downloads.ErrResponseCommitted) || errors.Is(err, downloads.ErrTransferSlotLost) {
-		// Part of the file went out. End the connection, so a body of unknown
-		// length does not read as complete.
+	if errors.Is(err, downloads.ErrResponseCommitted) {
+		// Headers and part of the file already went out, so an error body would
+		// corrupt the media response. Abort it instead: both transports (the v1
+		// handler and the v2 raw download routes) leave the sentinel to
+		// net/http, which closes the connection on http.ErrAbortHandler rather
+		// than ending a known-length or chunked body cleanly. A client that left
+		// has canceled the request; any other failure, such as a short read from
+		// storage, is the server's.
+		if r.Context().Err() == nil {
+			slog.WarnContext(r.Context(), "download failed after the response started",
+				"component", "downloads", "download_id", id, "error", err)
+		}
 		panic(http.ErrAbortHandler)
 	}
 	return err

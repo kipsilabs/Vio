@@ -11,7 +11,6 @@ import (
 )
 import (
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/virtuallibrary/stream"
 	"github.com/jackc/pgx/v5"
 )
 

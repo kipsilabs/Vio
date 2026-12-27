@@ -30,6 +30,12 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 	if file.BaseType == "ebook" {
 		return false
 	}
+	// Virtual rows (virtual:// URIs, container "virtual") are probed by the
+	// virtual playback pipeline with the provider's resolved URL, never by
+	// local ffprobe: the virtual:// URI is not a readable file.
+	if isVirtualMediaFile(file) {
+		return false
+	}
 	if file.HasLegacyAttachedPictureVideo() {
 		return true
 	}
@@ -81,6 +87,15 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 			return true
 		}
 	}
+	// A probed video row without any bitrate fails the playback planner's
+	// completeness gate forever while looking healthy to this check. The
+	// FileSize guard keeps the trigger convergent: with size and duration
+	// known, applyProbeData's implied-bitrate fallback always fills the
+	// field on the reprobe. Rows without a known size are left alone —
+	// reprobing them could never populate a value.
+	if file.Bitrate <= 0 && file.FileSize > 0 {
+		return true
+	}
 	if file.Chapters == nil {
 		return true
 	}
@@ -89,6 +104,11 @@ func NeedsCriticalProbeRepair(file *models.MediaFile) bool {
 
 // chapterSourceEmbedded marks a chapter read from the file's container.
 const chapterSourceEmbedded = "embedded"
+
+// chapterSourceSynthesized marks the chapter the scanner adds to each part of
+// a multipart book from its file name. It is not in the container, so it must
+// not be reported as an embedded chapter.
+const chapterSourceSynthesized = "synthesized"
 
 // carryUnprobedChapters keeps chapters a reprobe cannot reproduce. The
 // audiobook scanner synthesizes one chapter per part of a multipart book from
@@ -541,6 +561,11 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
 			}
 			updated := *latest
 			applyProbeData(&updated, probe, "local")
+			if isLocalFilesystemFile(latest) {
+				if sidecars, err := newExternalSubtitleDirCache("").Detect(latest.FilePath); err == nil {
+					updated.ExternalSubtitles = externalSubtitleModels(sidecars)
+				}
+			}
 			carryCheckedHDR10Plus(latest.VideoTracks, updated.VideoTracks)
 			carryUnprobedChapters(latest.Chapters, &updated)
 			return &updated, true
@@ -612,6 +637,12 @@ func (e *PlaybackProbeEnsurer) recordProbeRejection(ctx context.Context, current
 // media_files row, and only then runs the bitstream scan — so a restart no
 // longer re-reads the opening seconds of every browsed H.264 file.
 func (e *PlaybackProbeEnsurer) ensureCopySafety(ctx context.Context, file *models.MediaFile) (*models.MediaFile, error) {
+	// Virtual rows are scanned by the virtual pipeline (ProbeVirtualSource)
+	// against the resolved provider URL, never against the local virtual://
+	// URI. A scan here would exec ffmpeg on an unreadable path.
+	if isVirtualMediaFile(file) {
+		return file, nil
+	}
 	ffmpegPath := strings.TrimSpace(e.binaries().ffmpegPath)
 	if !needsCopySafetyProbe(file) || ffmpegPath == "" {
 		return file, nil

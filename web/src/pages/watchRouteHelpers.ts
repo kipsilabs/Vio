@@ -16,10 +16,7 @@ import { resolveVersionAudioLanguage } from "@/player/utils/effectiveAudioLangua
 import { mayPlayAPart } from "@/player/utils/multipartTimeline";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
 import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
-import {
-  resolveSubtitleAutoSelect,
-  UNTAGGED_SUBTITLE_LANGUAGE,
-} from "@/player/utils/subtitleSort";
+import { resolveSubtitleAutoSelect, UNTAGGED_SUBTITLE_LANGUAGE } from "@/player/utils/subtitleSort";
 import { selectedStartVersion } from "./ItemDetail/components/versionRankingUtils";
 
 export interface WatchRouteRequest {

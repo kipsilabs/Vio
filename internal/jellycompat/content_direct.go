@@ -2,12 +2,11 @@ package jellycompat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/url"
 	"runtime/debug"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,37 +26,28 @@ import (
 // AccessFilterResolver resolves catalog access constraints for a compat user.
 type AccessFilterResolver func(ctx context.Context, userID int, profileID string) catalog.AccessFilter
 
-// LibraryArtworkResolver resolves the artwork-store key of a library poster or
-// a collection image to its link. The value carries the key it read, that the
-// key was asked for by name (Exact), and the issuer's link expiry, so the image
-// route can serve the bytes or bound a redirect. An empty URL means the key
-// has no link.
-type LibraryArtworkResolver interface {
-	ResolveLibraryArtwork(ctx context.Context, key string) catalog.ResolvedImageURL
+// LibraryPosterPresigner generates presigned URLs for library poster S3 keys.
+type LibraryPosterPresigner interface {
+	PresignGetURL(ctx context.Context, bucket, key string, expiry time.Duration) (string, error)
+	Bucket() string
 }
 
-type artworkResolverAdapter struct{ resolver artworkurl.Resolver }
+type resolverPosterPresigner struct{ resolver artworkurl.Resolver }
 
-// NewLibraryArtworkResolver adapts the artwork resolver to a
-// LibraryArtworkResolver. It returns nil for a nil resolver.
-//
-//nolint:iface // a nil resolver must give a nil interface, which a concrete return type cannot
-func NewLibraryArtworkResolver(resolver artworkurl.Resolver) LibraryArtworkResolver {
+func NewResolverPosterPresigner(resolver artworkurl.Resolver) LibraryPosterPresigner {
 	if resolver == nil {
 		return nil
 	}
-	return artworkResolverAdapter{resolver: resolver}
+	return resolverPosterPresigner{resolver: resolver}
 }
-
-func (a artworkResolverAdapter) ResolveLibraryArtwork(ctx context.Context, key string) catalog.ResolvedImageURL {
-	resolved := a.resolver.ResolveURLs(ctx, []string{key})[key]
-	if resolved.URL == "" {
-		return catalog.ResolvedImageURL{}
+func (p resolverPosterPresigner) PresignGetURL(ctx context.Context, _ string, key string, _ time.Duration) (string, error) {
+	urls := p.resolver.ResolveURLs(ctx, []string{key})
+	if value := urls[key]; value.URL != "" {
+		return value.URL, nil
 	}
-	resolved.Key = key
-	resolved.Exact = true
-	return resolved
+	return "", fmt.Errorf("artwork URL unavailable")
 }
+func (resolverPosterPresigner) Bucket() string { return "" }
 
 // browseSource is the subset of *catalog.BrowseRepository that
 // directContentService relies on. Defined as an interface so tests can
@@ -71,10 +61,7 @@ type browseSource interface {
 const (
 	compatBrowseChunkLimit = 100
 	compatBrowseMaxLimit   = 1000
-	// compatBrowseNoLimit is BrowseItems' limit for every matching item.
-	compatBrowseNoLimit = "none"
-	// compatDefaultBrowseLimit is the page size of the lists that keep one when
-	// a client omits Limit.
+	// compatDefaultBrowseLimit is the page size used when a client omits Limit.
 	// Shared by BrowseItems and the /Items/Latest section fast path so the two
 	// paths always agree on the default page size.
 	compatDefaultBrowseLimit = 24
@@ -213,7 +200,8 @@ type itemAccessSource interface {
 // directContentService relies on. Defined as an interface so tests can
 // substitute a stub without standing up a Postgres pool.
 type folderListSource interface {
-	ListEnabledWithoutPaths(ctx context.Context, ids []int) ([]*models.MediaFolder, error)
+	GetEnabled(ctx context.Context) ([]*models.MediaFolder, error)
+	ListByIDs(ctx context.Context, ids []int) ([]*models.MediaFolder, error)
 }
 
 // seasonListSource is the subset of *catalog.SeasonRepository that
@@ -247,9 +235,8 @@ type directContentService struct {
 	folderRepo       folderListSource
 	storeProvider    userstore.UserStoreProvider
 	accessFilter     AccessFilterResolver
-	libraryArtwork   LibraryArtworkResolver
-	// files places a list entry's position on a multipart item.
-	files catalog.FileVersionFetcher
+	posterPresigner  LibraryPosterPresigner
+	presignTTL       time.Duration
 }
 
 func newDirectContentService(
@@ -353,8 +340,14 @@ func (s *directContentService) ListUserLibraries(ctx context.Context, session *S
 			PosterPath:         f.PosterPath,
 			RealtimeMonitoring: f.RealtimeMonitoring,
 		}
-		if f.PosterPath != "" && s.libraryArtwork != nil {
-			lib.PosterURL = s.libraryArtwork.ResolveLibraryArtwork(ctx, f.PosterPath).URL
+		if f.PosterPath != "" && s.posterPresigner != nil {
+			ttl := s.presignTTL
+			if ttl <= 0 {
+				ttl = 4 * time.Hour
+			}
+			if u, err := s.posterPresigner.PresignGetURL(ctx, s.posterPresigner.Bucket(), f.PosterPath, ttl); err == nil {
+				lib.PosterURL = u
+			}
 		}
 		libraries = append(libraries, lib)
 	}
@@ -370,7 +363,10 @@ func (s *directContentService) accessibleFolders(ctx context.Context, filter cat
 	if none {
 		return nil, nil
 	}
-	return s.folderRepo.ListEnabledWithoutPaths(ctx, libraryIDs)
+	if libraryIDs != nil {
+		return s.folderRepo.ListByIDs(ctx, libraryIDs)
+	}
+	return s.folderRepo.GetEnabled(ctx)
 }
 
 // accessibleLibraryIDs resolves the library IDs the viewer may browse, applying
@@ -415,15 +411,13 @@ func (s *directContentService) BrowseItems(ctx context.Context, session *Session
 	contentIDs := parseContentIDParam(params.Get("content_ids"))
 	includeTotal := parseBool(params.Get("include_total"), true)
 
-	maxLimit := compatBrowseMaxLimit
 	requestedLimit := catalog.ParseIntParam(params.Get("limit"))
-	if params.Get("limit") == compatBrowseNoLimit {
-		requestedLimit, maxLimit = math.MaxInt32, math.MaxInt32
-	}
 	if requestedLimit <= 0 {
 		requestedLimit = compatDefaultBrowseLimit
 	}
-	requestedLimit = min(requestedLimit, maxLimit)
+	if requestedLimit > compatBrowseMaxLimit {
+		requestedLimit = compatBrowseMaxLimit
+	}
 	requestedOffset := max(catalog.ParseIntParam(params.Get("offset")), 0)
 
 	fetchLimit := requestedLimit
@@ -453,7 +447,6 @@ func (s *directContentService) BrowseItems(ctx context.Context, session *Session
 		Studios:                 splitNonemptyGenres(params.Get("studios")),
 		OfficialRatings:         splitNonemptyGenres(params.Get("official_ratings")),
 		MinCommunityRating:      parseFloatParam(params.Get("min_community_rating")),
-		MinCriticRating:         parseFloatParam(params.Get("min_critic_rating")),
 		MinPremiereDate:         params.Get("min_premiere_date"),
 		MaxPremiereDate:         params.Get("max_premiere_date"),
 		LibraryID:               catalog.ParseIntParam(params.Get("library_id")),
@@ -464,7 +457,7 @@ func (s *directContentService) BrowseItems(ctx context.Context, session *Session
 		Sort:                    params.Get("sort"),
 		Order:                   params.Get("order"),
 		Limit:                   fetchLimit,
-		MaxLimit:                maxLimit,
+		MaxLimit:                compatBrowseMaxLimit,
 		Offset:                  requestedOffset,
 		RequireBackdrop:         parseBool(params.Get("require_backdrop"), false),
 		AudioLanguages:          splitCommaValues([]string{params.Get("audio_languages")}),
@@ -760,15 +753,7 @@ func (s *directContentService) GetItemVersions(ctx context.Context, session *Ses
 	if err != nil {
 		return nil, wrapCatalogError(err)
 	}
-	sortCompatVersions(versions, true)
-	// The saved point decides which part of a split item comes first. Other
-	// items skip the progress read.
-	if s.storeProvider != nil && slices.ContainsFunc(versions, isVideoPartVersion) {
-		if store, storeErr := s.storeProvider.ForUser(ctx, session.StreamAppUserID); storeErr == nil {
-			progress, _ := userstore.GetProgressWithCompletedHistory(ctx, store, session.ProfileID, contentID)
-			openResumedPart(&upstreamItemDetail{Versions: versions, UserData: seasonUserDataFromProgress(progress)})
-		}
-	}
+	sortCompatVersions(versions, false)
 	return versions, nil
 }
 
@@ -780,7 +765,6 @@ func (s *directContentService) GetItemVersions(ctx context.Context, session *Ses
 func (s *directContentService) enrichDetailUserData(ctx context.Context, store userstore.UserStore, profileID, contentID string, result *upstreamItemDetail) {
 	progress, _ := userstore.GetProgressWithCompletedHistory(ctx, store, profileID, contentID)
 	result.UserData = seasonUserDataFromProgress(progress)
-	openResumedPart(result)
 
 	// A series never has a progress row of its own, so roll watch state up from
 	// its episodes (mirrors applySeasonUserData) to give clients Played/
@@ -996,21 +980,21 @@ func (s *directContentService) addUpstreamDetailsWithUserData(ctx context.Contex
 				s.enrichDetailUserData(ctx, store, session.ProfileID, id, &upstream)
 			default:
 				upstream.UserData = seasonUserDataFromProgress(wp)
-				openResumedPart(&upstream)
 			}
 		}
 		out[id] = &upstream
 	}
 }
 
-// compatDetailBatchOptions trims the batched catalog detail to what the caller reads.
+// compatDetailBatchOptions trims the batched catalog detail to what the
+// caller reads.
 func compatDetailBatchOptions(opts detailBatchOptions) catalog.ItemDetailBatchOptions {
-	fields := opts.Fields
 	return catalog.ItemDetailBatchOptions{
-		SkipCredits: fields != nil && !fields["people"], SkipFolderPaths: true, SkipSubtitleDefaults: !opts.SubtitleDefaults,
-		SkipPlaybackPreviews: fields != nil && !fields["trickplay"], SkipChapters: fields != nil && !fields["chapters"],
-		SkipMarkers: true, SkipRatingSources: true,
-		SkipAudioPreferences: fields != nil && !fields["mediasources"] && !fields["mediastreams"] && !opts.SubtitleDefaults,
+		// itemFromDetailWithFields reads Cast and Crew only for People.
+		SkipCredits: opts.Fields != nil && !opts.Fields["people"],
+		// The compat surface never exposes a series' folder paths.
+		SkipFolderPaths:      true,
+		SkipSubtitleDefaults: !opts.SubtitleDefaults,
 	}
 }
 
@@ -1247,7 +1231,6 @@ func (s *directContentService) ListEpisodes(ctx context.Context, session *Sessio
 		ue := modelEpisodeToUpstream(ep, seriesID)
 		if progress, ok := progressMap[ep.ContentID]; ok {
 			progressCopy := progress
-			openListedPart(ctx, s.files, &progressCopy)
 			ue.UserData = seasonUserDataFromProgress(&progressCopy)
 		}
 		result = append(result, ue)
@@ -1259,7 +1242,16 @@ func (s *directContentService) ListEpisodes(ctx context.Context, session *Sessio
 func (s *directContentService) ListEpisodesBySeasonID(ctx context.Context, session *Session, seasonID string, libraryID *int) ([]upstreamEpisode, error) {
 	season, err := s.seasonRepo.GetByID(ctx, seasonID)
 	if err != nil {
-		return nil, wrapCatalogError(err)
+		if !errors.Is(err, catalog.ErrSeasonNotFound) {
+			return nil, wrapCatalogError(err)
+		}
+		// A synthetic season has no seasons row; its id carries the durable
+		// (series, season number) coordinates the episode listing uses.
+		seriesID, seasonNumber, ok := catalog.ParseSyntheticSeasonID(seasonID)
+		if !ok {
+			return nil, wrapCatalogError(err)
+		}
+		return s.ListEpisodes(ctx, session, seriesID, seasonNumber, libraryID)
 	}
 	return s.ListEpisodes(ctx, session, season.SeriesID, season.SeasonNumber, libraryID)
 }
@@ -1340,7 +1332,6 @@ func (s *directContentService) enrichListItemsUserData(ctx context.Context, sess
 		progress, ok := progressMap[items[i].ContentID]
 		if ok {
 			progressCopy := progress
-			openListedPart(ctx, s.files, &progressCopy)
 			items[i].UserData = seasonUserDataFromProgress(&progressCopy)
 		}
 	}
@@ -1373,27 +1364,23 @@ func (s *directContentService) enrichSeriesListUserData(ctx context.Context, ses
 	if s.episodeRepo == nil {
 		return
 	}
-	series := make([]*upstreamListItem, 0, len(items))
+	seriesIDs := make([]string, 0, len(items))
 	for i := range items {
 		if items[i].UserData == nil && items[i].ContentID != "" && strings.EqualFold(items[i].Type, "series") {
-			series = append(series, &items[i])
+			seriesIDs = append(seriesIDs, items[i].ContentID)
 		}
 	}
-	// A browse can list a whole series library. Batches keep the per-episode
-	// path from holding every episode of that library at once.
-	const seriesUserDataBatch = 250
-	for batch := range slices.Chunk(series, seriesUserDataBatch) {
-		if ctx.Err() != nil {
-			return
-		}
-		s.enrichSeriesBatchUserData(ctx, session, store, batch)
+	if len(seriesIDs) == 0 {
+		return
 	}
-}
-
-func (s *directContentService) enrichSeriesBatchUserData(ctx context.Context, session *Session, store userstore.UserStore, series []*upstreamListItem) {
-	seriesIDs := make([]string, 0, len(series))
-	for _, item := range series {
-		seriesIDs = append(seriesIDs, item.ContentID)
+	// Cap the rollup so a max-limit browse (compatBrowseMaxLimit) of a
+	// series-only library can't materialize hundreds of thousands of episode
+	// rows in one request. Series past the cap keep a nil UserData — the same
+	// shape they had before series aggregation existed. Real clients page at
+	// 20-100 items, well under the cap.
+	const maxSeriesUserDataRollups = 250
+	if len(seriesIDs) > maxSeriesUserDataRollups {
+		seriesIDs = seriesIDs[:maxSeriesUserDataRollups]
 	}
 
 	// Fast path: Postgres-backed stores aggregate the rollup in one SQL query
@@ -1404,9 +1391,12 @@ func (s *directContentService) enrichSeriesBatchUserData(ctx context.Context, se
 	if rollupStore, ok := store.(userstore.SeriesEpisodeRollupStore); ok {
 		counts, err := rollupStore.SeriesEpisodeWatchCounts(ctx, session.ProfileID, seriesIDs)
 		if err == nil {
-			for _, item := range series {
-				if c, ok := counts[item.ContentID]; ok {
-					item.UserData = catalog.SeasonUserDataFromCounts(c)
+			for i := range items {
+				if items[i].UserData != nil || !strings.EqualFold(items[i].Type, "series") {
+					continue
+				}
+				if c, ok := counts[items[i].ContentID]; ok {
+					items[i].UserData = catalog.SeasonUserDataFromCounts(c)
 				}
 			}
 			return
@@ -1429,9 +1419,12 @@ func (s *directContentService) enrichSeriesBatchUserData(ctx context.Context, se
 		episodeIDs = append(episodeIDs, modelEpisodeContentIDs(episodes)...)
 	}
 	progressMap := chunkedProgressByMediaItems(ctx, store, session.ProfileID, episodeIDs)
-	for _, item := range series {
-		if episodes, ok := episodesBySeries[item.ContentID]; ok {
-			item.UserData = catalog.EpisodeRollupUserData(episodes, progressMap)
+	for i := range items {
+		if items[i].UserData != nil || !strings.EqualFold(items[i].Type, "series") {
+			continue
+		}
+		if episodes, ok := episodesBySeries[items[i].ContentID]; ok {
+			items[i].UserData = catalog.EpisodeRollupUserData(episodes, progressMap)
 		}
 	}
 }
@@ -1502,11 +1495,12 @@ func applySeasonUserData(season *upstreamSeason, episodes []*models.Episode, pro
 }
 
 // enrichEpisodeUserData adds user data for a single episode.
+//
+//nolint:unused // Retained for compatibility with dormant integration paths.
 func (s *directContentService) enrichEpisodeUserData(ctx context.Context, session *Session, ep *upstreamEpisode) {
 	if progressMap, err := s.progressForContentIDs(ctx, session, []string{ep.ContentID}); err == nil {
 		if progress, ok := progressMap[ep.ContentID]; ok {
 			progressCopy := progress
-			openListedPart(ctx, s.files, &progressCopy)
 			ep.UserData = seasonUserDataFromProgress(&progressCopy)
 		}
 	}
@@ -1519,6 +1513,7 @@ func (s *directContentService) userStore(ctx context.Context, session *Session) 
 	return s.storeProvider.ForUser(ctx, session.StreamAppUserID)
 }
 
+//nolint:unused // Retained for compatibility with dormant integration paths.
 func (s *directContentService) progressForContentIDs(ctx context.Context, session *Session, contentIDs []string) (map[string]userstore.WatchProgress, error) {
 	store, err := s.userStore(ctx, session)
 	if err != nil {
@@ -1540,9 +1535,6 @@ func seasonUserDataFromProgress(progress *userstore.WatchProgress) *catalog.Seas
 		DurationSeconds: progress.DurationSeconds,
 		Played:          progress.Completed,
 		IsInProgress:    progress.PositionSeconds > 0,
-
-		LastFileID:          progress.LastFileID,
-		FilePositionSeconds: progress.FilePositionSeconds,
 	}
 }
 
@@ -1597,38 +1589,39 @@ func (s *directContentService) presignEpisodes(ctx context.Context, episodes []u
 
 func mediaItemToListItem(mi *models.MediaItem) upstreamListItem {
 	item := upstreamListItem{
-		ContentID:        mi.ContentID,
-		Type:             mi.Type,
-		Title:            mi.Title,
-		SortTitle:        mi.SortTitle,
-		OriginalLanguage: mi.OriginalLanguage,
-		Year:             mi.Year,
-		Genres:           mi.Genres,
-		ContentRating:    mi.ContentRating,
-		Status:           mi.Status,
-		RatingIMDB:       mi.RatingIMDB,
-		RatingTMDB:       mi.RatingTMDB,
-		RatingRTCritic:   mi.RatingRTCritic,
-		ImdbID:           mi.ImdbID,
-		TmdbID:           mi.TmdbID,
-		TvdbID:           mi.TvdbID,
-		Overview:         mi.Overview,
-		Tagline:          mi.Tagline,
-		PosterURL:        mi.PosterPath,
-		BackdropURL:      mi.BackdropPath,
-		LogoURL:          mi.LogoPath,
-		PosterPath:       mi.PosterPath,
-		BackdropPath:     mi.BackdropPath,
-		LogoPath:         mi.LogoPath,
-		BannerPath:       mi.BannerPath,
-		ThumbPath:        mi.ThumbPath,
-		ClearArtPath:     mi.ClearArtPath,
-		DiscPath:         mi.DiscPath,
-		UpdatedAt:        mi.UpdatedAt,
-		Runtime:          mi.Runtime,
-		SeasonCount:      mi.SeasonCount,
-		Studios:          mi.Studios,
-		Countries:        mi.Countries,
+		ContentID:         mi.ContentID,
+		Type:              mi.Type,
+		Title:             mi.Title,
+		SortTitle:         mi.SortTitle,
+		OriginalLanguage:  mi.OriginalLanguage,
+		Year:              mi.Year,
+		Genres:            mi.Genres,
+		ContentRating:     mi.ContentRating,
+		Status:            mi.Status,
+		RatingIMDB:        mi.RatingIMDB,
+		RatingTMDB:        mi.RatingTMDB,
+		ImdbID:            mi.ImdbID,
+		TmdbID:            mi.TmdbID,
+		TvdbID:            mi.TvdbID,
+		Overview:          mi.Overview,
+		Tagline:           mi.Tagline,
+		PosterURL:         mi.PosterPath,
+		BackdropURL:       mi.BackdropPath,
+		LogoURL:           mi.LogoPath,
+		PosterPath:        mi.PosterPath,
+		PosterThumbhash:   mi.PosterThumbhash,
+		BackdropPath:      mi.BackdropPath,
+		BackdropThumbhash: mi.BackdropThumbhash,
+		LogoPath:          mi.LogoPath,
+		BannerPath:        mi.BannerPath,
+		ThumbPath:         mi.ThumbPath,
+		ClearArtPath:      mi.ClearArtPath,
+		DiscPath:          mi.DiscPath,
+		UpdatedAt:         mi.UpdatedAt,
+		Runtime:           mi.Runtime,
+		SeasonCount:       mi.SeasonCount,
+		Studios:           mi.Studios,
+		Countries:         mi.Countries,
 	}
 	if premiereDate := compatPremiereDateString(mi.ReleaseDate, mi.FirstAirDate); premiereDate != "" {
 		item.AirDate = premiereDate
@@ -1637,9 +1630,7 @@ func mediaItemToListItem(mi *models.MediaItem) upstreamListItem {
 }
 
 // sortCompatVersions puts the widest version first. applyListFileFields picks
-// the same first version in SQL (widest first track, ties in file id order);
-// keep the two orders in step. For a multipart item, openResumedPart can then
-// list the resumed part first.
+// the same first version in SQL; keep the two orders in step.
 func sortCompatVersions(versions []catalog.FileVersion, idTieBreak bool) {
 	sort.SliceStable(versions, func(i, j int) bool {
 		wi, wj := compatPrimaryVideoTrack(versions[i]).Width, compatPrimaryVideoTrack(versions[j]).Width
@@ -1652,10 +1643,7 @@ func sortCompatVersions(versions []catalog.FileVersion, idTieBreak bool) {
 
 func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 	versions := append([]catalog.FileVersion(nil), d.Versions...)
-	// The catalog ranks movie, episode and extra versions best first, so those
-	// break ties by file id here. Other types arrive in their builder's order
-	// (an audiobook's or ebook's parts in sequence), which ties keep.
-	sortCompatVersions(versions, d.Type == compatMovieType || d.Type == compatEpisodeType || d.Type == "extra")
+	sortCompatVersions(versions, false)
 	detail := upstreamItemDetail{
 		ContentID:        d.ContentID,
 		Type:             d.Type,
@@ -1671,7 +1659,6 @@ func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 		Genres:           d.Genres,
 		RatingIMDB:       d.RatingIMDB,
 		RatingTMDB:       d.RatingTMDB,
-		RatingRTCritic:   d.RatingRTCritic,
 		ImdbID:           d.ImdbID,
 		TmdbID:           d.TmdbID,
 		TvdbID:           d.TvdbID,
@@ -1705,12 +1692,22 @@ func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 		ClearArtPath:       d.ClearArtPath,
 		DiscPath:           d.DiscPath,
 		ExtraBackdropPaths: d.ExtraBackdropPaths,
-		// The stored paths seed the image tags: every kind of detail carries
-		// the path of each image it shows, so its tags equal the list rows'.
+		// The stored paths seed the image tags alongside UpdatedAt; without
+		// them the timestamp alone would give every language's artwork, and
+		// every artwork update that leaves the item row alone, the same tag.
 		PosterPath:   d.PosterPath,
 		BackdropPath: d.BackdropPath,
 		LogoPath:     d.LogoPath,
 		UpdatedAt:    d.UpdatedAt,
+	}
+	// A thumbhash joins the seed only with its stored path. Episode and season
+	// details carry no paths, and a thumbhash alone would keep a replaced
+	// image's tag; without either their tags follow the presigned URL.
+	if d.PosterPath != "" {
+		detail.PosterThumbhash = d.PosterThumbhash
+	}
+	if d.BackdropPath != "" {
+		detail.BackdropThumbhash = d.BackdropThumbhash
 	}
 	if detail.Genres == nil {
 		detail.Genres = []string{}
@@ -1760,14 +1757,16 @@ func compatPremiereDatePtr(dates ...*string) *string {
 
 func modelSeasonToUpstream(s *models.Season, episodeCount int) upstreamSeason {
 	us := upstreamSeason{
-		ContentID:    s.ContentID,
-		SeasonNumber: s.SeasonNumber,
-		Title:        s.Title,
-		Overview:     s.Overview,
-		EpisodeCount: episodeCount,
-		PosterURL:    s.PosterPath,
-		PosterPath:   s.PosterPath,
-		IsSpecials:   s.SeasonNumber == 0,
+		ContentID:       s.ContentID,
+		SeasonNumber:    s.SeasonNumber,
+		Title:           s.Title,
+		Overview:        s.Overview,
+		EpisodeCount:    episodeCount,
+		PosterURL:       s.PosterPath,
+		PosterPath:      s.PosterPath,
+		PosterThumbhash: s.PosterThumbhash,
+		UpdatedAt:       s.UpdatedAt,
+		IsSpecials:      s.SeasonNumber == 0,
 	}
 	if s.AirDate != nil {
 		us.AirDate = s.AirDate.Format(time.DateOnly)
@@ -1793,19 +1792,21 @@ func syntheticSeason(seriesID string, seasonNumber, episodeCount int) upstreamSe
 
 func modelEpisodeToUpstream(ep *models.Episode, seriesID string) upstreamEpisode {
 	ue := upstreamEpisode{
-		ContentID:     ep.ContentID,
-		SeasonNumber:  ep.SeasonNumber,
-		EpisodeNumber: ep.EpisodeNumber,
-		Title:         ep.Title,
-		Overview:      ep.Overview,
-		Runtime:       ep.Runtime,
-		ImdbID:        ep.ImdbID,
-		TmdbID:        ep.TmdbID,
-		TvdbID:        ep.TvdbID,
-		StillURL:      ep.StillPath,
-		StillPath:     ep.StillPath,
-		SeriesID:      seriesID,
-		SeasonID:      ep.SeasonID,
+		ContentID:      ep.ContentID,
+		SeasonNumber:   ep.SeasonNumber,
+		EpisodeNumber:  ep.EpisodeNumber,
+		Title:          ep.Title,
+		Overview:       ep.Overview,
+		Runtime:        ep.Runtime,
+		ImdbID:         ep.ImdbID,
+		TmdbID:         ep.TmdbID,
+		TvdbID:         ep.TvdbID,
+		StillURL:       ep.StillPath,
+		StillPath:      ep.StillPath,
+		StillThumbhash: ep.StillThumbhash,
+		UpdatedAt:      ep.UpdatedAt,
+		SeriesID:       seriesID,
+		SeasonID:       ep.SeasonID,
 	}
 	if ep.AirDate != nil {
 		ue.AirDate = ep.AirDate.Format(time.DateOnly)

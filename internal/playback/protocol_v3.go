@@ -16,12 +16,6 @@ const (
 	LearnedLimitIgnoreV3                = "ignore"
 	LearnedLimitClearV3                 = "clear"
 
-	// MediaTransportRegularV3 and MediaTransportDirectV3 are the closed values
-	// of media_transport: the transport a client asks for on start and replan,
-	// and the one a plan reports.
-	MediaTransportRegularV3 = "regular"
-	MediaTransportDirectV3  = "direct"
-
 	ProtocolV3                               = 3
 	FeatureBufferingQualityV1                = "buffering_quality_v1"
 	FeatureConnectionSpeedV1                 = "connection_speed_v1"
@@ -49,6 +43,13 @@ const (
 	FeatureOutputDisplayEvidenceV3 = "output_display_evidence_v1"
 	FeatureDirectStreamResumeV3    = "direct_stream_resume_v1"
 	FeaturePlanSourceDurationV3    = "plan_source_duration_v1"
+	// FeatureAudioTrackUnverifiedV3 advertises that a plan may carry the
+	// audio_track_unverified degradation warning together with
+	// audio_selection_pending when a cross-release fallback could not verify
+	// the selected audio inventory on the replacement. A client that sees the
+	// feature must render the selected audio pick as pending/unverified while
+	// the flag is set instead of presenting it as the confirmed track.
+	FeatureAudioTrackUnverifiedV3 = "audio_track_unverified_v1"
 	// FeatureSoftwareVideoDecodeV3 lets a strict evidence-tier client opt into
 	// bounded hardware:false video_decode entries. Without the feature, exact
 	// and platform_attested retain their historical hardware-only direct-play
@@ -73,17 +74,6 @@ const (
 	// origin, so every byte egresses from the API server; with it the plan may
 	// hand out credential-free proxy origins and distributed egress is restored.
 	FeatureAuthorizedMediaOriginsV3 = "authorized_media_origins_v1"
-	// FeatureParallelRangeOriginV1 is the client's promise about the plan's
-	// stream.parallel_range_url: when the plan has one, the client may read the
-	// file's byte ranges from it, uses it exactly as given, and adds no account
-	// token to it. The URL authorizes itself. The server names the admin's
-	// media origin, the stream URL itself, or a proxy node's own URL there. A
-	// plan without the field is read from stream.url, and stream.url stays
-	// valid either way: a client may read the warm head, overflow ranges, or a
-	// natively played file from it. The server leaves the field out when the
-	// attempt negotiated header_authenticated_media_v1. Without the feature the
-	// plan carries no such field.
-	FeatureParallelRangeOriginV1 = "parallel_range_origin_v1"
 	// FeaturePlanInvalidatedV3 is the client's promise to handle the realtime
 	// plan_invalidated command: ack it, replan off the named plan with operation
 	// failure_recovery and the invalidated plan's attempt key in
@@ -96,18 +86,44 @@ const (
 	// the client's ordinary recovery then mints a fresh attempt that plans
 	// against the now-persisted verdict.
 	FeaturePlanInvalidatedV3 = "plan_invalidated_v1"
+	// FeatureDefaultAudioReconcileResponseV3 is the client's promise that it
+	// can (a) answer a default_audio_reconciliation withdrawal through the
+	// dedicated answers_plan_invalidation correlation instead of the ordinary
+	// failure_recovery semantics, and (b) name that withdrawal's reason back
+	// to the server on its replan. A client that advertises only
+	// plan_invalidated_v1 treats every plan_invalidated as a route failure and
+	// folds the withdrawn attempt key into attempted_plan_keys, so a
+	// default-audio withdrawal would exclude a perfectly healthy route from
+	// its own replacement: the server withholds the withdrawal from such
+	// clients and lands the correction on the next start/reconnect instead.
+	FeatureDefaultAudioReconcileResponseV3 = "default_audio_reconcile_response_v1"
+	FeatureMarkerThumbnailsV3              = "marker_thumbnails_v1"
 	// FeatureSubripSidecarV3 is the client's statement that it parses SubRip
 	// itself, including {\anN} placement. An opted-in client receives
 	// external and downloaded SRT tracks as the original .srt bytes instead
 	// of the WebVTT conversion, which cannot carry every SRT feature. Embedded
 	// SRT tracks keep their existing delivery. It exists only on /api/v2 (see
 	// NativeServerFeaturesV3).
-	FeatureMarkerThumbnailsV3 = "marker_thumbnails_v1"
-	FeatureSubripSidecarV3    = "subrip_sidecar_v1"
-	// FeatureSurroundBitstreamConversionV3 tells a client the server may
-	// convert a multichannel track it would decode to PCM into E-AC-3 or AC-3
-	// 5.1 that its sink validates (decision_reason surround_bitstream_conversion).
-	FeatureSurroundBitstreamConversionV3 = "surround_bitstream_conversion_v1"
+	FeatureSubripSidecarV3 = "subrip_sidecar_v1"
+	FeatureLiveInventoryV3 = "live_inventory_refresh_v1"
+	// FeatureSourceCommittedV3 is the client's promise to handle the realtime
+	// source_committed event: re-key its version menu to the effective source
+	// the transport committed to and adopt the declared audio inventory without
+	// a replan. It only appears on /api/v2, like the other realtime-v3
+	// capabilities.
+	FeatureSourceCommittedV3 = "source_committed_event_v1"
+	// FeatureInventoryUpdatedV3 is the client's promise to handle the realtime
+	// inventory_updated event: replace the declared track menu it took from
+	// source_committed or its plan with the probe-verified audio and subtitle
+	// inventory, gating on inventory_revision. It only appears on /api/v2, like
+	// the other realtime-v3 capabilities.
+	FeatureInventoryUpdatedV3 = "inventory_updated_event_v1"
+	// FeatureDeferredTrackInventoryV3 is the client's promise to handle a plan
+	// that defers its full track enumeration: it reads playback_plan.tracks_pending
+	// and keeps the provisional menu until the follow-up inventory_updated push
+	// (or the inventory poll named by playback_plan.inventory_url) lands. It
+	// only appears on /api/v2, like the other realtime-v3 capabilities.
+	FeatureDeferredTrackInventoryV3 = "deferred_track_inventory_v1"
 	// FeatureHLSSubtitleRenditionsV3 is the client's statement that it plays
 	// a subtitle carried as a WebVTT SUBTITLES rendition of the plan's HLS
 	// stream (subtitle.hls_rendition) instead of a sidecar artifact. A
@@ -140,6 +156,23 @@ const (
 	// active_quality means "no entry" rather than "a server that predates
 	// the field". It exists only on /api/v2 (see NativeServerFeaturesV3).
 	FeaturePlanActiveQualityV3 = "plan_active_quality_v1"
+	// FeatureSubtitleSelectionRejectedV3 is the client's promise to read
+	// claims.subtitles.reason == "selection_unavailable" on a plan whose
+	// subtitle mode is off after the client asked for a specific track. The
+	// answer is terminal for that pick: the server honored playback but not the
+	// selection, so the client stops replaying the same identity, surfaces the
+	// failure, and does not treat subtitles-off as the requested success. It
+	// exists only on /api/v2 (see NativeServerFeaturesV3).
+	FeatureSubtitleSelectionRejectedV3 = "subtitle_selection_rejected_v1"
+	// FeatureSubtitleInventoryUnavailableV3 is the client's promise to read
+	// claims.subtitles.reason == "inventory_unavailable" on a plan that
+	// publishes no subtitle rows because the effective source's inventory has
+	// not been established yet (declared metadata, a deferred probe, or a
+	// canceled/failed probe). The client keeps the subtitle menu pending until
+	// a verified inventory lands instead of presenting an empty list as the
+	// file's final answer. It exists only on /api/v2 (see
+	// NativeServerFeaturesV3).
+	FeatureSubtitleInventoryUnavailableV3 = "subtitle_inventory_unavailable_v1"
 	// FeatureHLSCopyMPEGTSV3 is an hls delivery feature: a client lists it in
 	// deliveries.hls.features to have HLS copy remuxes of H.264 or HEVC video
 	// packaged as MPEG-TS segments instead of fragmented MP4. Players such as
@@ -152,14 +185,6 @@ const (
 	// SegmentContainerMPEGTSV3 is effective_recipe.segment_container for an
 	// HLS plan packaged as MPEG-TS because the client asked for it.
 	SegmentContainerMPEGTSV3 = "mpegts"
-	// FeatureDV8BaseLayerCompatibilityIDsV3 tells a client that the server
-	// honors an original_http delivery's dv8_base_layer_compatibility_ids:
-	// ClaimClientDV8BaseLayerFallbackV3 then covers only the ids it names. A
-	// server without it does not honor the list (a closed delivery schema
-	// rejects the unknown field), so a client sends the list, and makes the
-	// narrowed claim, only when this is advertised. It exists only on /api/v2
-	// (see NativeServerFeaturesV3).
-	FeatureDV8BaseLayerCompatibilityIDsV3 = "dv8_base_layer_compatibility_ids_v1"
 	// FailureSubtitleHLSRenditionFailedV3 is the failure_recovery
 	// classification a client sends when the plan's subtitle rendition never
 	// became selectable in its player. The server stops offering renditions
@@ -175,11 +200,22 @@ const (
 	ClientDVTransformVersionV3      = "1"
 	// ClaimClientManagedDynamicRangeV3 is scoped to the original_http
 	// delivery. A client that advertises it accepts responsibility for mapping
-	// any source dynamic range it declares decodable onto the active output;
-	// the server must not require native sink-HDR support before delivering the
-	// original bytes. Packaged server deliveries remain output-gated.
+	// a non-Dolby-Vision HDR source it declares decodable onto the active
+	// output; the server must not require native sink-HDR support before
+	// delivering the original bytes. Dolby Vision needs the per-compatibility
+	// claim below, because presenting it depends on a base layer whose presence
+	// the source row must prove. Packaged server deliveries remain
+	// output-gated.
 	ClaimClientManagedDynamicRangeV3 = "client_managed_dynamic_range_v1"
 	ClaimClientSelectedAudioTrackV3  = "client_selected_audio_track_v1"
+	// ClaimClientManagedDVBaseLayerV3Prefix names the per-compatibility-id
+	// validated claim that narrows ClaimClientManagedDynamicRangeV3 for Dolby
+	// Vision: a client emits
+	// "client_managed_dv_bl_compat_<dv_bl_compat_id>_v1" only for an id whose
+	// standards-compatible base layer its original_http executor presents.
+	// Unknown or absent ids have no claim, so they fail closed.
+	ClaimClientManagedDVBaseLayerV3Prefix = "client_managed_dv_bl_compat_"
+
 	// ClaimClientDV8BaseLayerFallbackV3 is scoped to the original_http
 	// delivery. The executor decodes a single-layer Dolby Vision Profile 8
 	// stream through an ordinary HEVC decoder and presents its
@@ -201,6 +237,13 @@ const (
 	ClientSurfaceRecoveryV3            = "client_surface_recovery_v1"
 	DeviceQuirkRegistryRevisionV3      = "2026-07-13.1"
 )
+
+func ClientManagedDVBaseLayerClaimV3(id int) string {
+	if id <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s%d_v1", ClaimClientManagedDVBaseLayerV3Prefix, id)
+}
 
 // FeatureExplicitCodecListsV3 means the delivery lists every video and audio
 // codec it accepts. An empty list rules out that type of stream.
@@ -292,17 +335,12 @@ const FeatureCodecChannelCeilingsV3 = "codec_channel_ceilings_v1"
 const (
 	TransportFeatureProgressiveRemuxExecutionV1 = "progressive_remux_execution_v1"
 	TransportFeatureProgressiveRemuxRelayV1     = "progressive_remux_relay_v1"
-	// A proxy that refuses a mid-stream range on a progressive remux URL
-	// carrying RemuxRangeQueryParam. An older proxy streams such a range from
-	// the origin, so the planner publishes the parameter only to one that
-	// advertises this.
+	// A progressive remux URL that opts into refusing ranges past its seek
+	// origin through the remux_range query parameter.
 	TransportFeatureRemuxRangeRefusalV1 = "remux_range_refusal_v1"
 	// Theme audio markers: a proxy that serves /stream/theme, and a transcode
 	// node that approves theme files as progressive AAC inputs.
-	TransportFeatureBandwidthProbeV1 = "bandwidth_probe_v1"
-	// A proxy that sends a Silo-Connection-Receipt header with the probe bytes
-	// it serves for a probe token that names a device.
-	TransportFeatureConnectionReceiptV1   = "connection_receipt_v1"
+	TransportFeatureBandwidthProbeV1      = "bandwidth_probe_v1"
 	TransportFeatureThemeAudioEgressV1    = "theme_audio_egress_v1"
 	TransportFeatureThemeAudioExecutionV1 = "theme_audio_execution_v1"
 	// A transcode node that executes the multi-track prepared-download layout
@@ -325,11 +363,6 @@ const (
 	// on-demand rendition (TranscodeOpts.SubtitleRenditionTracks), for an
 	// encode and a copy remux alike.
 	TransportFeatureHLSOnDemandSubtitleRenditionsV1 = "hls_on_demand_subtitle_renditions_v1"
-	// A transcode node that runs an audiobook HLS stream of several files
-	// (the start request's audiobook_files, a PlayAudiobookHLSV1 card) and
-	// rebuilds it from its card. Audiobookshelf-compatible transcoded
-	// playback places its streams only on nodes that advertise it.
-	TransportFeatureAudiobookHLSV1 = "audiobook_hls_v1"
 )
 
 // HLSSubtitleRenditionTransportFeatureV3 is the transport feature a node must
@@ -363,9 +396,21 @@ const (
 	// A carried-over audio selection is not on the effective file, so the plan
 	// plays the file's default audio track instead of refusing to start.
 	DegradationWarningAudioTrackUnavailableV3 = "audio_track_unavailable"
+	// A carried-over audio selection survived a virtual fallback onto a
+	// replacement whose audio inventory could not be probed. The requested
+	// ordinal is passed to the transport unchanged, so the stream may be the
+	// selected one, the container default, or nothing at all. Distinct from
+	// audio_track_unavailable, which asserts the file's default plays.
+	DegradationWarningAudioTrackUnverifiedV3 = "audio_track_unverified"
 	// A carried-over subtitle selection has no equivalent on the effective
 	// file, so the plan starts with subtitles off instead of refusing to start.
 	DegradationWarningSubtitleTrackUnavailableV3 = "subtitle_track_unavailable"
+	// A subtitle selection was carried across a virtual release rotation by its
+	// language/format identity, but at least one tiebreak (codec spelling or
+	// displayed title) differs on the rotated release. Playback keeps the
+	// viewer's choice; the warning tells a client the track behind the same
+	// selection is not byte-for-byte the one the previous release offered.
+	DegradationWarningSubtitleCarryV3 = "subtitle_carry_warning"
 )
 
 // AudioTrackUnavailableWarningV3 reports an audio selection that fell back to
@@ -374,10 +419,29 @@ func AudioTrackUnavailableWarningV3() DegradationWarningV3 {
 	return DegradationWarningV3{Code: DegradationWarningAudioTrackUnavailableV3, Message: "The selected audio track is not on this file; playing its default instead."}
 }
 
+// AudioTrackUnverifiedWarningV3 reports an audio selection carried onto a
+// replacement whose audio inventory could not be measured. Nothing about the
+// requested ordinal is known: it may name the selected track, may fall outside
+// the replacement's audio streams (leaving the session without audio), or may
+// name an unrelated one. The warning exists because no other signal tells the
+// viewer, and the client still shows the requested track as active.
+func AudioTrackUnverifiedWarningV3() DegradationWarningV3 {
+	return DegradationWarningV3{Code: DegradationWarningAudioTrackUnverifiedV3, Message: "The selected audio track could not be verified on this file; playback may have no audio."}
+}
+
 // SubtitleTrackUnavailableWarningV3 reports a subtitle selection that was
 // dropped because the effective file has no equivalent track.
 func SubtitleTrackUnavailableWarningV3() DegradationWarningV3 {
 	return DegradationWarningV3{Code: DegradationWarningSubtitleTrackUnavailableV3, Message: "The selected subtitle track is not on this file; starting without it."}
+}
+
+// SubtitleCarryWarningV3 reports a subtitle selection that was carried across a
+// virtual release rotation by language and format while a codec or title
+// tiebreak differs. The plan keeps the viewer's subtitle; the warning is
+// additive and distinct from "unavailable" so a client can keep the selection
+// and merely surface that the rotated release's track differs.
+func SubtitleCarryWarningV3() DegradationWarningV3 {
+	return DegradationWarningV3{Code: DegradationWarningSubtitleCarryV3, Message: "The selected subtitle was carried to the rotated release by language and format."}
 }
 
 // SubtitleNotShownWarningV3 reports a selected subtitle that is on the file
@@ -410,12 +474,22 @@ func ServerFeaturesV3() []string {
 		FeatureAuthorizedMediaOriginsV3,
 		FeatureSoftwareVideoDecodeV3,
 		FeaturePlanInvalidatedV3,
+		// Advertised so the withdrawal side and the response side of
+		// default-audio reconciliation can be negotiated independently:
+		// a client that only handles route-failure invalidations never
+		// receives a default-audio withdrawal (§6.1.1).
+		FeatureDefaultAudioReconcileResponseV3,
 		// Advertised so a client can tell "this server does not populate
 		// source.duration_seconds" apart from "this server knows the runtime
 		// is genuinely unknown". Without the distinction both look like an
 		// absent field, and a client cannot decide whether its own catalog
 		// fallback is still required.
 		FeaturePlanSourceDurationV3,
+		// Advertised so a client can tell an unverified cross-release audio
+		// carry apart from a confirmed selection: the plan carries
+		// audio_selection_pending plus audio_track_unverified, and a client
+		// that negotiated this token renders the pick as pending.
+		FeatureAudioTrackUnverifiedV3,
 	}
 }
 
@@ -423,7 +497,7 @@ func ServerFeaturesV3() []string {
 // advertises and honors only on /api/v2. They postdate the /api/v1 freeze, so
 // the frozen surface neither advertises nor negotiates them.
 func NativeServerFeaturesV3() []string {
-	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureProgressiveRangeRefusalV3, FeatureSurroundBitstreamConversionV3, FeatureParallelRangeOriginV1, FeaturePausedTimeoutV3, FeatureHLSTransportMarkerV3, FeatureDV8BaseLayerCompatibilityIDsV3, FeatureConnectionRecoveryV1, FeatureExplicitCodecListsV3, FeatureCodecManagedRangeV3, FeatureH2648BitOnlyV3, FeatureMultipartItemTimelineV3)
+	return append(ServerFeaturesV3(), FeaturesV3, FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureLiveInventoryV3, FeatureSourceCommittedV3, FeatureInventoryUpdatedV3, FeatureDeferredTrackInventoryV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureSubtitleSelectionRejectedV3, FeatureSubtitleInventoryUnavailableV3, FeatureProgressiveRangeRefusalV3, FeatureSurroundBitstreamConversionV3, FeatureParallelRangeOriginV1, FeaturePausedTimeoutV3, FeatureHLSTransportMarkerV3, FeatureDV8BaseLayerCompatibilityIDsV3, FeatureConnectionRecoveryV1, FeatureExplicitCodecListsV3, FeatureCodecManagedRangeV3, FeatureH2648BitOnlyV3, FeatureMultipartItemTimelineV3)
 }
 
 // HLSVariableSubstitutionV3 reports whether the request's hls delivery
@@ -453,6 +527,13 @@ type DecisionOutcomeV3 string
 const (
 	OutcomePlayableV3              DecisionOutcomeV3 = "playable"
 	OutcomeAdaptationUnavailableV3 DecisionOutcomeV3 = "adaptation_unavailable"
+	// OutcomeSeekNoMovementV3 answers a seek_reanchor whose target is the
+	// position the durable plan and the live session already serve. It is not
+	// a refusal: the response still carries the current plan unchanged, but it
+	// tells the client that this seek has nowhere to move, so a player can
+	// stop re-anchoring the same timeline in a snap-back loop and report that
+	// the target is already playing.
+	OutcomeSeekNoMovementV3 DecisionOutcomeV3 = "seek_no_movement"
 )
 
 type DeliveryV3 string
@@ -525,19 +606,17 @@ const (
 // executor must run; the registry keys availability by the same names.
 const (
 	TransformationAudioToAACV3      = "audio_to_aac"
-	TransformationAudioToEAC3V3     = "audio_to_eac3"
-	TransformationAudioToAC3V3      = "audio_to_ac3"
 	TransformationVideoToH264V3     = "video_to_h264"
 	TransformationVideoToHEVCV3     = "video_to_hevc"
+	TransformationVideoToAV1V3      = "video_to_av1"
 	TransformationServerDV7HDR10V3  = "server_dv7_to_hdr10"
 	TransformationServerDV7DV81V3   = "server_dv7_to_dv81"
 	TransformationHDRToSDRToneMapV3 = "hdr_to_sdr_tonemap"
 
 	TransformationVideoToH264RecipeVersionV3     = "2"
 	TransformationVideoToHEVCRecipeVersionV3     = "1"
+	TransformationVideoToAV1RecipeVersionV3      = "1"
 	TransformationAudioToAACRecipeVersionV3      = "4"
-	TransformationAudioToEAC3RecipeVersionV3     = "1"
-	TransformationAudioToAC3RecipeVersionV3      = "1"
 	TransformationHDRToSDRToneMapRecipeVersionV3 = "1"
 	// TransformationServerDV7HDR10RecipeVersionV3 2 also removes the Profile 7
 	// enhancement-layer NAL units (see DV7ToHDR10BitstreamFilter), so an
@@ -546,6 +625,16 @@ const (
 	// TransformationServerDV7DV81RecipeVersionV3 names the bytes dovirpu
 	// writes; bump it whenever the converted RPUs or segments change.
 	TransformationServerDV7DV81RecipeVersionV3 = "1"
+)
+
+// Target video codecs a server HLS transcode may emit. H.264 is the floor:
+// the planner selects AV1 or HEVC only when the client declares hardware
+// decode for that codec, the HLS delivery accepts it, and the installed
+// encoder toolchain advertises the matching transformation.
+const (
+	TargetVideoCodecAV1V3  = "av1"
+	TargetVideoCodecHEVCV3 = "hevc"
+	TargetVideoCodecH264V3 = "h264"
 )
 
 // Transformation executors: who runs the transformation. A "server"
@@ -562,6 +651,7 @@ const (
 	ClaimAudioDecodeV3                = "audio_decode"
 	ClaimH264DecodeV3                 = "h264_decode"
 	ClaimHEVCDecodeV3                 = "hevc_decode"
+	ClaimAV1DecodeV3                  = "av1_decode"
 	ClaimDolbyVisionMetadataRemovedV3 = "dolby_vision_metadata_removed"
 	ClaimHDR10BaseLayerPreservedV3    = "hdr10_base_layer_preserved"
 	ClaimEnhancementLayerDiscardedV3  = "enhancement_layer_discarded"
@@ -589,6 +679,17 @@ const (
 	TerminalHDRTranscodeUnsupportedV3    = "hdr_transcode_unsupported"
 	TerminalDVConversionUnsupportedV3    = "dv_conversion_unsupported"
 )
+
+// TerminalAudioOutputUnsupportedV3 reports that the device's audio output
+// could not start with any recipe the server could build for this source. It
+// is the specific terminal for an audio-initialization failure that exhausted
+// the route ladder, and it is retryable: changing the selected audio track or
+// the device's audio output setting can make the same source play.
+const TerminalAudioOutputUnsupportedV3 = "audio_output_unsupported"
+
+// TerminalAudioOutputUnsupportedMessageV3 keeps the user-facing wording
+// separate from the machine-readable reason.
+const TerminalAudioOutputUnsupportedMessageV3 = "This device's audio output could not start with the audio formats available for this source. Choose another audio track or change the device's audio output setting, then try again."
 
 // TerminalSourceUnreadableV3 reports that ffprobe rejected the effective file
 // (zero-byte, corrupt, truncated) and no stream metadata exists for it. Unlike
@@ -637,6 +738,13 @@ const TerminalAudioTranscodingDisabledMessageV3 = "The selected audio adaptation
 // cannot be delivered: its format cannot meet the fidelity policy, or it needs
 // a burn-in transcode the source cannot take.
 const TerminalSubtitleConversionUnsupportedV3 = "subtitle_conversion_unsupported"
+
+// TerminalRoutesExhaustedV3 reports that video adaptation is the only route
+// left after attempt history already retired the source-preserving routes, but
+// transcoding is unavailable. Unlike transcoding_disabled, a first plan never
+// reaches this reason: it names recovery history as the blocker, so retrying is
+// meaningful once the transient cause clears or the operator enables encoding.
+const TerminalRoutesExhaustedV3 = "routes_exhausted"
 
 type SubtitleModeV3 string
 
@@ -732,7 +840,15 @@ func validCapabilityEvidenceV3(v CapabilityEvidenceV3) bool {
 	return v == EvidenceExactV3 || v == EvidencePlatformAttestedV3 || v == EvidenceDeclaredV3
 }
 
-func normalizeAndValidateVideoCapabilitiesV3(c *ClientCodecCapabilitiesV3, features []string) error {
+// validateVideoCapabilitiesStructureV3 performs the non-mutating structural
+// checks on the video half of the shared capability payload. It is the
+// validation half of the normalize/validate split: a replan is rejected for
+// malformed values, but nothing is rewritten or dropped, because the durable
+// request is normalized exactly once — after its features are merged — and the
+// degradation warnings from that single normalization must remain
+// discoverable. Length checks measure the trimmed value, because normalization
+// trims before checking.
+func validateVideoCapabilitiesStructureV3(c *ClientCodecCapabilitiesV3, features []string) error {
 	if !validCapabilityEvidenceV3(c.VideoEvidence) {
 		return errors.New("video_evidence is required and must be exact, platform_attested, or declared")
 	}
@@ -745,17 +861,15 @@ func normalizeAndValidateVideoCapabilitiesV3(c *ClientCodecCapabilitiesV3, featu
 		}
 	}
 	for _, values := range [][]string{c.CodecsVideo, c.CodecsVideoHardware} {
-		for i := range values {
-			values[i] = strings.ToLower(strings.TrimSpace(values[i]))
-			if len(values[i]) > 128 {
+		for _, value := range values {
+			if len(strings.TrimSpace(value)) > 128 {
 				return errors.New("capability value exceeds supported size")
 			}
 		}
 	}
 	for i := range c.VideoDecode {
 		entry := &c.VideoDecode[i]
-		entry.Codec = strings.ToLower(strings.TrimSpace(entry.Codec))
-		if entry.Codec == "" || len(entry.DecoderName) > 128 || entry.MaxWidth < 0 || entry.MaxHeight < 0 || entry.MaxFrameRate < 0 || entry.MaxBitrateKbps < 0 {
+		if strings.TrimSpace(entry.Codec) == "" || len(entry.DecoderName) > 128 || entry.MaxWidth < 0 || entry.MaxHeight < 0 || entry.MaxFrameRate < 0 || entry.MaxBitrateKbps < 0 {
 			return errors.New("invalid detailed video capability")
 		}
 		if len(entry.Profiles) > 64 || len(entry.Levels) > 64 || len(entry.BitDepths) > 64 {
@@ -768,6 +882,19 @@ func normalizeAndValidateVideoCapabilitiesV3(c *ClientCodecCapabilitiesV3, featu
 		}
 	}
 	return nil
+}
+
+// normalizeVideoCapabilitiesV3 rewrites the video half of the payload into its
+// canonical form. Structural validation must have run first.
+func normalizeVideoCapabilitiesV3(c *ClientCodecCapabilitiesV3) {
+	for _, values := range [][]string{c.CodecsVideo, c.CodecsVideoHardware} {
+		for i := range values {
+			values[i] = strings.ToLower(strings.TrimSpace(values[i]))
+		}
+	}
+	for i := range c.VideoDecode {
+		c.VideoDecode[i].Codec = strings.ToLower(strings.TrimSpace(c.VideoDecode[i].Codec))
+	}
 }
 
 type ClientCodecCapabilitiesV3 struct {
@@ -905,20 +1032,13 @@ type DeliveryCapabilityV3 struct {
 	// converted, and an AAC conversion stays within the "aac" entry. Keys are
 	// codec names as in audio_decode_codecs; a value of zero or less means
 	// unset. Honored when the server advertises codec_channel_ceilings_v1.
-	MaxChannelsByCodec map[string]int     `json:"max_channels_by_codec,omitempty" maxProperties:"32"`
-	HDRDetails         *HDRCapabilitiesV3 `json:"hdr_details,omitempty"`
-	// DV8BaseLayerCompatibilityIDs narrows ClaimClientDV8BaseLayerFallbackV3
-	// to the Profile 8 base-layer compatibility ids the executor presents.
-	// Empty keeps every standard id the claim allows. Repeats are refused by
-	// validateBLCompatibilityIDsV3, not a uniqueItems tag: huma hashes the
-	// elements before it checks their type, so an object or array element
-	// would panic into a 500 instead of a 422.
-	DV8BaseLayerCompatibilityIDs []int                          `json:"dv8_base_layer_compatibility_ids,omitempty" maxItems:"16" minimum:"0" maximum:"15" doc:"Dolby Vision Profile 8 base-layer compatibility ids this executor presents under client_dv8_base_layer_fallback_v1 (1 is HDR10, 4 is HLG, 2 is SDR), with no repeats. A source whose id is not listed does not take the claim; absent or empty keeps every standard id. Send it only to a server that advertises dv8_base_layer_compatibility_ids_v1."`
-	Subtitles                    DeliverySubtitleCapabilitiesV3 `json:"subtitles"`
-	Features                     []string                       `json:"features"`
-	AuthHeaderRefresh            bool                           `json:"auth_header_refresh"`
-	ValidatedClaims              []string                       `json:"validated_claims"`
-	Transformations              []TransformationV3             `json:"transformations"`
+	MaxChannelsByCodec map[string]int                 `json:"max_channels_by_codec,omitempty" maxProperties:"32"`
+	HDRDetails         *HDRCapabilitiesV3             `json:"hdr_details,omitempty"`
+	Subtitles          DeliverySubtitleCapabilitiesV3 `json:"subtitles"`
+	Features           []string                       `json:"features"`
+	AuthHeaderRefresh  bool                           `json:"auth_header_refresh"`
+	ValidatedClaims    []string                       `json:"validated_claims"`
+	Transformations    []TransformationV3             `json:"transformations"`
 }
 
 // ClientPlaybackContextV3 carries the client's execution context. Feature
@@ -929,7 +1049,7 @@ type ClientPlaybackContextV3 struct {
 	FormFactor      string `json:"form_factor"`
 	AppVersion      string `json:"app_version"`
 	// AppBuild and AppChannel are the request-body fallback for the
-	// X-Silo-Client-Build / X-Silo-Client-Channel headers. Both are opaque
+	// X-Vio-Client-Build / X-Vio-Client-Channel headers. Both are opaque
 	// strings the server stores verbatim.
 	AppBuild   string                          `json:"app_build,omitempty"`
 	AppChannel string                          `json:"app_channel,omitempty"`
@@ -937,6 +1057,17 @@ type ClientPlaybackContextV3 struct {
 	Output     OutputContextV3                 `json:"output"`
 	Deliveries map[string]DeliveryCapabilityV3 `json:"deliveries"`
 }
+
+// SubtitleTrackOffIndexV3 is the explicit-off sentinel for
+// StartRequestV3.SubtitleTrackIndex: a one-off subtitle-free start that overrides
+// a stored "always" mode. Omission (nil) stays "no selection intent" and is
+// never read as off. The playback runtime already treats any negative index as
+// "no subtitles".
+const SubtitleTrackOffIndexV3 = -1
+
+// trackKindSubtitle is the subtitle track kind shared by the track validation
+// and identity helpers.
+const trackKindSubtitle = "subtitle"
 
 // MultipartStartV3 is the server's own record of a multipart video start, or of
 // a start that holds a saved point in a part that is gone.
@@ -967,7 +1098,15 @@ type StartRequestV3 struct {
 	FileID            int      `json:"file_id"`
 	ProfileID         string   `json:"profile_id"`
 	PlaybackAttemptID string   `json:"playback_attempt_id"`
-	QualityPreference string   `json:"quality_preference"`
+	// PreviousPlaybackAttemptID is the attempt whose explicit audio/subtitle
+	// selection a restart should carry when this start names neither. It is
+	// optional and additive: absent preserves the legacy client-identity carry.
+	// The referenced attempt is resolved from the durable attempt store, so a
+	// restart on another replica (or after the predecessor session stopped)
+	// still carries the viewer's choice, and devices that share one NAT address
+	// and user agent never inherit each other's picks.
+	PreviousPlaybackAttemptID string `json:"previous_playback_attempt_id,omitempty"`
+	QualityPreference         string `json:"quality_preference"`
 	// False pins the source file through start and every replan. Encoding and
 	// delivery can still adapt to the viewer without changing the timeline.
 	AllowAlternateVersions     *bool                 `json:"allow_alternate_versions,omitempty"`
@@ -977,17 +1116,21 @@ type StartRequestV3 struct {
 	// Origin says what the play came from: library, or tv for a play a
 	// client started from a TV channel. Omitted means library. It is a label
 	// for the admin session and history views and decides nothing.
-	Origin                  PlayOriginV3 `json:"origin,omitempty"`
-	AudioTrackID            string       `json:"audio_track_id,omitempty"`
-	AudioTrackIndex         *int         `json:"audio_track_index,omitempty"`
-	SubtitleTrackID         string       `json:"subtitle_track_id,omitempty"`
-	SubtitleTrackIndex      *int         `json:"subtitle_track_index,omitempty"`
-	Metered                 bool         `json:"metered"`
-	BandwidthEstimateKbps   *int         `json:"bandwidth_estimate_kbps,omitempty"`
-	BandwidthEstimateSource string       `json:"bandwidth_estimate_source,omitempty"`
-	ObservedThroughputKbps  *int         `json:"observed_throughput_kbps,omitempty"`
-	LearnedLimit            string       `json:"learned_limit,omitempty"`
-	BandwidthCapKbps        *int         `json:"bandwidth_cap_kbps,omitempty"`
+	Origin                  PlayOriginV3    `json:"origin,omitempty"`
+	AudioTrackID            string          `json:"audio_track_id,omitempty"`
+	CarriedAudioTrackID     string          `json:"carried_audio_track_id,omitempty"`
+	FileSelection           FileSelectionV3 `json:"file_selection,omitempty"`
+	ForceRelink             bool            `json:"force_relink,omitempty"`
+	OfferedVirtualURI       string          `json:"offered_virtual_uri,omitempty"`
+	AudioTrackIndex         *int            `json:"audio_track_index,omitempty"`
+	SubtitleTrackID         string          `json:"subtitle_track_id,omitempty"`
+	SubtitleTrackIndex      *int            `json:"subtitle_track_index,omitempty"`
+	Metered                 bool            `json:"metered"`
+	BandwidthEstimateKbps   *int            `json:"bandwidth_estimate_kbps,omitempty"`
+	BandwidthEstimateSource string          `json:"bandwidth_estimate_source,omitempty"`
+	ObservedThroughputKbps  *int            `json:"observed_throughput_kbps,omitempty"`
+	LearnedLimit            string          `json:"learned_limit,omitempty"`
+	BandwidthCapKbps        *int            `json:"bandwidth_cap_kbps,omitempty"`
 	// MediaTransport is the transport the client asks the media to use:
 	// regular or direct. Omitted means regular. Only /api/v2 honors it.
 	MediaTransport        string                    `json:"media_transport,omitempty"`
@@ -1039,6 +1182,17 @@ const (
 	ProgressPersistenceClientV3 ProgressPersistenceV3 = "client"
 )
 
+// FileSelectionV3 declares whether the requested file_id is an explicit user
+// version pick or an auto/default selection. An explicit pick must not be
+// silently swapped for an alternate version when the plan is terminal; the
+// server refuses instead and points the client at the version list.
+type FileSelectionV3 string
+
+const (
+	FileSelectionAutoV3     FileSelectionV3 = "auto"
+	FileSelectionExplicitV3 FileSelectionV3 = "explicit"
+)
+
 type TrackIdentityV3 struct {
 	ID    string `json:"id"`
 	Index *int   `json:"index,omitempty"`
@@ -1053,6 +1207,21 @@ type FailureV3 struct {
 	Classification string `json:"classification"`
 	Message        string `json:"message,omitempty"`
 	DecoderName    string `json:"decoder_name,omitempty"`
+	// Diagnostics carries the structured failure evidence a client already
+	// reports on its plan_failed route event: player error code, error name,
+	// and cause. A recovery decision reads it as client-reported failure
+	// evidence, never as a control channel from the telemetry stream, so the
+	// same failing code can steer the recovery without making route events
+	// authoritative. Keys outside the documented set are ignored; the map is
+	// bounded like a route event's diagnostics.
+	Diagnostics map[string]string `json:"diagnostics,omitempty" maxProperties:"32"`
+}
+
+// IsZero reports whether the failure carries no evidence at all. A map field
+// makes the struct non-comparable, so callers that used to compare against the
+// zero value ask this instead.
+func (f FailureV3) IsZero() bool {
+	return f.Classification == "" && f.Message == "" && f.DecoderName == "" && len(f.Diagnostics) == 0
 }
 
 type ReplanOperationV3 string
@@ -1090,31 +1259,35 @@ type ReplanRequestV3 struct {
 	// LocalMutations reports client-applied local plan mutations (for example
 	// a PCM recovery route) so the server can fold them into the attempt key it
 	// computes for the failed plan. Clients never hash anything themselves.
-	LocalMutations          []string `json:"local_mutations,omitempty"`
-	AttemptCount            int      `json:"attempt_count"`
-	QualityPreference       string   `json:"quality_preference"`
-	PositionSeconds         float64  `json:"position_seconds"`
-	Metered                 bool     `json:"metered"`
-	BandwidthEstimateKbps   *int     `json:"bandwidth_estimate_kbps,omitempty"`
-	BandwidthEstimateSource string   `json:"bandwidth_estimate_source,omitempty"`
-	ObservedThroughputKbps  *int     `json:"observed_throughput_kbps,omitempty"`
-	LearnedLimit            string   `json:"learned_limit,omitempty"`
-	BandwidthCapKbps        *int     `json:"bandwidth_cap_kbps,omitempty"`
-	// MediaTransport is the transport the client asks the replacement plan's
-	// media to use; omitted means regular. Only /api/v2 honors it.
-	MediaTransport        string                    `json:"media_transport,omitempty"`
-	SelectedTracks        SelectedTracksV3          `json:"selected_tracks"`
-	Failure               FailureV3                 `json:"failure,omitzero"`
-	Capabilities          ClientCodecCapabilitiesV3 `json:"client_capabilities"`
-	ClientPlaybackContext ClientPlaybackContextV3   `json:"client_playback_context"`
+	LocalMutations          []string                  `json:"local_mutations,omitempty"`
+	AttemptCount            int                       `json:"attempt_count"`
+	QualityPreference       string                    `json:"quality_preference"`
+	PositionSeconds         float64                   `json:"position_seconds"`
+	Metered                 bool                      `json:"metered"`
+	AutoFallback            *bool                     `json:"auto_fallback,omitempty"`
+	BandwidthEstimateKbps   *int                      `json:"bandwidth_estimate_kbps,omitempty"`
+	BandwidthEstimateSource string                    `json:"bandwidth_estimate_source,omitempty"`
+	ObservedThroughputKbps  *int                      `json:"observed_throughput_kbps,omitempty"`
+	LearnedLimit            string                    `json:"learned_limit,omitempty"`
+	BandwidthCapKbps        *int                      `json:"bandwidth_cap_kbps,omitempty"`
+	AnswersPlanInvalidation string                    `json:"answers_plan_invalidation,omitempty"`
+	SelectedTracks          SelectedTracksV3          `json:"selected_tracks"`
+	Failure                 FailureV3                 `json:"failure,omitzero"`
+	Capabilities            ClientCodecCapabilitiesV3 `json:"client_capabilities"`
+	ClientPlaybackContext   ClientPlaybackContextV3   `json:"client_playback_context"`
+	Automatic               string                    `json:"automatic,omitempty"`
 }
+
+// ReplanAutomaticV3 is the Automatic marker for server-built reconciliation
+// replans (see ReplanRequestV3.Automatic).
+const ReplanAutomaticV3 = "automatic"
 
 const (
 	RouteEventPlanSelectedV3               = "plan_selected"
 	RouteEventPlanInvalidatedV3            = "plan_invalidated"
 	RouteEventPlanFailedV3                 = "plan_failed"
-	RouteEventPlanSummaryV3                = "plan_summary"
 	RouteEventFirstFrameV3                 = "first_frame"
+	RouteEventPlanSummaryV3                = "plan_summary"
 	RouteEventTerminalV3                   = "terminal"
 	RouteEventStoppedV3                    = "stopped"
 	RouteEventRuntimeCorrectionAppliedV3   = "runtime_correction_applied"
@@ -1125,11 +1298,11 @@ const (
 )
 
 var routeEventNamesV3 = []string{
-	RouteEventPlanSummaryV3,
 	RouteEventPlanSelectedV3,
 	RouteEventPlanInvalidatedV3,
 	RouteEventPlanFailedV3,
 	RouteEventFirstFrameV3,
+	RouteEventPlanSummaryV3,
 	RouteEventTerminalV3,
 	RouteEventStoppedV3,
 	RouteEventRuntimeCorrectionAppliedV3,
@@ -1161,6 +1334,36 @@ func (r ReplanRequestV3) EffectiveOperation() ReplanOperationV3 {
 	return r.Operation
 }
 
+type PlaybackInventoryV3 struct {
+	SessionID             string                    `json:"session_id"`
+	InventoryRevision     string                    `json:"inventory_revision"`
+	InventoryStatus       string                    `json:"inventory_status"`
+	AudioTracks           []AudioInventoryItemV3    `json:"audio_tracks"`
+	SubtitleInventory     []SubtitleInventoryItemV3 `json:"subtitle_inventory"`
+	EffectiveMediaFileID  int                       `json:"effective_media_file_id,omitempty"`
+	EffectiveVirtualURI   string                    `json:"effective_virtual_uri,omitempty" doc:"Virtual candidate URI that is playing; not validated as a URI"`
+	VirtualSourceRevision string                    `json:"virtual_source_revision,omitempty"`
+	OfferedVirtualURI     string                    `json:"offered_virtual_uri,omitempty" doc:"Virtual candidate URI the client offered; not validated as a URI"`
+}
+
+type AudioInventoryItemV3 struct {
+	Index          int      `json:"index,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	EmbeddedTitle  string   `json:"embedded_title,omitempty"`
+	Language       string   `json:"language,omitempty" doc:"Primary track language: a BCP 47 tag, ISO 639-1 where one exists (en, pt-BR)"`
+	Languages      []string `json:"languages,omitempty" doc:"All track languages as BCP 47 tags, ISO 639-1 where one exists"`
+	Codec          string   `json:"codec,omitempty"`
+	Profile        string   `json:"profile,omitempty"`
+	Layout         string   `json:"layout,omitempty"`
+	Channels       int      `json:"channels,omitempty"`
+	Bitrate        int      `json:"bitrate,omitempty"`
+	SampleRate     int      `json:"sample_rate,omitempty"`
+	BitDepth       int      `json:"bit_depth,omitempty"`
+	Default        bool     `json:"default"`
+	TrackID        string   `json:"track_id"`
+	SelectionIndex int      `json:"selection_index"`
+}
+
 type RouteEventV3 struct {
 	ProtocolVersion       int               `json:"protocol_version"`
 	PlaybackAttemptID     string            `json:"playback_attempt_id"`
@@ -1185,13 +1388,6 @@ type StreamV3 struct {
 	Headers          map[string]string   `json:"headers"`
 	HeaderRefresh    HeaderRefreshModeV3 `json:"header_refresh"`
 	HeaderRefreshURL string              `json:"header_refresh_url,omitempty" format:"uri-reference"`
-	// ParallelRangeURL is where a client that negotiated
-	// parallel_range_origin_v1 may read the file's byte ranges over several
-	// connections: the same stream on the admin's media origin, the stream URL
-	// itself (relative to the API root, as URL is), or the proxy node's own
-	// URL. It authorizes itself; the client uses it as given and adds no
-	// account token. Absent, the client reads URL as before.
-	ParallelRangeURL string `json:"parallel_range_url,omitempty" format:"uri-reference"`
 }
 
 type TimelineV3 struct {
@@ -1221,6 +1417,17 @@ type EffectiveRecipeV3 struct {
 	DynamicRange     string   `json:"dynamic_range,omitempty"`
 	AudioChannels    *int     `json:"audio_channels,omitempty"`
 	AudioLayout      string   `json:"audio_layout,omitempty"`
+	// SoftwareVideoDecode marks a route that keeps its hardware encoder but
+	// decodes the source on the CPU. It is set only by reactive failure
+	// recovery after the executed hardware decoder rejected the source, and it
+	// participates in plan identity so the software retry is a distinct
+	// attempt from the hardware plan it replaces.
+	SoftwareVideoDecode bool `json:"software_video_decode,omitempty"`
+}
+
+// PlanCopiesVideoAsMPEGTSV3 reports whether the plan uses MPEG-TS copy packaging.
+func PlanCopiesVideoAsMPEGTSV3(plan PlanV3) bool {
+	return plan.EffectiveRecipe.SegmentContainer == SegmentContainerMPEGTSV3
 }
 
 type SourceDescriptorV3 struct {
@@ -1260,13 +1467,9 @@ type SourceDescriptorV3 struct {
 	AudioCodec         string             `json:"audio_codec,omitempty"`
 	AudioChannels      int                `json:"audio_channels,omitempty"`
 	AudioLayout        string             `json:"audio_layout,omitempty"`
-	// VideoCopyUnsafe marks an H.264 source whose copy-safety verdict is
-	// unsafe: the scan found picture parameter sets redefined in-band with
-	// conflicting content, which strict decoders fail whether copied or played
-	// as is, or a synchronous scan could not finish. Streaming plans it like
-	// any other source and leaves it to recovery, except that web clients
-	// with strict decoders get the encode on the first plan; downloads, which
-	// cannot recover, never remux it.
+	// VideoCopyUnsafe marks a source whose video stream cannot be safely
+	// stream-copied into an avc1/fMP4 segment (H.264 with conflicting in-band
+	// PPS). Copy/remux routes are disqualified for it; a real encode is used.
 	VideoCopyUnsafe bool `json:"video_copy_unsafe,omitempty"`
 	// videoMaxDecPicBuffering is the decoded picture buffer an HEVC source's
 	// sequence parameter set declares, 0 when unknown. It is a planner input
@@ -1296,6 +1499,27 @@ type SubtitleClaimsV3 struct {
 	BitmapSidecar       bool   `json:"bitmap_sidecar"`
 	Reason              string `json:"reason,omitempty"`
 }
+
+// SubtitleClaimsV3.Reason values that carry a terminal answer rather than a
+// description of a delivered track. They are part of the additive v2 contract:
+// a client that negotiated subtitle_selection_rejected_v1 stops retrying the
+// same pick on SubtitleReasonSelectionUnavailableV3, and one that negotiated
+// subtitle_inventory_unavailable_v1 renders the menu as unavailable instead of
+// "no subtitles" on SubtitleReasonInventoryUnavailableV3.
+const (
+	// SubtitleReasonSelectionUnavailableV3: the request named a subtitle that
+	// the effective file's inventory cannot honor (out of range, or an identity
+	// minted for another file). Playback continues with subtitles off, but the
+	// pick was rejected — not silently satisfied — so the client must surface
+	// the failure and must not replay the same identity.
+	SubtitleReasonSelectionUnavailableV3 = "selection_unavailable"
+	// SubtitleReasonInventoryUnavailableV3: the plan publishes no subtitle rows
+	// because the effective source's inventory has not been established
+	// (declared metadata only, a deferred probe, or a canceled/failed probe),
+	// not because the file has no subtitles. The server keeps the inventory
+	// pending so a terminal answer can still arrive.
+	SubtitleReasonInventoryUnavailableV3 = "inventory_unavailable"
+)
 
 type ValidationClaimsV3 struct {
 	Video     VideoClaimsV3    `json:"video"`
@@ -1409,6 +1633,28 @@ const (
 	QualityRung360pV3        = "360p"
 )
 
+// DeliveryChangeV3 records a mid-session serving-route change on a replan. It
+// is the explicit marker for a delivery and/or play-method swap so a client can
+// distinguish a planned route change from a silent one. It carries wire tokens
+// only (no URLs, tokens, or headers).
+type DeliveryChangeV3 struct {
+	// PreviousDelivery is the delivery the session was serving before this plan.
+	PreviousDelivery DeliveryV3 `json:"previous_delivery,omitempty"`
+	// Delivery is the delivery this plan will serve. It always differs from
+	// PreviousDelivery when the marker is present.
+	Delivery DeliveryV3 `json:"delivery,omitempty"`
+	// PreviousPlayMethod is the serve path before this plan (direct, remux, or
+	// transcode).
+	PreviousPlayMethod PlayMethod `json:"previous_play_method,omitempty"`
+	// PlayMethod is the serve path this plan will use.
+	PlayMethod PlayMethod `json:"play_method,omitempty"`
+	// DeliveryChanged and PlayMethodChanged name which of the two actually
+	// moved, so a client can react to a route-shape change without diffing the
+	// tokens itself.
+	DeliveryChanged   bool `json:"delivery_changed,omitempty"`
+	PlayMethodChanged bool `json:"play_method_changed,omitempty"`
+}
+
 // AvailableQualityV3 is one server-ladder rung valid for this source and
 // client, published on the plan so clients can render a quality menu without
 // owning a bitrate table. The QualityOriginalV3 entry preserves the source
@@ -1432,42 +1678,140 @@ type PlanV3 struct {
 	BandwidthLimit  *BandwidthLimitV3 `json:"bandwidth_limit,omitempty"`
 	ProtocolVersion int               `json:"protocol_version"`
 	PlanID          string            `json:"plan_id"`
+	// MediaTransport is how the plan reaches the client: MediaTransportDirectV3
+	// over a direct path, else MediaTransportRegularV3. A plan built before the
+	// attribution work carries the empty string, which readers treat as regular.
+	MediaTransport string `json:"media_transport,omitempty"`
+	// CanonicalPlanID is the unsalted plan ID that identifies the recipe for
+	// this attempt. Replan installations incorporate a unique generation salt
+	// into PlanID for transport identity; CanonicalPlanID stays invariant so
+	// server-side recipe exclusion and PlanAttemptKey are computed consistently.
+	CanonicalPlanID string `json:"canonical_plan_id,omitempty"`
 	// PlanAttemptKey is the server-computed opaque loop-prevention token for
 	// this plan. Clients store the keys of attempted plans and echo them in
 	// attempted_plan_keys on replan; they never compute keys themselves.
-	PlanAttemptKey         string                 `json:"plan_attempt_key"`
-	SessionID              string                 `json:"session_id,omitempty"`
-	ExpiresAt              string                 `json:"expires_at,omitempty"`
-	Delivery               DeliveryV3             `json:"delivery"`
-	Stream                 StreamV3               `json:"stream"`
-	Timeline               TimelineV3             `json:"timeline"`
-	SelectedTracks         SelectedTracksV3       `json:"selected_tracks"`
-	EffectiveRecipe        EffectiveRecipeV3      `json:"effective_recipe"`
-	Claims                 ValidationClaimsV3     `json:"claims"`
-	Subtitle               SubtitleDecisionV3     `json:"subtitle"`
-	Transformations        []TransformationV3     `json:"transformations"`
-	AppliedQuirks          []AppliedQuirkV3       `json:"applied_quirks"`
-	RuntimeCorrections     []string               `json:"runtime_corrections"`
-	AvailableQualities     []AvailableQualityV3   `json:"available_qualities"`
-	DegradationWarnings    []DegradationWarningV3 `json:"degradation_warnings"`
-	DecisionReason         string                 `json:"decision_reason"`
-	RequestedMediaFileID   int                    `json:"requested_media_file_id"`
-	EffectiveMediaFileID   int                    `json:"effective_media_file_id"`
-	Source                 SourceDescriptorV3     `json:"source"`
-	SubtitleFidelityPolicy string                 `json:"subtitle_fidelity_policy"`
-	// ActiveQuality is the AvailableQualities label this plan delivers, or
-	// empty when it delivers none of them (see activeQualityV3). Published
-	// on /api/v2 only, under FeaturePlanActiveQualityV3.
-	ActiveQuality string `json:"active_quality,omitempty"`
-	// MediaTransport is the transport the plan's media uses, regular or direct.
-	// Published on /api/v2 only.
-	MediaTransport string `json:"media_transport,omitempty"`
+	PlanAttemptKey       string                 `json:"plan_attempt_key"`
+	SessionID            string                 `json:"session_id,omitempty"`
+	ExpiresAt            string                 `json:"expires_at,omitempty"`
+	Delivery             DeliveryV3             `json:"delivery"`
+	Stream               StreamV3               `json:"stream"`
+	Timeline             TimelineV3             `json:"timeline"`
+	SelectedTracks       SelectedTracksV3       `json:"selected_tracks"`
+	EffectiveRecipe      EffectiveRecipeV3      `json:"effective_recipe"`
+	Claims               ValidationClaimsV3     `json:"claims"`
+	Subtitle             SubtitleDecisionV3     `json:"subtitle"`
+	Transformations      []TransformationV3     `json:"transformations"`
+	AppliedQuirks        []AppliedQuirkV3       `json:"applied_quirks"`
+	RuntimeCorrections   []string               `json:"runtime_corrections"`
+	AvailableQualities   []AvailableQualityV3   `json:"available_qualities"`
+	DegradationWarnings  []DegradationWarningV3 `json:"degradation_warnings"`
+	DecisionReason       string                 `json:"decision_reason"`
+	RequestedMediaFileID int                    `json:"requested_media_file_id"`
+	EffectiveMediaFileID int                    `json:"effective_media_file_id"`
+	// SubstitutedFromFileID names the catalog row the client asked for when the
+	// effective release differs from it; it is the requested row id and is
+	// omitted when the effective row is the requested one. It exists so a
+	// client can surface an honest substitution notice without first diffing
+	// the requested/effective ids, and carries SubstitutionReason alongside.
+	// UI-only, like the inventory hints below: it is set after plan identity is
+	// finalized and is deliberately excluded from plan identity hashing.
+	SubstitutedFromFileID int `json:"substituted_from_file_id,omitempty"`
+	// SubstitutionReason is the machine-readable cause of a version
+	// substitution, present only with SubstitutedFromFileID: a dead release, a
+	// provider listing failure, a transport failure, a decode rejection, or a
+	// release the planner cannot deliver to this client (an unplannable dynamic
+	// range, codec, or quality).
+	// The set is additive; clients treat an unknown value as a generic
+	// substitution rather than failing to render.
+	SubstitutionReason string `json:"substitution_reason,omitempty"`
+	// DeliveryChange, when present, records that this plan changed the serving
+	// route mid-session: the delivery and/or play method differs from the plan
+	// the session was previously serving. A failure-recovery replan may
+	// legitimately move from one delivery to another (for example
+	// server_transcode_hls to server_remux_progressive), and without an explicit
+	// marker the client only sees the new plan body and cannot tell a silent
+	// mid-play route swap from a planned change. It is a UI-only signal, set
+	// after plan identity is finalized and deliberately excluded from plan
+	// identity hashing, like the substitution and inventory hints beside it.
+	DeliveryChange *DeliveryChangeV3 `json:"delivery_change,omitempty"`
+	// EffectiveVirtualURI is the provider-neutral virtual:// candidate URI the
+	// planner selected and probed when it substituted a real candidate for a
+	// neutral catalog row. UI-only: clients use it to keep the version menu in
+	// sync with the version that actually played. It is deliberately excluded
+	// from plan identity hashing, like the inventory fields above.
+	EffectiveVirtualURI string `json:"effective_virtual_uri,omitempty"`
+	// VirtualSourceRevision is an opaque, non-secret revision of the resolved
+	// virtual source media generation. It changes when the planner resolves a
+	// different candidate (a release rotation) and when the track evidence is
+	// repaired under the same candidate, and stays fixed while the same
+	// generation is served, so clients can re-arm source-change recovery on a
+	// rotation even when the published effective_media_file_id and
+	// effective_virtual_uri are unchanged. Its inputs are the provider-neutral
+	// candidate identity (the `?result=` fingerprint) plus the evidence
+	// generation (probe stamp, probe version, canonical track fingerprint) — never a provider
+	// URL, token, or header; the value is a domain-separated SHA-256. Empty
+	// for a non-virtual source. Like EffectiveVirtualURI it is a UI hint and
+	// is deliberately excluded from plan identity hashing.
+	VirtualSourceRevision  string             `json:"virtual_source_revision,omitempty"`
+	Source                 SourceDescriptorV3 `json:"source"`
+	SubtitleFidelityPolicy string             `json:"subtitle_fidelity_policy"`
+	// AudioTracks is the authoritative per-track audio inventory of the
+	// effective source, mirroring the subtitle inventory. Clients should
+	// prefer it over item metadata: after a version fallback the effective
+	// file can differ from the requested catalog row, and only this list
+	// reflects the tracks the plan actually plays. Select a track by echoing an
+	// entry's track_id or selection_index, never by its raw index.
+	AudioTracks []AudioInventoryItemV3 `json:"audio_tracks,omitempty"`
+	// InventoryRevision is an opaque, deterministic revision of the plan's
+	// authoritative audio and subtitle inventories. It advances when the
+	// background probe populates or repairs tracks under a live virtual session.
+	InventoryRevision string `json:"inventory_revision,omitempty"`
+	// InventoryStatus indicates whether the track inventory is "declared"
+	// (placeholder from candidate metadata) or "verified" (probed by ffprobe).
+	InventoryStatus string `json:"inventory_status,omitempty"`
+	// InventoryProvenance qualifies InventoryStatus with the resolver's own
+	// provenance for a virtual source: "verified" (this resolve probed the
+	// served bytes), "declared" (provider metadata only), "pending" (a probe
+	// is deferred), or "failed" (a probe ran and failed, so declared metadata
+	// is served). It is empty for a non-virtual source. InventoryStatus is
+	// inferred from the row's probe stamp alone, which a stale stamp or a
+	// served declared fallback can make look "verified"; this field reports
+	// what the resolve that produced the plan actually did. Like the inventory
+	// fields beside it, it is a UI hint and is deliberately excluded from plan
+	// identity hashing; it never changes selection.
+	InventoryProvenance string `json:"inventory_provenance,omitempty"`
+	ActiveQuality       string `json:"active_quality,omitempty"`
+	// InventoryURL is the relative URL clients can fetch (with ETag/If-None-Match)
+	// to retrieve refreshed audio and subtitle inventories without replanning.
+	InventoryURL string `json:"inventory_url,omitempty" format:"uri-reference"`
+	// TracksPending marks a plan whose audio and subtitle inventory is
+	// deliberately provisional: the first-byte URL was handed back with the
+	// minimal executable recipe (video plus the default audio) and the full
+	// track enumeration is still being probed. It is additive and omitted on a
+	// plan whose inventory is already complete. A client shows its track menu
+	// as loading until the follow-up `inventory_updated` push (or the existing
+	// inventory poll) replaces the provisional list; the value never changes
+	// stream selection or the executable recipe, and it is excluded from plan
+	// identity hashing like the inventory fields beside it.
+	TracksPending bool `json:"tracks_pending,omitempty"`
+	// AudioSelectionPending marks a committed cross-release fallback whose
+	// selected audio ordinal could not be verified on the replacement: the
+	// replacement's inventory was never probed, so the request's ordinal was
+	// passed to the transport unchanged. It may name the selected track,
+	// another stream, or no stream at all. It is additive, UI-only, and set
+	// after plan identity is finalized (like the inventory hints beside it),
+	// so it is excluded from plan identity hashing; the plan also carries the
+	// audio_track_unverified degradation warning. A client must render the
+	// audio pick as pending/unverified rather than confirmed while this is
+	// true, even if it ignores degradation warnings.
+	AudioSelectionPending bool `json:"audio_selection_pending,omitempty"`
 }
 
 type TerminalV3 struct {
 	Reason    string `json:"reason"`
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 type DecisionResponseV3 struct {
@@ -1497,8 +1841,17 @@ func (r *StartRequestV3) NormalizeAndValidate() ([]DegradationWarningV3, error) 
 	if r.FileID <= 0 || strings.TrimSpace(r.ProfileID) == "" {
 		return nil, errors.New("file_id and profile_id are required")
 	}
+	if r.FileSelection == "" {
+		r.FileSelection = FileSelectionAutoV3
+	}
+	if r.FileSelection != FileSelectionAutoV3 && r.FileSelection != FileSelectionExplicitV3 {
+		return nil, errors.New("file_selection is invalid")
+	}
 	if !boundedIdentifierV3.MatchString(r.PlaybackAttemptID) {
 		return nil, errors.New("playback_attempt_id is invalid")
+	}
+	if r.PreviousPlaybackAttemptID != "" && !boundedIdentifierV3.MatchString(r.PreviousPlaybackAttemptID) {
+		return nil, errors.New("previous_playback_attempt_id is invalid")
 	}
 	if r.ClientPlaybackContext.ProtocolVersion != ProtocolV3 {
 		return nil, errors.New("client_playback_context.protocol_version must be 3")
@@ -1539,9 +1892,6 @@ func (r *StartRequestV3) NormalizeAndValidate() ([]DegradationWarningV3, error) 
 	if err := validateOptionalBoundedIntV3(r.BandwidthCapKbps, 100, 1_000_000, "bandwidth_cap_kbps"); err != nil {
 		return nil, err
 	}
-	if err := validateMediaTransportV3(r.MediaTransport); err != nil {
-		return nil, err
-	}
 	if r.SubtitleFidelityPreference != SubtitleFidelityPreserveV3 && r.SubtitleFidelityPreference != SubtitleFidelityCompatibleV3 {
 		return nil, errors.New("subtitle_fidelity_preference is invalid")
 	}
@@ -1553,21 +1903,44 @@ func (r *StartRequestV3) NormalizeAndValidate() ([]DegradationWarningV3, error) 
 			return nil, errors.New("client feature exceeds supported size")
 		}
 	}
-	if err := validateCapabilitiesV3(&r.Capabilities, &r.ClientPlaybackContext, r.ClientFeatures); err != nil {
+	warnings, err := validateCapabilitiesV3(&r.Capabilities, &r.ClientPlaybackContext, r.ClientFeatures)
+	if err != nil {
 		return nil, err
 	}
+	// A selected track identity can name the effective file of an earlier
+	// attempt, which virtual candidate rotation may have replaced. Drop such a
+	// stale identity before the file-bound id/index check so the start degrades
+	// to the default track pipeline instead of failing 400; the replan path
+	// re-keys the equivalent identity before its own validation. A same-file
+	// id/index disagreement is not stale and is still rejected below.
+	//
+	// The structural checks run first: the drop clears both id and index, so a
+	// malformed pair (a negative index other than the off sentinel, or the off
+	// sentinel combined with an id) would otherwise reach the pair check as a
+	// plain omission and — under a stored "always" subtitle mode — auto-select
+	// subtitles. Only a stale positive selection may degrade.
+	if err := r.ValidateSelectedTrackStructureV3(); err != nil {
+		return nil, err
+	}
+	r.DropStaleSelectedTrackIdentitiesV3()
 	if err := validateTrackPairV3(r.FileID, "audio", r.AudioTrackID, r.AudioTrackIndex); err != nil {
 		return nil, err
 	}
-	if err := validateTrackPairV3(r.FileID, "subtitle", r.SubtitleTrackID, r.SubtitleTrackIndex); err != nil {
+	if len(r.CarriedAudioTrackID) > 128 {
+		return nil, errors.New("carried_audio_track_id is too long")
+	}
+	if len(r.OfferedVirtualURI) > 512 {
+		return nil, errors.New("offered_virtual_uri is too long")
+	}
+	if err := validateTrackPairV3(r.FileID, trackKindSubtitle, r.SubtitleTrackID, r.SubtitleTrackIndex); err != nil {
 		return nil, err
 	}
 	quality, changed := NormalizeQualityV3(r.QualityPreference)
 	r.QualityPreference = quality
 	if changed {
-		return []DegradationWarningV3{{Code: "quality_preference_normalized", Message: "Unknown quality preference was normalized to auto."}}, nil
+		warnings = append(warnings, DegradationWarningV3{Code: "quality_preference_normalized", Message: "Unknown quality preference was normalized to auto."})
 	}
-	return nil, nil
+	return warnings, nil
 }
 
 func NormalizeQualityV3(value string) (string, bool) {
@@ -1576,12 +1949,18 @@ func NormalizeQualityV3(value string) (string, bool) {
 		return QualityAutoV3, false
 	case "2160p", "4k", "uhd":
 		return "2160p", false
-	case "1080p", "fhd":
+	case "1080p", "fhd", "1080p-8":
+		// 1080p-8 is a legacy 1080p variant (8-bit encode); it is not a
+		// distinct ladder rung, so it normalizes to the plain 1080p rung.
 		return "1080p", false
 	case "720p", "hd":
 		return "720p", false
 	case "480p", "sd":
 		return "480p", false
+	case "420p":
+		return "420p", false
+	case "328p":
+		return "328p", false
 	default:
 		if rung, ok := ladderRungForLabelV3(value); ok {
 			return rung.Label, false
@@ -1603,6 +1982,14 @@ func (r *ReplanRequestV3) Validate() error {
 	if len(r.AttemptedPlanKeys) > 16 || len(r.Failure.Classification) > 64 || len(r.Failure.Message) > 512 || len(r.Failure.DecoderName) > 128 || !isFiniteV3(r.PositionSeconds) || r.PositionSeconds < 0 || r.PositionSeconds > 31_536_000 {
 		return errors.New("replan bounds exceeded")
 	}
+	if len(r.Failure.Diagnostics) > 32 {
+		return errors.New("failure diagnostics exceeds supported size")
+	}
+	for key, value := range r.Failure.Diagnostics {
+		if len(key) > 64 || len(value) > 512 {
+			return errors.New("failure diagnostic exceeds supported size")
+		}
+	}
 	if len(r.LocalMutations) > 8 {
 		return errors.New("local_mutations exceeds supported size")
 	}
@@ -1623,13 +2010,10 @@ func (r *ReplanRequestV3) Validate() error {
 	if err := validateOptionalBoundedIntV3(r.BandwidthCapKbps, 100, 1_000_000, "bandwidth_cap_kbps"); err != nil {
 		return err
 	}
-	if err := validateMediaTransportV3(r.MediaTransport); err != nil {
-		return err
-	}
 	if err := validateSelectedTrackIdentityV3("audio", r.SelectedTracks.Audio); err != nil {
 		return err
 	}
-	if err := validateSelectedTrackIdentityV3("subtitle", r.SelectedTracks.Subtitle); err != nil {
+	if err := validateSelectedTrackIdentityV3(trackKindSubtitle, r.SelectedTracks.Subtitle); err != nil {
 		return err
 	}
 	switch r.EffectiveOperation() {
@@ -1643,7 +2027,7 @@ func (r *ReplanRequestV3) Validate() error {
 		// and never selects seek semantics.
 	case ReplanOperationTrackChangeV3:
 		// A user track change is not a failure; no classification is required.
-		if r.Failure != (FailureV3{}) {
+		if !r.Failure.IsZero() {
 			return errors.New("track_change must not include failure")
 		}
 	case ReplanOperationQualityChangeV3:
@@ -1654,12 +2038,12 @@ func (r *ReplanRequestV3) Validate() error {
 		if strings.TrimSpace(r.QualityPreference) == "" {
 			return errors.New("quality_change requires a quality_preference")
 		}
-		if r.Failure != (FailureV3{}) {
+		if !r.Failure.IsZero() {
 			return errors.New("quality_change must not include failure")
 		}
 	case ReplanOperationOutputChangeV3:
 		// Output capability refreshes are intent changes, not route failures.
-		if r.Failure != (FailureV3{}) {
+		if !r.Failure.IsZero() {
 			return errors.New("output_change must not include failure")
 		}
 	default:
@@ -1678,9 +2062,30 @@ func (r *ReplanRequestV3) Validate() error {
 			return errors.New("client feature exceeds supported size")
 		}
 	}
-	return validateCapabilitiesV3(&r.Capabilities, &r.ClientPlaybackContext, r.ClientFeatures)
+	// Replan validation is structural only. It must not normalize or drop
+	// anything: the handler merges the attempt's durable features into the
+	// replan's, and the execution path then normalizes the merged start request
+	// exactly once and surfaces the resulting degradation warnings on the plan.
+	// A normalizing Validate here would drop an un-negotiated transformation
+	// before that merge, and the single execution-time normalization could no
+	// longer rediscover it to warn the client.
+	if err := validateCapabilitiesStructureV3(&r.Capabilities, &r.ClientPlaybackContext, r.ClientFeatures); err != nil {
+		return err
+	}
+	r.ClientPlaybackContext.AppVersion = normalizeClientMetadataValue(r.ClientPlaybackContext.AppVersion, 64)
+	r.ClientPlaybackContext.AppBuild = normalizeClientMetadataValue(r.ClientPlaybackContext.AppBuild, 64)
+	r.ClientPlaybackContext.AppChannel = normalizeClientMetadataValue(r.ClientPlaybackContext.AppChannel, 32)
+	return nil
 }
 
+// validateSelectedTrackIdentityV3 bounds a replan-side selected identity. Every
+// negative index is rejected here, including the start-only subtitle off
+// sentinel: that sentinel belongs to the start request's additive encoding,
+// where -1 overrides a stored "always" mode. A track_change replan expresses
+// "subtitles off" by omitting the identity instead, and every other replan
+// operation preserves the durable selection when the identity is omitted, so
+// no negative index has a meaning to admit here and the protocol document
+// classifies one on a replan as malformed.
 func validateSelectedTrackIdentityV3(kind string, track *TrackIdentityV3) error {
 	if track == nil {
 		return nil
@@ -1694,11 +2099,18 @@ func validateSelectedTrackIdentityV3(kind string, track *TrackIdentityV3) error 
 	return nil
 }
 
-// validateCapabilitiesV3 validates and normalizes the shared capability
-// payload. features carries the request's top-level client_features — the
-// only feature-advertisement location in the contract.
-func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackContextV3, features []string) error {
-	if err := normalizeAndValidateVideoCapabilitiesV3(c, features); err != nil {
+// validateCapabilitiesStructureV3 performs the non-mutating structural checks
+// on the shared capability payload and is the validation half of the
+// normalize/validate split. features carries the request's top-level
+// client_features — the only feature-advertisement location in the contract —
+// and is used only for its bound. Nothing here rewrites or drops a value, so it
+// cannot consume the evidence a later single normalization needs to report a
+// degradation warning.
+func validateCapabilitiesStructureV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackContextV3, features []string) error {
+	if c == nil || ctx == nil {
+		return errors.New("client capabilities are required")
+	}
+	if err := validateVideoCapabilitiesStructureV3(c, features); err != nil {
 		return err
 	}
 	if !validCapabilityEvidenceV3(c.AudioEvidence) {
@@ -1707,14 +2119,6 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 	if len(c.CodecsVideo) > 64 || len(c.CodecsVideoHardware) > 64 || len(c.CodecsAudio) > 64 || len(c.Containers) > 64 || len(c.VideoDecode) > 64 || len(ctx.Deliveries) > 16 || len(ctx.Device.Platform) > 32 || len(ctx.FormFactor) > 32 {
 		return errors.New("capability list exceeds supported size")
 	}
-	// Version, build, and channel are diagnostic labels, so an over-long value is
-	// worth clamping and never worth refusing playback over. The header route
-	// (X-Silo-Client-Version / -Build / -Channel) clamps with the same helper; rejecting
-	// here would mean the same string plays from a header and 400s from the
-	// body.
-	ctx.AppVersion = normalizeClientMetadataValue(ctx.AppVersion, 64)
-	ctx.AppBuild = normalizeClientMetadataValue(ctx.AppBuild, 64)
-	ctx.AppChannel = normalizeClientMetadataValue(ctx.AppChannel, 32)
 	deviceValues := []string{
 		ctx.Device.OSVersion, ctx.Device.Manufacturer, ctx.Device.Model,
 		ctx.Output.CurrentSink, ctx.Output.SinkType, ctx.Output.OutputContextID,
@@ -1733,9 +2137,11 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 		}
 	}
 	for _, values := range [][]string{c.CodecsAudio, c.Containers} {
-		for i := range values {
-			values[i] = strings.ToLower(strings.TrimSpace(values[i]))
-			if len(values[i]) > 128 {
+		for _, value := range values {
+			// Normalization trims before enforcing the bound, so measure the
+			// trimmed value here too; a heavily padded string must not be
+			// rejected by structural validation only to be accepted later.
+			if len(strings.TrimSpace(value)) > 128 {
 				return errors.New("capability value exceeds supported size")
 			}
 		}
@@ -1746,8 +2152,8 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 		}
 	}
 	if display := ctx.Output.Display; display != nil {
-		display.HDREvidence = strings.ToLower(strings.TrimSpace(display.HDREvidence))
-		switch display.HDREvidence {
+		evidence := strings.ToLower(strings.TrimSpace(display.HDREvidence))
+		switch evidence {
 		case OutputHDREvidenceExactV3, OutputHDREvidenceUnknownV3:
 		default:
 			return errors.New("output display hdr_evidence must be exact or unknown")
@@ -1762,7 +2168,7 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 		// is supposed to be its intersection with the decoder. Reject a
 		// contradiction where hdr_details claims a range the panel does not
 		// carry rather than let planning pick whichever one it reads first.
-		if display.HDREvidence == OutputHDREvidenceExactV3 && ctx.Output.HDRDetails != nil {
+		if evidence == OutputHDREvidenceExactV3 && ctx.Output.HDRDetails != nil {
 			panel := display.HDRTypes
 			if panel == nil {
 				panel = &HDRCapabilitiesV3{}
@@ -1817,9 +2223,6 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 			delivery.MaxChannelsByCodec = byCodec
 			ctx.Deliveries[name] = delivery
 		}
-		if err := validateBLCompatibilityIDsV3(delivery.DV8BaseLayerCompatibilityIDs); err != nil {
-			return err
-		}
 		for _, values := range [][]string{delivery.Containers, delivery.VideoCodecs, delivery.AudioDecodeCodecs, delivery.AudioPassthroughCodecs, delivery.Features, delivery.ValidatedClaims} {
 			for _, value := range values {
 				if len(value) > 64 {
@@ -1832,18 +2235,17 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 		}
 		for i := range delivery.Subtitles.NativeEmbedded {
 			native := &delivery.Subtitles.NativeEmbedded[i]
-			native.Container = strings.ToLower(strings.TrimSpace(native.Container))
-			if native.Container == "" || len(native.Container) > 32 || len(native.Codecs) == 0 || len(native.Codecs) > 32 {
+			container := strings.ToLower(strings.TrimSpace(native.Container))
+			if container == "" || len(container) > 32 || len(native.Codecs) == 0 || len(native.Codecs) > 32 {
 				return errors.New("invalid native subtitle capability")
 			}
 			if native.TrackIdentity != subtitleIdentityFFmpegV3 && native.TrackIdentity != subtitleIdentityContainerV3 {
 				return errors.New("invalid native subtitle track identity")
 			}
-			for j, codec := range native.Codecs {
+			for _, codec := range native.Codecs {
 				if strings.TrimSpace(codec) == "" || len(codec) > 64 {
 					return errors.New("invalid native subtitle codec")
 				}
-				native.Codecs[j] = normalizeNativeSubtitleCodecV3(codec)
 			}
 			// Only the shape is validated: a value this server does not know
 			// disables its entry during planning instead of failing a request
@@ -1859,35 +2261,9 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 				native.Limitations[j] = limitation
 			}
 		}
-		seenTransformations := make(map[string]struct{}, len(delivery.Transformations))
-		for i := range delivery.Transformations {
-			transformation := &delivery.Transformations[i]
-			transformation.Name = strings.ToLower(strings.TrimSpace(transformation.Name))
-			transformation.Executor = strings.ToLower(strings.TrimSpace(transformation.Executor))
-			transformation.RecipeVersion = strings.TrimSpace(transformation.RecipeVersion)
-			if transformation.Name == "" || len(transformation.Name) > 64 ||
-				(transformation.Executor != "client" && transformation.Executor != "server") ||
-				transformation.RecipeVersion == "" || len(transformation.RecipeVersion) > 32 ||
-				len(transformation.ValidatedClaims) > 32 {
-				return errors.New("invalid delivery transformation capability")
-			}
-			if transformation.Executor == ExecutorClientV3 {
-				if !delivery.Enabled || !delivery.SupportedOnDevice || !HasFeatureV3(features, FeatureClientVideoTransforms) {
-					return errors.New("client transformation capability is not enabled")
-				}
-			}
-			key := transformation.Executor + ":" + transformation.Name + ":" + transformation.RecipeVersion
-			if _, exists := seenTransformations[key]; exists {
-				return errors.New("duplicate delivery transformation capability")
-			}
-			seenTransformations[key] = struct{}{}
-			for _, claim := range transformation.ValidatedClaims {
-				if len(claim) > 128 {
-					return errors.New("transformation claim exceeds supported size")
-				}
-			}
+		if err := validateDeliveryTransformationsStructureV3(&delivery); err != nil {
+			return err
 		}
-		ctx.Deliveries[name] = delivery
 	}
 	for _, passthrough := range []*AudioPassthroughV3{c.AudioPassthrough, ctx.Output.AudioPassthrough} {
 		if passthrough == nil {
@@ -1903,6 +2279,176 @@ func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackCon
 		}
 	}
 	return nil
+}
+
+// normalizeCapabilitiesV3 is the mutation half of the
+// structural-validate/normalize split. It canonicalizes the shared capability
+// payload in place and returns the degradation warnings produced while dropping
+// a client transformation the merged feature list did not negotiate.
+// validateCapabilitiesStructureV3 must have accepted the payload first.
+func normalizeCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackContextV3, features []string) ([]DegradationWarningV3, error) {
+	normalizeVideoCapabilitiesV3(c)
+	// Version, build, and channel are diagnostic labels, so an over-long value is
+	// worth clamping and never worth refusing playback over. The header route
+	// (X-Vio-Client-Version / -Build / -Channel) clamps with the same helper; rejecting
+	// here would mean the same string plays from a header and 400s from the
+	// body.
+	ctx.AppVersion = normalizeClientMetadataValue(ctx.AppVersion, 64)
+	ctx.AppBuild = normalizeClientMetadataValue(ctx.AppBuild, 64)
+	ctx.AppChannel = normalizeClientMetadataValue(ctx.AppChannel, 32)
+	for _, values := range [][]string{c.CodecsAudio, c.Containers} {
+		for i := range values {
+			values[i] = strings.ToLower(strings.TrimSpace(values[i]))
+		}
+	}
+	if display := ctx.Output.Display; display != nil {
+		display.HDREvidence = strings.ToLower(strings.TrimSpace(display.HDREvidence))
+	}
+	var warnings []DegradationWarningV3
+	for name, delivery := range ctx.Deliveries {
+		for i := range delivery.Subtitles.NativeEmbedded {
+			native := &delivery.Subtitles.NativeEmbedded[i]
+			native.Container = strings.ToLower(strings.TrimSpace(native.Container))
+			for j, codec := range native.Codecs {
+				native.Codecs[j] = normalizeNativeSubtitleCodecV3(codec)
+			}
+		}
+		kept, transformWarnings, err := normalizeDeliveryTransformationsV3(&delivery, features)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, transformWarnings...)
+		if len(delivery.Transformations) > 0 {
+			delivery.Transformations = kept
+		}
+		ctx.Deliveries[name] = delivery
+	}
+	return warnings, nil
+}
+
+// validateCapabilitiesV3 validates and normalizes the shared capability payload
+// in one call, returning the degradation warnings normalization produced. It is
+// the start-request entry point; replan validation calls the structural half
+// alone so the merged start request owns the single normalization that drops
+// un-negotiated transformations.
+func validateCapabilitiesV3(c *ClientCodecCapabilitiesV3, ctx *ClientPlaybackContextV3, features []string) ([]DegradationWarningV3, error) {
+	if err := validateCapabilitiesStructureV3(c, ctx, features); err != nil {
+		return nil, err
+	}
+	return normalizeCapabilitiesV3(c, ctx, features)
+}
+
+// validateDeliveryTransformationsStructureV3 is the non-mutating structural
+// half of delivery-transformation handling. Structurally malformed or duplicate
+// transformations are hard errors; nothing is rewritten or dropped here.
+func validateDeliveryTransformationsStructureV3(delivery *DeliveryCapabilityV3) error {
+	seenTransformations := make(map[string]struct{}, len(delivery.Transformations))
+	for i := range delivery.Transformations {
+		transformation := delivery.Transformations[i]
+		name := strings.ToLower(strings.TrimSpace(transformation.Name))
+		executor := strings.ToLower(strings.TrimSpace(transformation.Executor))
+		recipeVersion := strings.TrimSpace(transformation.RecipeVersion)
+		if name == "" || len(name) > 64 ||
+			(executor != ExecutorClientV3 && executor != ExecutorServerV3) ||
+			recipeVersion == "" || len(recipeVersion) > 32 ||
+			len(transformation.ValidatedClaims) > 32 {
+			return errors.New("invalid delivery transformation capability")
+		}
+		key := executor + ":" + name + ":" + recipeVersion
+		if _, exists := seenTransformations[key]; exists {
+			return errors.New("duplicate delivery transformation capability")
+		}
+		seenTransformations[key] = struct{}{}
+		for _, claim := range transformation.ValidatedClaims {
+			if len(claim) > 128 {
+				return errors.New("transformation claim exceeds supported size")
+			}
+		}
+	}
+	return nil
+}
+
+// normalizeDeliveryTransformationsV3 normalizes one delivery's transformations
+// and drops, with a degradation warning, a well-formed client transformation
+// the merged feature list did not negotiate. The drop is deliberately a
+// normalization step, not a validation step: a replan's structural validation
+// must leave the transformation in place so this single call can rediscover it
+// and report the warning.
+func normalizeDeliveryTransformationsV3(delivery *DeliveryCapabilityV3, features []string) ([]TransformationV3, []DegradationWarningV3, error) {
+	if err := validateDeliveryTransformationsStructureV3(delivery); err != nil {
+		return nil, nil, err
+	}
+	kept := make([]TransformationV3, 0, len(delivery.Transformations))
+	var warnings []DegradationWarningV3
+	for i := range delivery.Transformations {
+		transformation := delivery.Transformations[i]
+		transformation.Name = strings.ToLower(strings.TrimSpace(transformation.Name))
+		transformation.Executor = strings.ToLower(strings.TrimSpace(transformation.Executor))
+		transformation.RecipeVersion = strings.TrimSpace(transformation.RecipeVersion)
+		if transformation.Executor == ExecutorClientV3 &&
+			(!delivery.Enabled || !delivery.SupportedOnDevice || !HasFeatureV3(features, FeatureClientVideoTransforms)) {
+			warnings = append(warnings, DegradationWarningV3{
+				Code:    "client_transformation_not_negotiated",
+				Message: fmt.Sprintf("Client video transformation %s was not negotiated and is skipped.", transformation.Name),
+			})
+			continue
+		}
+		kept = append(kept, transformation)
+	}
+	return kept, warnings, nil
+}
+
+// CloneDeliveryCapabilitiesV3 returns a deep copy of a client's negotiated
+// delivery map. A plain struct copy shares every backing slice, so a caller
+// overlaying one request's deliveries onto a durable one must clone first:
+// normalization writes those slices in place, and a mutation through the
+// durable request must not reach the request that supplied them (or vice
+// versa). A nil map clones to nil, preserving "no deliveries advertised".
+func CloneDeliveryCapabilitiesV3(deliveries map[string]DeliveryCapabilityV3) map[string]DeliveryCapabilityV3 {
+	if deliveries == nil {
+		return nil
+	}
+	cloned := make(map[string]DeliveryCapabilityV3, len(deliveries))
+	for name, delivery := range deliveries {
+		cloned[name] = cloneDeliveryCapabilityV3(delivery)
+	}
+	return cloned
+}
+
+func cloneDeliveryCapabilityV3(delivery DeliveryCapabilityV3) DeliveryCapabilityV3 {
+	delivery.Containers = append([]string(nil), delivery.Containers...)
+	delivery.VideoCodecs = append([]string(nil), delivery.VideoCodecs...)
+	delivery.AudioDecodeCodecs = append([]string(nil), delivery.AudioDecodeCodecs...)
+	delivery.AudioPassthroughCodecs = append([]string(nil), delivery.AudioPassthroughCodecs...)
+	delivery.Features = append([]string(nil), delivery.Features...)
+	delivery.ValidatedClaims = append([]string(nil), delivery.ValidatedClaims...)
+	delivery.HDRDetails = cloneHDRCapabilitiesV3(delivery.HDRDetails)
+	if delivery.MaxChannels != nil {
+		maxChannels := *delivery.MaxChannels
+		delivery.MaxChannels = &maxChannels
+	}
+	delivery.Transformations = append([]TransformationV3(nil), delivery.Transformations...)
+	for i := range delivery.Transformations {
+		delivery.Transformations[i].ValidatedClaims = append([]string(nil), delivery.Transformations[i].ValidatedClaims...)
+	}
+	delivery.Subtitles.NativeEmbedded = append([]NativeEmbeddedSubtitleCapabilityV3(nil), delivery.Subtitles.NativeEmbedded...)
+	for i := range delivery.Subtitles.NativeEmbedded {
+		delivery.Subtitles.NativeEmbedded[i].Codecs = append([]string(nil), delivery.Subtitles.NativeEmbedded[i].Codecs...)
+	}
+	return delivery
+}
+
+func cloneHDRCapabilitiesV3(hdr *HDRCapabilitiesV3) *HDRCapabilitiesV3 {
+	if hdr == nil {
+		return nil
+	}
+	cloned := *hdr
+	cloned.DolbyVisionProfiles = append([]int(nil), hdr.DolbyVisionProfiles...)
+	cloned.DolbyVisionProfileLevels = append([]DolbyVisionProfileCapabilityV3(nil), hdr.DolbyVisionProfileLevels...)
+	for i := range cloned.DolbyVisionProfileLevels {
+		cloned.DolbyVisionProfileLevels[i].BLCompatibilityIDs = append([]int(nil), hdr.DolbyVisionProfileLevels[i].BLCompatibilityIDs...)
+	}
+	return &cloned
 }
 
 func validateHDRCapabilitiesV3(hdr *HDRCapabilitiesV3) error {
@@ -1929,38 +2475,55 @@ func validateHDRCapabilitiesV3(hdr *HDRCapabilitiesV3) error {
 			return errors.New("duplicate dolby vision profile level capability")
 		}
 		seenProfiles[capability.Profile] = struct{}{}
-		if err := validateBLCompatibilityIDsV3(capability.BLCompatibilityIDs); err != nil {
-			return err
+		if len(capability.BLCompatibilityIDs) > 16 {
+			return errors.New("dolby vision base-layer compatibility list exceeds supported size")
+		}
+		seenCompatibilityIDs := make(map[int]struct{}, len(capability.BLCompatibilityIDs))
+		for _, compatibilityID := range capability.BLCompatibilityIDs {
+			if compatibilityID < 0 || compatibilityID > 15 {
+				return errors.New("invalid dolby vision base-layer compatibility id")
+			}
+			if _, exists := seenCompatibilityIDs[compatibilityID]; exists {
+				return errors.New("duplicate dolby vision base-layer compatibility id")
+			}
+			seenCompatibilityIDs[compatibilityID] = struct{}{}
 		}
 	}
 	return nil
 }
 
-// validateBLCompatibilityIDsV3 checks a list of Dolby Vision base-layer
-// compatibility ids: at most 16, each 0-15, none repeated.
-func validateBLCompatibilityIDsV3(ids []int) error {
-	if len(ids) > 16 {
-		return errors.New("dolby vision base-layer compatibility list exceeds supported size")
+// validateTrackSelectionStructureV3 checks the file-independent structure of a
+// selected track pair: the id length, the index bound, the subtitle off
+// sentinel, and the sentinel/identity contradiction. It is split out from
+// validateTrackPairV3 so the start paths can run it before the stale-identity
+// drop — the drop clears both id and index, which would erase a malformed pair
+// into a plain omission.
+func validateTrackSelectionStructureV3(kind, id string, index *int) error {
+	if len(id) > 128 {
+		return fmt.Errorf("%s_track_id exceeds supported size", kind)
 	}
-	seen := make(map[int]struct{}, len(ids))
-	for _, id := range ids {
-		if id < 0 || id > 15 {
-			return errors.New("invalid dolby vision base-layer compatibility id")
+	// A subtitle index of -1 is the additive explicit-off encoding: a one-off
+	// subtitle-free start even when the profile's stored mode is "always".
+	// Omission (nil) stays "no selection intent" and must never be read as off.
+	// Audio has no off sentinel.
+	if index != nil {
+		if *index > 10_000 {
+			return fmt.Errorf("%s_track_index is invalid", kind)
 		}
-		if _, exists := seen[id]; exists {
-			return errors.New("duplicate dolby vision base-layer compatibility id")
+		if *index < 0 && (kind != trackKindSubtitle || *index != SubtitleTrackOffIndexV3) {
+			return fmt.Errorf("%s_track_index is invalid", kind)
 		}
-		seen[id] = struct{}{}
+		if *index < 0 && id != "" {
+			// Explicit off names no track, so a paired identity would disagree.
+			return fmt.Errorf("%s_track_id and explicit off cannot be combined", kind)
+		}
 	}
 	return nil
 }
 
 func validateTrackPairV3(fileID int, kind, id string, index *int) error {
-	if len(id) > 128 {
-		return fmt.Errorf("%s_track_id exceeds supported size", kind)
-	}
-	if index != nil && (*index < 0 || *index > 10_000) {
-		return fmt.Errorf("%s_track_index is invalid", kind)
+	if err := validateTrackSelectionStructureV3(kind, id, index); err != nil {
+		return err
 	}
 	if id == "" || index == nil {
 		return nil
@@ -1970,6 +2533,60 @@ func validateTrackPairV3(fileID int, kind, id string, index *int) error {
 		return fmt.Errorf("%s track id and index disagree", kind)
 	}
 	return nil
+}
+
+// ValidateSelectedTrackStructureV3 rejects a selected audio or subtitle pair
+// whose structure is malformed before the stale-identity drop can erase it. The
+// start handler drops a stale identity by clearing both id and index; without
+// this check a stale subtitle identity paired with a negative index (or the off
+// sentinel paired with an id) would become a plain omission and, under a stored
+// "always" subtitle mode, silently auto-select subtitles — the exact outcome the
+// sentinel exists to prevent. A stale positive selection still degrades to the
+// default pipeline as before.
+func (r *StartRequestV3) ValidateSelectedTrackStructureV3() error {
+	if r == nil {
+		return nil
+	}
+	if err := validateTrackSelectionStructureV3("audio", r.AudioTrackID, r.AudioTrackIndex); err != nil {
+		return err
+	}
+	return validateTrackSelectionStructureV3(trackKindSubtitle, r.SubtitleTrackID, r.SubtitleTrackIndex)
+}
+
+// StaleTrackIdentityV3 reports whether a well-formed selected track identity of
+// kind is bound to a media file other than fileID. Virtual candidate rotation
+// replaces the media_files row under a cached selection, so a client replaying
+// an earlier plan can carry an identity minted against a rotated-out effective
+// file; that identity is stale, not malformed. A malformed identity, an
+// identity of another kind, or one bound to fileID itself is not stale.
+func StaleTrackIdentityV3(kind string, fileID int, trackID string) bool {
+	if fileID <= 0 || trackID == "" {
+		return false
+	}
+	embeddedFileID, embeddedKind, _, ok := ParseTrackIDV3(trackID)
+	return ok && embeddedKind == kind && embeddedFileID != fileID
+}
+
+// DropStaleSelectedTrackIdentitiesV3 clears the request's selected audio and
+// subtitle identities when they name a file other than the requested file, and
+// reports which kinds it cleared. A rotated-out selection degrades to the
+// default track pipeline instead of failing the whole start; a same-file
+// id/index disagreement is not stale and is left for the pair check to reject.
+func (r *StartRequestV3) DropStaleSelectedTrackIdentitiesV3() (droppedAudio, droppedSubtitle bool) {
+	if r == nil {
+		return false, false
+	}
+	if StaleTrackIdentityV3("audio", r.FileID, r.AudioTrackID) {
+		r.AudioTrackID = ""
+		r.AudioTrackIndex = nil
+		droppedAudio = true
+	}
+	if StaleTrackIdentityV3(trackKindSubtitle, r.FileID, r.SubtitleTrackID) {
+		r.SubtitleTrackID = ""
+		r.SubtitleTrackIndex = nil
+		droppedSubtitle = true
+	}
+	return droppedAudio, droppedSubtitle
 }
 
 func validateOptionalBoundedIntV3(v *int, min, max int, name string) error {
@@ -2020,7 +2637,7 @@ func HasFeatureV3(features []string, wanted string) bool {
 //
 // Stop/start is the explicit boundary for changing any of them.
 func AttemptStickyFeaturesV3() []string {
-	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3, FeaturePausedTimeoutV3, FeatureMultipartItemTimelineV3}
+	return []string{FeaturesV3, FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureDefaultAudioReconcileResponseV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3, FeaturePausedTimeoutV3, FeatureMultipartItemTimelineV3}
 }
 
 // PinAttemptStickyFeaturesV3 returns requested with every attempt-sticky
@@ -2092,6 +2709,14 @@ func NewTerminalResponseV3(reason, message string, retryable bool) DecisionRespo
 	}
 }
 
+// NewTerminalResponseFromTerminalV3 builds a decision response from an existing
+// terminal, preserving the diagnostic detail line.
+func NewTerminalResponseFromTerminalV3(terminal *TerminalV3) DecisionResponseV3 {
+	response := NewTerminalResponseV3(terminal.Reason, terminal.Message, terminal.Retryable)
+	response.Terminal.Detail = terminal.Detail
+	return response
+}
+
 func NewPlanExpiryV3(now time.Time) string { return now.Add(MaxTokenTTL).UTC().Format(time.RFC3339) }
 
 // boundExceedsV3 reports whether an output ceiling is looser than the panel's.
@@ -2102,15 +2727,6 @@ func boundExceedsV3(output, panel int) bool {
 
 func boundExceedsFloatV3(output, panel float64) bool {
 	return panel > 0 && (output == 0 || output > panel)
-}
-
-// validateMediaTransportV3 accepts the two closed values and the omitted field.
-func validateMediaTransportV3(transport string) error {
-	switch transport {
-	case "", MediaTransportRegularV3, MediaTransportDirectV3:
-		return nil
-	}
-	return errors.New("invalid media_transport")
 }
 
 func validateBufferingQualityV3(features []string, source, limit string, estimate, observed *int) error {

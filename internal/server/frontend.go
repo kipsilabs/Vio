@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/Silo-Server/silo-server/internal/branding"
 	"github.com/Silo-Server/silo-server/internal/httpetag"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
@@ -76,10 +74,6 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
 	"base-uri 'self'; " +
 	"form-action 'self'"
 
-// presetAvatarsDeprecated is when the public /profile-avatars/ files were
-// deprecated, 2026-12-22, in the RFC 9745 date form.
-const presetAvatarsDeprecated = "@1797897600"
-
 // FrontendHandler returns an http.Handler that serves the embedded SPA.
 // It serves static files from WebDistFS and falls back to index.html for
 // SPA routing (any path that doesn't match a file).
@@ -114,7 +108,6 @@ type frontendHandler struct {
 	// staticFiles caches what serving each bundled file needs. The embedded
 	// FS never changes, so a path's entry is built at most once.
 	staticFiles sync.Map // path string -> *staticFile
-	staticLoads singleflight.Group
 
 	// shell and manifest cache the branded index.html and site.webmanifest
 	// for the last-seen branding snapshot.
@@ -201,11 +194,6 @@ var renderedCodings = httpstream.Codings()
 func (h *frontendHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	path := r.URL.Path
-	if path == "/" && r.Method == http.MethodHead {
-		if report := r.Header.Get("X-Silo-Asset-Failure"); report != "" {
-			h.logAssetFailure(report)
-		}
-	}
 	if isPrecompressedSidecarPath(path) {
 		// Sidecars are implementation details selected through content
 		// negotiation. Serving them directly exposes the compressed bytes without
@@ -291,12 +279,6 @@ func (h *frontendHandler) serveStaticFile(w http.ResponseWriter, r *http.Request
 		// re-download on every use instead of a 304.
 		w.Header().Set("Cache-Control", "no-cache")
 	}
-	if strings.HasPrefix(path, "/profile-avatars/") {
-		// Retired in favor of the signed links the API hands out
-		// (internal/apiv2/preset_avatars.go). Released apps still request it.
-		w.Header().Set("Deprecation", presetAvatarsDeprecated)
-		w.Header().Set("Link", `<https://siloserver.org/docs/api/>; rel="deprecation"`)
-	}
 	file := h.staticFile(path)
 	if file == nil { // a directory
 		h.fileServer.ServeHTTP(w, r)
@@ -343,22 +325,11 @@ func (w encodedLengthWriter) WriteHeader(code int) {
 // staticFile returns what serving the bundled file at path needs, building it
 // on first use, or nil when path names a directory.
 func (h *frontendHandler) staticFile(path string) *staticFile {
-	v, ok := h.staticFiles.Load(path)
-	if !ok {
-		// Reading and hashing the decoder source archive is expensive. Share
-		// that work across concurrent misses without delaying other paths.
-		v, _, _ = h.staticLoads.Do(path, func() (any, error) {
-			if cached, ok := h.staticFiles.Load(path); ok {
-				return cached, nil
-			}
-			return h.loadStaticFile(path), nil
-		})
+	if v, ok := h.staticFiles.Load(path); ok {
+		if file, ok := v.(*staticFile); ok {
+			return file
+		}
 	}
-	file, _ := v.(*staticFile)
-	return file
-}
-
-func (h *frontendHandler) loadStaticFile(path string) *staticFile {
 	name := strings.TrimPrefix(path, "/")
 	data, err := fs.ReadFile(WebDistFS, name)
 	if err != nil {

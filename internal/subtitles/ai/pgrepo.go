@@ -40,8 +40,8 @@ func scanJob(row pgx.Row) (*Job, error) {
 }
 
 // transcribeQuotaCountSQL counts a user's quota-consuming transcription jobs.
-// Failed/cancelled rows with zero progress never did ASR work (engine
-// unreachable, bad media file, cancelled before start) and are excluded so
+// Failed/canceled rows with zero progress never did ASR work (engine
+// unreachable, bad media file, canceled before start) and are excluded so
 // server-side faults don't lock the user out; terminal rows with progress > 0
 // consumed compute and still count. Shared by the quota status endpoint and
 // the insert-time guard so the number shown always matches the one enforced.
@@ -55,10 +55,9 @@ const transcribeQuotaCountSQL = `SELECT count(*) FROM subtitle_ai_jobs
 // calls on the first batch before it fails or the user cancels, so failed and
 // canceled jobs count at any progress. A job that failed before its first model
 // call (an unusable source track, speech-to-text unavailable) counts too, since
-// nothing persisted tells it apart. Two markers prove no provider work began:
-// cancellation before start ($3) or failure of the worker's admission write
-// ($4). Only workers that enforce admission can record the latter. The
-// markers survive a rollback that drops and recreates start_guarded.
+// nothing persisted tells it apart. The one exception is a job the runner
+// canceled before it started (a shutdown or drain with the job still queued),
+// which reached no provider; $3 is that persisted message.
 // transcribe_translate jobs count only when they were admitted under this cap
 // (no transcription quota is set); otherwise the transcription quota bounds
 // them and they don't use up plain translations.
@@ -66,13 +65,11 @@ const (
 	translateQuotaCountSQL = `SELECT count(*) FROM subtitle_ai_jobs
 	WHERE requested_by = $1 AND created_at >= $2
 	AND kind = 'translate'
-	AND NOT (status = 'cancelled' AND error_message = $3)
-	AND NOT (status = 'failed' AND error_message = $4)`
+	AND NOT (status = 'cancelled' AND error_message = $3)`
 	translateAndChainedQuotaCountSQL = `SELECT count(*) FROM subtitle_ai_jobs
 	WHERE requested_by = $1 AND created_at >= $2
 	AND kind IN ('translate', 'transcribe_translate')
-	AND NOT (status = 'cancelled' AND error_message = $3)
-	AND NOT (status = 'failed' AND error_message = $4)`
+	AND NOT (status = 'cancelled' AND error_message = $3)`
 )
 
 // transcribeQuotaLockNamespace and translateQuotaLockNamespace partition
@@ -110,7 +107,7 @@ func (r *PgJobRepository) InsertJob(ctx context.Context, job *Job, quota *JobQuo
 		if quota.CountsTranscribeTranslate {
 			countSQL = translateAndChainedQuotaCountSQL
 		}
-		countArgs = append(countArgs, storedCancelledBeforeStart, storedAdmissionFailed)
+		countArgs = append(countArgs, storedCancelledBeforeStart)
 	}
 
 	// Serialize check-and-insert per user so concurrent requests cannot race
@@ -141,13 +138,11 @@ type rowQuerier interface {
 }
 
 func (r *PgJobRepository) insertJob(ctx context.Context, q rowQuerier, job *Job) error {
-	// The inserting process also owns dispatch. Only workers that enforce
-	// the transition to running may opt in to pre-start quota refunds.
 	return q.QueryRow(ctx,
 		`INSERT INTO subtitle_ai_jobs
 			(media_file_id, kind, source_index, source_language, target_language,
-			 engine, model, status, progress, progress_message, idempotency_key, requested_by, start_guarded)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
+			 engine, model, status, progress, progress_message, idempotency_key, requested_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id, created_at, updated_at, heartbeat_at`,
 		job.MediaFileID, job.Kind, job.SourceIndex, job.SourceLanguage, job.TargetLanguage,
 		job.Engine, job.Model, job.Status, job.Progress, job.ProgressMessage, job.IdempotencyKey, job.RequestedBy,
@@ -227,18 +222,15 @@ func (r *PgJobRepository) CountTranscribeJobsByUserSince(ctx context.Context, us
 
 // UpdateProgress, CompleteJob, and FailJob only transition a job that is still
 // active ("pending"/"running"). The guard makes them no-ops on an already
-// terminal row, so a job that was cancelled or reaped as stale can never be
+// terminal row, so a job that was canceled or reaped as stale can never be
 // resurrected by a late write from its own worker goroutine.
 func (r *PgJobRepository) UpdateProgress(ctx context.Context, id int64, status JobStatus, progress float64, message string) error {
-	tag, err := r.pool.Exec(ctx,
+	_, err := r.pool.Exec(ctx,
 		`UPDATE subtitle_ai_jobs
 		SET status = $2, progress = $3, progress_message = $4, updated_at = now(), heartbeat_at = now()
 		WHERE id = $1 AND status IN ('pending', 'running')`, id, status, progress, message)
 	if err != nil {
 		return fmt.Errorf("update subtitle ai job progress: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return jobrunner.ErrJobTerminal
 	}
 	return nil
 }
@@ -256,15 +248,10 @@ func (r *PgJobRepository) CompleteJob(ctx context.Context, id int64, subtitleID 
 }
 
 func (r *PgJobRepository) FailJob(ctx context.Context, id int64, status JobStatus, message string) error {
-	// Decide against the row we lock, since the worker can start between
-	// Cancel's initial read and this update. Running at zero may be billable.
 	_, err := r.pool.Exec(ctx,
 		`UPDATE subtitle_ai_jobs
-		SET status = $2, error_message = CASE
-			WHEN $2 = 'cancelled' AND status = 'pending' AND start_guarded THEN $4
-			ELSE $3 END,
-			updated_at = now(), heartbeat_at = now()
-		WHERE id = $1 AND status IN ('pending', 'running')`, id, status, message, storedCancelledBeforeStart)
+		SET status = $2, error_message = $3, updated_at = now(), heartbeat_at = now()
+		WHERE id = $1 AND status IN ('pending', 'running')`, id, status, message)
 	if err != nil {
 		return fmt.Errorf("fail subtitle ai job: %w", err)
 	}

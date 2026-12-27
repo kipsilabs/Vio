@@ -71,14 +71,13 @@ func MatchAudioTrack(tracks []models.AudioTrack, wanted models.AudioTrack, ordin
 	return mediatrack.MatchAudioTrack(tracks, wanted, ordinal)
 }
 
-// AudioTrackSignatureFromTrack converts a probed audio track into the stable
-// signature persisted for series-level sticky audio preferences.
-func AudioTrackSignatureFromTrack(track models.AudioTrack) *userstore.AudioTrackSignature {
-	return mediatrack.AudioTrackSignatureFromTrack(track)
-}
-
 // AtmosAudioTrack reports whether the track's profile or layout names Dolby
 // Atmos (JOC is the E-AC-3 carriage).
 func AtmosAudioTrack(track models.AudioTrack) bool {
 	return mediatrack.AtmosAudioTrack(track)
+}
+
+func trackHasLanguage(track models.AudioTrack, preferred string) bool {
+	rank := trackLanguageRank(track, preferred)
+	return rank >= 0 && rank < lang.RankScriptConflict
 }

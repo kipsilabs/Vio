@@ -92,6 +92,21 @@ export const BUFFERING_QUALITY_CONSTANTS = {
 } as const;
 
 /**
+ * What the pills and notices say in English, the same on every client; the
+ * shared vectors pin it. The player shows the catalog's `bufferingQuality.*`
+ * messages, which carry this English.
+ */
+export const BUFFERING_QUALITY_COPY = {
+  prompt_title: "Playback keeps buffering",
+  prompt_lower: "Lower quality",
+  prompt_keep: "Keep quality",
+  undo_caption: "Quality lowered to stop buffering",
+  undo_action: "Restore quality",
+  lowered: "Quality lowered to stop buffering",
+  cant_lower: "Can't lower quality for this video",
+} as const;
+
+/**
  * The estimate Auto replans with after `deliveredKbps` stalled, or undefined
  * when it would fall below the contract's floor. Auto plans for 80% of an
  * estimate, so the next stream targets about 56% of the one that stalled. The

@@ -81,7 +81,10 @@ import { markPlaybackIntent } from "@/player/first-frame";
 import { onMeteredConnection } from "@/player/bandwidth-probe";
 import { isInNextUpPromptWindow, resolveNextUp } from "./nextUpPrompt";
 import { playbackQualitySettings } from "./playbackQualitySettings";
-import { LiveRoomContext, useLiveRoomPresence } from "@/pages/watchtogether/hooks/useLiveRoomPresence";
+import {
+  LiveRoomContext,
+  useLiveRoomPresence,
+} from "@/pages/watchtogether/hooks/useLiveRoomPresence";
 import { usePartyPlaybackGuard } from "@/pages/watchtogether/hooks/usePartyPlaybackGuard";
 import { mayPlayAPart, multipartItemPosition } from "@/player/utils/multipartTimeline";
 

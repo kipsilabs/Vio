@@ -61,14 +61,10 @@ func registerUserLibraries(reg *Registry) {
 		}
 		items := make([]UserLibrary, 0, len(views))
 		for _, view := range views {
-			items = append(items, userLibraryOf(view))
+			items = append(items, UserLibrary{ID: ID(strconv.Itoa(view.ID)), Name: view.Name, Type: view.Type, SortOrder: view.SortOrder, PosterURL: view.PosterURL, BoxSetsEnabled: view.BoxSetsEnabled})
 		}
 		return &UserLibraryListOutput{Body: NewCollection(items)}, nil
 	})
-}
-
-func userLibraryOf(view handlers.UserLibraryView) UserLibrary {
-	return UserLibrary{ID: ID(strconv.Itoa(view.ID)), Name: view.Name, Type: view.Type, SortOrder: view.SortOrder, PosterURL: view.PosterURL, BoxSetsEnabled: view.BoxSetsEnabled}
 }
 
 func (c UserLibraryCapabilitiesOutputBody) capabilityState() string {

@@ -245,9 +245,7 @@ function BadgeRow({ description, hint, ...adjust }: BadgeRowProps) {
           {adjust.label}
         </Label>
         {description ? (
-          <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">
-            {description}
-          </p>
+          <p className="text-muted-foreground text-[0.8125rem] leading-relaxed">{description}</p>
         ) : null}
         {hint ? <p className="text-muted-foreground text-[13px] italic">{hint}</p> : null}
       </div>

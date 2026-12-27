@@ -632,7 +632,7 @@ func downloadWithTimeout(ctx context.Context, client *http.Client, rawURL string
 		}
 		return nil, fmt.Errorf("http get: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
@@ -792,7 +792,7 @@ func validateImageURLFor(ctx context.Context, u *url.URL) error {
 	}
 	host := u.Hostname()
 	if host == "" {
-		return fmt.Errorf("URL host is required")
+		return errors.New("URL host is required")
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if err := netguard.CheckAddr(addr, netguard.PrivateAccess(ctx)); err != nil {

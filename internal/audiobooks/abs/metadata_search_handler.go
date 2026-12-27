@@ -2,8 +2,11 @@ package abs
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -45,45 +48,11 @@ type BookMatch struct {
 // its Silo slug. A provider name Silo does not have (Audiobookshelf's default
 // "google", say) searches with Silo's first provider, as Audiobookshelf falls
 // back to Google Books. Silo has no podcast directory, author lookup, or
-// chapter source, so those searches find nothing, answered as
-// Audiobookshelf answers when its sources find nothing.
+// chapter source, so those searches find nothing, answered as Audiobookshelf
+// answers when its sources find nothing.
 
-// queryParamString reads a query parameter as Audiobookshelf's
-// getQueryParamAsString: 400 {"error": ...} when it is required and missing,
-// sent more than once, or longer than 1000 characters. On false the response
-// is written.
-func queryParamString(w http.ResponseWriter, r *http.Request, name string, required bool) (string, bool) {
-	if msg := queryParamError(r, name, required); msg != "" {
-		writeABSError(w, http.StatusBadRequest, msg)
-		return "", false
-	}
-	return r.URL.Query().Get(name), true
-}
-
-// writeABSError answers Audiobookshelf's {"error": msg} body.
-func writeABSError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, struct {
-		Error string `json:"error"`
-	}{msg})
-}
-
-// queryParamError is the ValidationError message for a query parameter, or
-// "" when it is acceptable.
-func queryParamError(r *http.Request, name string, required bool) string {
-	values, sent := r.URL.Query()[name]
-	switch {
-	case !sent && required:
-		return `Query parameter "` + name + `" is required`
-	case len(values) > 1:
-		return `Query parameter "` + name + `" is an array`
-	case sent && len(values[0]) > 1000:
-		return `Query parameter "` + name + `" is too long`
-	}
-	return ""
-}
-
-// bookProviders lists Silo's audiobook providers; a failed read is logged
-// and lists none.
+// bookProviders lists Silo's audiobook providers; a failed read is logged and
+// lists none.
 func (h *Handler) bookProviders(ctx context.Context) []MetadataProviderInfo {
 	if h.deps.MetadataSearcher == nil {
 		return nil
@@ -96,12 +65,18 @@ func (h *Handler) bookProviders(ctx context.Context) []MetadataProviderInfo {
 	return providers
 }
 
+const (
+	absKeyBooks   = "books"
+	absKeyResults = "results"
+)
+
 type providerOption struct {
 	Value string `json:"value"`
 	Text  string `json:"text"`
 }
 
-// handleSearchProviders — GET /api/search/providers.
+// handleSearchProviders — GET /search/providers: the provider picker's
+// options for books and covers. Silo has no podcast directory.
 func (h *Handler) handleSearchProviders(w http.ResponseWriter, r *http.Request) {
 	books := []providerOption{}
 	for _, p := range h.bookProviders(r.Context()) {
@@ -110,9 +85,9 @@ func (h *Handler) handleSearchProviders(w http.ResponseWriter, r *http.Request) 
 	covers := append([]providerOption{{Value: "best", Text: "Best"}}, books...)
 	covers = append(covers, providerOption{Value: "all", Text: "All"})
 	writeJSON(w, http.StatusOK, map[string]any{"providers": map[string]any{
-		"books":       books,
+		absKeyBooks:   books,
 		"booksCovers": covers,
-		keyPodcasts:   []providerOption{},
+		"podcasts":    []providerOption{},
 	}})
 }
 
@@ -138,9 +113,9 @@ func searchProviders(providers []MetadataProviderInfo, value string) []string {
 	return []string{providers[0].Slug}
 }
 
-// searchBooks runs a book search on the given providers in order. A
-// provider that fails is logged and skipped, as Audiobookshelf's providers
-// answer an empty list on error.
+// searchBooks runs a book search on the given providers in order. A provider
+// that fails is logged and skipped, as Audiobookshelf's providers answer an
+// empty list on error.
 func (h *Handler) searchBooks(ctx context.Context, slugs []string, title, author string) []BookMatch {
 	var out []BookMatch
 	for _, slug := range slugs {
@@ -186,45 +161,11 @@ func bookMatchToJSON(m BookMatch) bookMatchJSON {
 	return out
 }
 
-// handleSearchBooks — GET /api/search/books?title=&author=&provider=&id=.
+// handleSearchBooks — GET /search/books?title=&author=&provider=&id=.
 func (h *Handler) handleSearchBooks(w http.ResponseWriter, r *http.Request) {
-	a, ok := absAuthFrom(r)
-	if !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
-		return
-	}
-	provider, ok := queryParamString(w, r, "provider", false)
-	if !ok {
-		return
-	}
-	title, ok := queryParamString(w, r, "title", false)
-	if !ok {
-		return
-	}
-	author, ok := queryParamString(w, r, "author", false)
-	if !ok {
-		return
-	}
-	if msg := queryParamError(r, "id", false); msg != "" {
-		writeABSError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if id := r.URL.Query().Get("id"); id != "" {
-		access, ok := h.requireAccess(w, r, a)
-		if !ok {
-			return
-		}
-		item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), id, access)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "abs book search: item lookup failed", "component", "audiobooks", "err", err)
-			writeABSError(w, http.StatusInternalServerError, "Internal server error")
-			return
-		}
-		if item == nil {
-			writeABSError(w, http.StatusNotFound, `library item "`+id+`" not found`)
-			return
-		}
-	}
+	provider := r.URL.Query().Get("provider")
+	title := r.URL.Query().Get("title")
+	author := r.URL.Query().Get("author")
 	out := []bookMatchJSON{}
 	if title != "" {
 		slugs := searchProviders(h.bookProviders(r.Context()), provider)
@@ -235,41 +176,34 @@ func (h *Handler) handleSearchBooks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleSearchCovers — GET /api/search/covers?title=&author=&provider=:
+// handleSearchCovers — GET /search/covers?title=&author=&provider=:
 // {results: [cover URLs]}, each once.
 func (h *Handler) handleSearchCovers(w http.ResponseWriter, r *http.Request) {
-	title, ok := queryParamString(w, r, "title", true)
-	if !ok {
+	title := r.URL.Query().Get("title")
+	if title == "" {
+		http.Error(w, "Query parameter \"title\" is required", http.StatusBadRequest)
 		return
 	}
-	author, ok := queryParamString(w, r, "author", false)
-	if !ok {
-		return
-	}
-	provider, ok := queryParamString(w, r, "provider", false)
-	if !ok {
-		return
-	}
+	author := r.URL.Query().Get("author")
+	provider := r.URL.Query().Get("provider")
 	results := []string{}
-	if q := r.URL.Query().Get("podcast"); q != "1" {
+	if r.URL.Query().Get("podcast") != "1" {
 		seen := map[string]bool{}
-		slugs := searchProviders(h.bookProviders(r.Context()), provider)
-		for _, m := range h.searchBooks(r.Context(), slugs, title, author) {
+		for _, m := range h.searchBooks(r.Context(), searchProviders(h.bookProviders(r.Context()), provider), title, author) {
 			if m.Cover != "" && !seen[m.Cover] {
 				seen[m.Cover] = true
 				results = append(results, m.Cover)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, struct {
-		Results []string `json:"results"`
-	}{results})
+	writeJSON(w, http.StatusOK, map[string]any{absKeyResults: results})
 }
 
-// handleSearchAuthor — GET /api/search/authors?q=: the author a lookup finds,
-// or null. Silo has no author lookup by name.
+// handleSearchAuthor — GET /search/authors?q=: the author a lookup finds, or
+// null. Silo has no author lookup by name.
 func (h *Handler) handleSearchAuthor(w http.ResponseWriter, r *http.Request) {
-	if _, ok := queryParamString(w, r, "q", true); !ok {
+	if r.URL.Query().Get("q") == "" {
+		http.Error(w, "Query parameter \"q\" is required", http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, nil)
@@ -277,7 +211,7 @@ func (h *Handler) handleSearchAuthor(w http.ResponseWriter, r *http.Request) {
 
 var asinPattern = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 
-// handleSearchChapters — GET /api/search/chapters?asin=&region=. Errors are
+// handleSearchChapters — GET /search/chapters?asin=&region=. Errors are
 // answered 200 with an error body, as Audiobookshelf does; Silo has no
 // chapter source, so a valid ASIN finds no chapters.
 func (h *Handler) handleSearchChapters(w http.ResponseWriter, r *http.Request) {
@@ -286,25 +220,29 @@ func (h *Handler) handleSearchChapters(w http.ResponseWriter, r *http.Request) {
 		StringKey string `json:"stringKey"`
 	}
 	invalidASIN := chapterError{"Invalid ASIN", "MessageInvalidAsin"}
+	asin := r.URL.Query().Get("asin")
 	switch {
-	case queryParamError(r, "asin", true) != "":
+	case asin == "":
 		writeJSON(w, http.StatusOK, invalidASIN)
-	case queryParamError(r, "region", false) != "":
-		writeJSON(w, http.StatusOK, chapterError{"Invalid region", "MessageInvalidRegion"})
-	case !asinPattern.MatchString(strings.ToUpper(r.URL.Query().Get("asin"))):
+	case !asinPattern.MatchString(strings.ToUpper(asin)):
 		writeJSON(w, http.StatusOK, invalidASIN)
 	default:
 		writeJSON(w, http.StatusOK, chapterError{"Chapters not found", "MessageChaptersNotFound"})
 	}
 }
 
-// Custom metadata providers are Audiobookshelf's HTTP metadata endpoints.
-// Silo's counterpart is its metadata provider plugins, so the list shows
-// those (read-only) and adding or removing one is refused with 403: plugins
-// are installed and removed in Silo.
+// mountSearchRoutes registers the metadata search menu and lookups under
+// prefix.
+func (h *Handler) mountSearchRoutes(r chi.Router, prefix string) {
+	r.Get(prefix+"/search/providers", h.handleSearchProviders)
+	r.Get(prefix+"/search/books", h.handleSearchBooks)
+	r.Get(prefix+"/search/covers", h.handleSearchCovers)
+	r.Get(prefix+"/search/authors", h.handleSearchAuthor)
+	r.Get(prefix+"/search/chapters", h.handleSearchChapters)
+}
 
-// customProviderJSON is a provider in CustomMetadataProvider.toClientJson
-// shape.
+// customProviderJSON is a provider in Audiobookshelf's
+// CustomMetadataProvider toClientJson shape.
 type customProviderJSON struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -312,22 +250,25 @@ type customProviderJSON struct {
 	Slug      string `json:"slug"`
 }
 
-// handleListCustomProviders — GET /api/custom-metadata-providers.
+// handleListCustomProviders — GET /custom-metadata-providers (admin)
+// Silo's metadata providers are plugins, so the list shows them read-only:
+// adding or removing a provider is installing or removing a plugin.
 func (h *Handler) handleListCustomProviders(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdminRequest(w, r); !ok {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
 		return
 	}
-	out := []customProviderJSON{}
+	out := make([]customProviderJSON, 0)
 	for _, p := range h.bookProviders(r.Context()) {
 		out = append(out, customProviderJSON{ID: p.Slug, Name: p.Name, MediaType: LibraryMediaType, Slug: p.Slug})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
 }
 
-// handleCreateCustomProvider — POST /api/custom-metadata-providers: the
-// body is validated as Audiobookshelf validates it, then refused.
+// handleCreateCustomProvider — POST /custom-metadata-providers (admin)
+// The body is validated, then refused: Silo has no HTTP metadata endpoints to
+// register.
 func (h *Handler) handleCreateCustomProvider(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdminRequest(w, r); !ok {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
 		return
 	}
 	var body struct {
@@ -335,46 +276,34 @@ func (h *Handler) handleCreateCustomProvider(w http.ResponseWriter, r *http.Requ
 		URL       any `json:"url"`
 		MediaType any `json:"mediaType"`
 	}
-	_ = decodeABSBody(r, &body)
-	if !jsTruthyValue(body.Name) || !jsTruthyValue(body.URL) || !jsTruthyValue(body.MediaType) {
-		writeABSText(w, http.StatusBadRequest, "Invalid request body")
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	name, _ := body.Name.(string)
+	rawURL, _ := body.URL.(string)
+	mediaType, _ := body.MediaType.(string)
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(mediaType) == "" || strings.TrimSpace(rawURL) == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	if !validABSURL(body.URL) {
-		writeABSText(w, http.StatusBadRequest, "Invalid url")
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		http.Error(w, "Invalid url", http.StatusBadRequest)
 		return
 	}
-	writeABSStatus(w, http.StatusForbidden)
+	http.Error(w, "forbidden", http.StatusForbidden)
 }
 
-// handleDeleteCustomProvider — DELETE /api/custom-metadata-providers/{id}:
-// 404 for an unknown provider, 403 for one of Silo's.
+// handleDeleteCustomProvider — DELETE /custom-metadata-providers/{id} (admin)
+// 403 for one of Silo's providers, 404 for an unknown one.
 func (h *Handler) handleDeleteCustomProvider(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdminRequest(w, r); !ok {
+	if _, ok := h.requireAdmin(w, r, http.StatusForbidden); !ok {
 		return
 	}
 	id := chi.URLParam(r, "id")
 	for _, p := range h.bookProviders(r.Context()) {
 		if p.Slug == id {
-			writeABSStatus(w, http.StatusForbidden)
+			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 	}
-	writeABSStatus(w, http.StatusNotFound)
-}
-
-// jsTruthy reports whether a decoded JSON value is truthy in JavaScript.
-func jsTruthyValue(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case float64:
-		return x != 0
-	default:
-		return true
-	}
+	http.Error(w, "provider not found", http.StatusNotFound)
 }

@@ -12,11 +12,9 @@ import (
 	"github.com/Silo-Server/silo-server/internal/serversettings"
 )
 
-// The token lifetimes are Audiobookshelf 2.38's defaults (TokenManager):
-// clients refresh the access token when it expires.
 const (
 	absJWTSecretKey      = "audiobooks.abs.jwt_secret"
-	absDefaultAccessTTL  = time.Hour
+	absDefaultAccessTTL  = 24 * time.Hour
 	absDefaultRefreshTTL = 30 * 24 * time.Hour
 )
 

@@ -199,6 +199,12 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 	if err != nil {
 		return nil, err
 	}
+	if len(raw.Streams) > maxFFprobeStreams {
+		return nil, fmt.Errorf("ffprobe returned %d streams (maximum %d)", len(raw.Streams), maxFFprobeStreams)
+	}
+	if len(raw.Chapters) > maxFFprobeChapters {
+		return nil, fmt.Errorf("ffprobe returned %d chapters (maximum %d)", len(raw.Chapters), maxFFprobeChapters)
+	}
 	if !mediacontainer.AdmitsFormat(raw.Format.FormatName) {
 		return nil, fmt.Errorf("%w: %s (%q)", errUnsupportedFormat, filePath, raw.Format.FormatName)
 	}
@@ -207,8 +213,10 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 			return nil, err
 		}
 	}
-	if err := checkMediaReachesEnd(ctx, ffprobePath, filePath, raw, limits, preverified); err != nil {
-		return nil, err
+	if isLocalMatroskaTrackPath(filePath) && !fspath.IsRelayed(filePath) {
+		if err := checkMediaReachesEnd(ctx, ffprobePath, filePath, raw, limits, preverified); err != nil {
+			return nil, err
+		}
 	}
 	// Joint packet reads check identity when consuming the packet. A
 	// canceled independent tail must still leave ordinary metadata usable.
@@ -259,14 +267,21 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limits probeLimits, hint preverifiedTail) (*ffprobeOutput, error) {
 	// Errors go to stderr (kept on the *exec.ExitError) so IsProbeRejection
 	// can tell an unreadable source from damaged content; stdout stays JSON.
-	args := slices.Concat(limits.inputOptions, []string{
-		"-v", "error",
-		"-print_format", "json",
-		"-show_format",
-		"-show_streams",
+	args := []string{
+		"-v", ffprobeErrorLevel,
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
+		ffprobeShowFormatFlag,
+		ffprobeShowStreamsFlag,
 		"-show_data_hash", "sha256",
-		"-show_chapters",
-	})
+		ffprobeShowChaptersFlag,
+	}
+	// Virtual and relayed sources need a deeper analysis window; local files
+	// keep FFprobe's defaults so a delayed track's missing facts are recovered
+	// from the track itself.
+	if !isLocalMatroskaTrackPath(filePath) || fspath.IsRelayed(filePath) {
+		args = append(args, probeSizeFlag, probeSizeLimit, probeAnalyzeDurationFlag, probeAnalyzeDuration)
+	}
+	args = append(args, limits.inputOptions...)
 	if !fspath.IsRelayed(filePath) {
 		args = append(args, "-protocol_whitelist", "file", "-format_whitelist", mediacontainer.FormatWhitelist())
 	}
@@ -298,16 +313,9 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	// its own budget. Both still respect the caller's deadline.
 	probeCtx, cancel := context.WithTimeout(ctx, limits.probe)
 	defer cancel()
-	cmd := fspath.CommandContext(probeCtx, ffprobePath, args...)
-	cmd.WaitDelay = limits.waitDelay
-
-	output, err := cmd.Output()
-	processmetrics.Record(processmetrics.Probe, cmd.ProcessState, err, probeCtx.Err())
+	output, err := runFFprobeBounded(probeCtx, ctx, ffprobePath, filePath, args, limits)
 	if err != nil {
-		if probeTimedOut(ctx, probeCtx) {
-			return nil, fmt.Errorf("%w: no result for %s within %s", errProbeTimeout, filePath, limits.probe)
-		}
-		return nil, fmt.Errorf("ffprobe failed for %s: %w", filePath, err)
+		return nil, err
 	}
 
 	var raw ffprobeOutput
@@ -398,7 +406,7 @@ const probeWideFormatBytes = "5242880"
 func runFormatProbe(ctx context.Context, ffprobePath, filePath string, limits probeLimits, inputOptions ...string) ([]byte, error) {
 	runCtx, cancel := context.WithTimeout(ctx, limits.probe)
 	defer cancel()
-	args := append(slices.Clone(inputOptions), "-v", "error", "-print_format", "json", "-show_entries", "format=format_name,probe_score")
+	args := append(slices.Clone(inputOptions), "-v", ffprobeErrorLevel, ffprobePrintFormatFlag, ffprobeJSONFormat, "-show_entries", "format=format_name,probe_score")
 	if !fspath.IsRelayed(filePath) {
 		args = append(args, "-protocol_whitelist", "file")
 		if !slices.Contains(inputOptions, "-f") {
@@ -406,14 +414,7 @@ func runFormatProbe(ctx context.Context, ffprobePath, filePath string, limits pr
 		}
 	}
 	args = append(args, filePath)
-	cmd := fspath.CommandContext(runCtx, ffprobePath, args...)
-	cmd.WaitDelay = limits.waitDelay
-	output, err := cmd.Output()
-	processmetrics.Record(processmetrics.Probe, cmd.ProcessState, err, runCtx.Err())
-	if err != nil && probeTimedOut(ctx, runCtx) {
-		return nil, fmt.Errorf("%w: no result for %s within %s", errProbeTimeout, filePath, limits.probe)
-	}
-	return output, err
+	return runFFprobeBounded(runCtx, ctx, ffprobePath, filePath, args, limits)
 }
 
 // IsProbeRejection reports whether err, returned by ProbeFile for filePath
@@ -621,6 +622,15 @@ func convertProbeDataForKind(raw *ffprobeOutput, audioMedia bool) *ProbeData {
 
 	pd.Bitrate = formatBitrateKbps(raw)
 
+	// ffprobe's byte count for the container it read; virtual playback compares
+	// it with the row's declared size to catch a provider serving another
+	// release under the row's URL.
+	if raw.Format.Size != "" {
+		if size, err := strconv.ParseInt(raw.Format.Size, 10, 64); err == nil && size > 0 {
+			pd.FormatSize = size
+		}
+	}
+
 	for _, s := range raw.Streams {
 		switch s.CodecType {
 		case "video":
@@ -646,6 +656,7 @@ func convertProbeDataForKind(raw *ffprobeOutput, audioMedia bool) *ProbeData {
 			}
 		case "audio":
 			track := AudioTrackInfo{
+				Index:         s.Index,
 				Title:         firstNonEmpty(s.Tags["title"], s.CodecLongName, strings.ToUpper(s.CodecName)),
 				EmbeddedTitle: s.Tags["title"],
 				// Preserve BCP 47 region and script subtags (for example pt-BR

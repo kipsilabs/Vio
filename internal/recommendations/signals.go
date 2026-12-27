@@ -463,21 +463,16 @@ func (s *SignalReader) EachWatchProgressPage(ctx context.Context, userID int, pr
 	return pageProgress(ctx, store, profileID, "all", func(progress []userstore.WatchProgress) error {
 		rows := make([]WatchProgressRow, len(progress))
 		for i, wp := range progress {
-			rows[i] = watchProgressRow(wp)
+			rows[i] = WatchProgressRow{
+				MediaItemID:     wp.MediaItemID,
+				PositionSeconds: wp.PositionSeconds,
+				DurationSeconds: wp.DurationSeconds,
+				Completed:       wp.Completed,
+				UpdatedAt:       parseSignalTime(wp.UpdatedAt, time.Time{}),
+			}
 		}
 		return page(rows)
 	})
-}
-
-// watchProgressRow is a user store's progress entry as a WatchProgressRow.
-func watchProgressRow(wp userstore.WatchProgress) WatchProgressRow {
-	return WatchProgressRow{
-		MediaItemID:     wp.MediaItemID,
-		PositionSeconds: wp.PositionSeconds,
-		DurationSeconds: wp.DurationSeconds,
-		Completed:       wp.Completed,
-		UpdatedAt:       parseSignalTime(wp.UpdatedAt, time.Time{}),
-	}
 }
 
 // RecentCompletedItemIDs returns the canonical IDs of the profile's most

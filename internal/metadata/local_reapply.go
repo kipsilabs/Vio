@@ -135,7 +135,7 @@ func (s *MetadataService) localItemIdentityOutcome(ctx context.Context, folderID
 	// The re-anchoring refresh is a manual one, which an admin's Identify
 	// choice outranks: then the item keeps its identity and nothing local
 	// applies.
-	if kept, err := s.localIdentityConflict(ctx, ModeManualRefresh, item.ContentID, []localIdentityHint{{ids: declared}}, stored, durable, stale); err != nil || kept {
+	if kept, err := s.localIdentityConflict(ctx, ModeManualRefresh, item.ContentID, []localIdentityHint{{ids: declared}}, stored, stale); err != nil || kept {
 		return localReapplyNone, err
 	}
 	live := maps.Clone(declared)
@@ -234,7 +234,7 @@ func (s *MetadataService) reapplyLocalSeriesChildren(
 	ctx = withChildArtworkViews(ctx, folderID)
 	views := childArtworkViewsOf(ctx)
 	seasonResults := make(map[int]*SeasonResult)
-	if len(changedSeasons) > 0 {
+	if len(changedSeasons) > 0 { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
 		seasonDirs := make(map[int][]string, len(changedSeasons))
 		for _, number := range changedSeasons {
 			seasonDirs[number] = childCtx.seasonDirectoryPaths[number]
@@ -322,7 +322,7 @@ func (s *MetadataService) reapplyLocalSeriesChildren(
 		return nil
 	}
 	providerIDs := canonicalIdentityProviderIDs(storedIdentityProviderIDs(series))
-	_, written, err := s.persistSeasonAndEpisodeRows(ctx, series, providerIDs, language, language, seasons, episodes, MergeReplaceUnlocked)
+	written, err := s.persistSeasonAndEpisodeRows(ctx, series, providerIDs, language, language, seasons, episodes, MergeReplaceUnlocked)
 	if written && hasProviderChildRows(seasons, episodes) {
 		// Only rows a provider answered for change what the series-wide passes
 		// read: an artwork-only write sets a slot and nothing they look at.

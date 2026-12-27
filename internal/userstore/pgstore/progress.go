@@ -26,7 +26,7 @@ func scanWatchProgress(scanner interface {
 	err := scanner.Scan(
 		&wp.ProfileID, &wp.MediaItemID, &wp.PositionSeconds,
 		&wp.DurationSeconds, &wp.Completed, &updatedAt,
-		&wp.LastFileID, &wp.LastResolution, &wp.LastHDR, &wp.LastCodecVideo, &wp.LastEditionKey, &wp.FilePositionSeconds,
+		&wp.LastFileID, &wp.LastResolution, &wp.LastHDR, &wp.LastCodecVideo, &wp.LastEditionKey,
 	)
 	if err != nil {
 		return nil, err
@@ -63,27 +63,20 @@ func (s *PostgresUserStore) UpdateProgress(ctx context.Context, profileID, media
 	if skip {
 		return nil
 	}
-	_, err := s.updateProgress(ctx, s.pool.Exec, profileID, mediaItemID, progressWrite{position: position, duration: duration, completed: completed})
+	_, err := s.updateProgress(ctx, profileID, mediaItemID, position, duration, completed, nil)
 	return err
 }
 
 // WriteSequencedPlaybackProgress holds the attempt row through the watch-state
-// write. Heartbeats require a live attempt. A stop that won before expiry
-// can still checkpoint its accepted sample while its finalizer runs.
+// write. StopAttempt acquires the same row: either this write lands before
+// stop finalization, or the attempt is terminal and this write is skipped.
 func (s *PostgresUserStore) WriteSequencedPlaybackProgress(
 	ctx context.Context, sample userstore.PlaybackSample, profileID, mediaItemID string,
 	position, duration float64, thresholds userstore.ProgressThresholds, hints userstore.VersionHints,
 ) (bool, bool, error) {
-	raw := position
 	position, completed, skip := userstore.ResolveProgressState(position, duration, thresholds)
-	if skip || sample.Holds(raw, completed) {
-		return false, false, s.checkLatestSample(ctx, sample, profileID)
-	}
-	write := progressWrite{position: position, duration: duration, completed: completed, sample: &sample, late: sample.Paused, hints: &hints}
-	// A write that passes a hold also releases it, so it takes the longer way.
-	if !completed && sample.HoldUntil == 0 {
-		written, err := s.writeHeartbeat(ctx, profileID, mediaItemID, write)
-		return written, false, err
+	if skip {
+		return false, false, nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -91,162 +84,50 @@ func (s *PostgresUserStore) WriteSequencedPlaybackProgress(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var current bool
-	err = tx.QueryRow(ctx, lockSampleAttemptSQL, s.lockSampleAttemptArgs(sample, profileID)...).Scan(&current)
+	err = tx.QueryRow(ctx, `
+		SELECT TRUE FROM playback_v3_attempts
+		WHERE session_id = $1::uuid AND last_sequence = $2 AND user_id = $3 AND profile_id = $4
+		  AND stopped_at IS NULL AND expires_at > NOW()
+		FOR UPDATE`, sample.SessionID, sample.Sequence, s.userID, profileID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, userstore.ErrPlaybackSampleNotLatest
+		return false, false, nil
 	}
+	if err != nil {
+		return false, false, err
+	}
+	if err := lockWatchStateSeries(ctx, tx, []string{mediaItemID}); err != nil {
+		return false, false, err
+	}
+	targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
 	if err != nil {
 		return false, false, err
 	}
 	var wasCompleted bool
 	if completed {
-		if wasCompleted, err = s.progressCompleted(ctx, tx, profileID, mediaItemID); err != nil {
+		err = tx.QueryRow(ctx, `
+			SELECT completed FROM user_watch_progress
+			WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3`,
+			s.userID, profileID, targetID).Scan(&wasCompleted)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, false, err
 		}
 	}
-	written, err := s.updateProgress(ctx, tx.Exec, profileID, mediaItemID, write)
+	written, err := s.writeProgress(ctx, tx, profileID, targetID, position, duration, completed, &sample)
 	if err != nil || (!written && !completed) {
 		return false, false, err
 	}
-	if !written {
-		if changed, err := s.completePlaybackSample(ctx, tx, profileID, mediaItemID, sample); err != nil || !changed {
+	if written {
+		if err := s.updateProgressHints(ctx, tx.Exec, profileID, targetID, hints); err != nil {
 			return false, false, err
 		}
-	}
-	if sample.HoldUntil > 0 {
-		// The play passed the point it protected. A stop waits for the attempt
-		// row, so it finds the hold gone.
-		if _, err := tx.Exec(ctx, `
-			UPDATE playback_v3_attempts SET normalized_request = normalized_request #- '{multipart_start,hold_until_seconds}'
-			WHERE session_id = $1::uuid`, sample.SessionID); err != nil {
-			return false, false, err
-		}
+	} else if changed, err := s.completePlaybackSample(ctx, tx, profileID, targetID, sample); err != nil || !changed {
+		return false, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
 	return true, completed && !wasCompleted, nil
 }
-
-func (s *PostgresUserStore) progressCompleted(ctx context.Context, tx pgx.Tx, profileID, mediaItemID string) (completed bool, err error) {
-	err = tx.QueryRow(ctx, `
-		SELECT completed FROM user_watch_progress
-		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3`,
-		s.userID, profileID, mediaItemID).Scan(&completed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return completed, err
-}
-
-func (s *PostgresUserStore) WritePlaybackReport(ctx context.Context, report userstore.PlaybackReport) (bool, error) {
-	position, completed, skip := userstore.ResolveProgressState(report.Position, report.Duration, report.Thresholds)
-	if skip {
-		return false, nil
-	}
-	sample := report.Session
-	ordered := (report.Stop || report.Paused) && !sample.AcceptedAt.IsZero()
-	if !ordered {
-		sample.AcceptedAt = time.Time{}
-	}
-	write := progressWrite{
-		position: position, duration: report.Duration, completed: completed,
-		sample: &sample, always: !ordered, stop: ordered, late: report.Paused && !report.Stop, hints: report.Hints,
-	}
-	if !completed {
-		_, err := s.updateProgress(ctx, s.pool.Exec, report.ProfileID, report.MediaItemID, write)
-		return false, err
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	wasCompleted, err := s.progressCompleted(ctx, tx, report.ProfileID, report.MediaItemID)
-	if err != nil {
-		return false, err
-	}
-	written, err := s.updateProgress(ctx, tx.Exec, report.ProfileID, report.MediaItemID, write)
-	if err != nil {
-		return false, err
-	}
-	if !written {
-		if written, err = s.completePlaybackSample(ctx, tx, report.ProfileID, report.MediaItemID, sample); err != nil {
-			return false, err
-		}
-	}
-	return written && !wasCompleted, tx.Commit(ctx)
-}
-
-// latestSampleSQL finds the attempt while the sample is still its latest and
-// may be saved. lockSampleAttemptSQL also locks it.
-var (
-	latestSampleSQL = `
-		SELECT TRUE FROM playback_v3_attempts a
-		WHERE session_id = $1::uuid AND last_sequence = $2 AND user_id = $3 AND profile_id = $4
-		  AND ` + sampleMaySaveSQL("$5::text", "$6::timestamptz")
-	lockSampleAttemptSQL = latestSampleSQL + `
-		FOR UPDATE`
-)
-
-// checkLatestSample is for a sample that saves nothing: its caller still has to
-// know whether a newer one replaced it.
-func (s *PostgresUserStore) checkLatestSample(ctx context.Context, sample userstore.PlaybackSample, profileID string) error {
-	var latest bool
-	err := s.pool.QueryRow(ctx, latestSampleSQL, s.lockSampleAttemptArgs(sample, profileID)...).Scan(&latest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return userstore.ErrPlaybackSampleNotLatest
-	}
-	return err
-}
-
-func (s *PostgresUserStore) lockSampleAttemptArgs(sample userstore.PlaybackSample, profileID string) []any {
-	return []any{sample.SessionID, sample.Sequence, s.userID, profileID, sample.StopID, sample.AcceptedAt}
-}
-
-// sampleMaySaveSQL is true for attempt a while it is live, or stopped by the
-// sample's own stop. When several screens play together, only the one that
-// saves for them may write.
-func sampleMaySaveSQL(stopID, acceptedAt string) string {
-	return `((` + stopID + ` = '' AND stopped_at IS NULL AND expires_at > NOW())
-		       OR (` + stopID + ` <> '' AND stopped_at IS NOT NULL AND stop_id::text = ` + stopID + `))
-		  AND NOT EXISTS (
-		    SELECT FROM playback_remote_history h
-		    WHERE h.user_id=a.user_id AND h.profile_id=a.profile_id AND h.playback_attempt_id=a.playback_attempt_id
-		      AND (h.writer_since > ` + acceptedAt + ` OR
-		           (h.role NOT IN ('writer','yield','finishing') AND NOT (h.role='yielded' AND ` + stopID + ` <> '')))
-		  )`
-}
-
-// writeHeartbeat writes a resume point and its file hints in one round trip:
-// the batch is one implicit transaction. The first statement waits for the
-// attempt's lock, so the second reads the history hides committed before the
-// lock was taken; the second takes the lock again itself, so it never writes
-// without it.
-func (s *PostgresUserStore) writeHeartbeat(ctx context.Context, profileID, mediaItemID string, write progressWrite) (written bool, err error) {
-	sample := write.sample
-	batch := &pgx.Batch{}
-	latest := false
-	batch.Queue(lockSampleAttemptSQL, s.lockSampleAttemptArgs(*sample, profileID)...).Exec(func(tag pgconn.CommandTag) error {
-		latest = tag.RowsAffected() > 0
-		return nil
-	})
-	args := append(s.updateProgressArgs(profileID, mediaItemID, write), sample.Sequence, sample.StopID)
-	batch.Queue(heartbeatSQL, args...).Exec(func(tag pgconn.CommandTag) error {
-		written = tag.RowsAffected() > 0
-		return nil
-	})
-	if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
-		return false, fmt.Errorf("writing playback heartbeat: %w", err)
-	}
-	if !latest {
-		return false, userstore.ErrPlaybackSampleNotLatest
-	}
-	return written, nil
-}
-
-// OrdersPlaybackSamples implements userstore.PlaybackSampleOrderer.
-func (s *PostgresUserStore) OrdersPlaybackSamples() bool { return true }
 
 // CommitPlaybackStop commits the replay marker alongside the history and
 // progress. History can be removed before the stop's receipt is finalized.
@@ -276,11 +157,13 @@ func (s *PostgresUserStore) CommitPlaybackStop(ctx context.Context, stop usersto
 	} else if err != nil {
 		return nil, false, err
 	}
+	if err := lockWatchStateSeries(ctx, tx, []string{entry.MediaItemID}); err != nil {
+		return nil, false, err
+	}
 	if err := s.commitStopProgress(ctx, tx, stop); err != nil {
 		return nil, false, err
 	}
-	order, explicit := stop.Order()
-	spanned, err := s.markWatchedBatchTx(ctx, tx, entry.ProfileID, stop.SpannedTargets, stop.SpannedHistory, order, explicit)
+	spanned, err := s.markWatchedBatchTx(ctx, tx, entry.ProfileID, stop.SpannedTargets, stop.SpannedHistory, stop.Expiry)
 	if err != nil {
 		return nil, false, err
 	}
@@ -291,22 +174,27 @@ func (s *PostgresUserStore) CommitPlaybackStop(ctx context.Context, stop usersto
 }
 
 func (s *PostgresUserStore) commitStopProgress(ctx context.Context, tx pgx.Tx, stop userstore.PlaybackStopWrite) error {
-	sample, explicit := stop.Order()
-	if sample != nil && !explicit && sample.Sequence == 0 {
+	sample := stop.Expiry
+	if sample != nil && sample.Sequence == 0 {
 		return nil
 	}
 	entry := stop.Entry
 	position, completed, _ := userstore.ResolveProgressState(stop.PositionSeconds, entry.DurationSeconds, stop.Thresholds)
-	if sample.Holds(stop.PositionSeconds, completed) {
-		return nil
-	}
-	written, err := s.updateProgress(ctx, tx.Exec, entry.ProfileID, entry.MediaItemID, progressWrite{
-		position: position, duration: entry.DurationSeconds, completed: completed, sample: sample, stop: explicit, late: !explicit, hints: &stop.Hints,
-	})
-	if err != nil || written || !completed || sample == nil {
+	targetID, err := canonicalWatchStateID(ctx, tx, entry.MediaItemID)
+	if err != nil {
 		return err
 	}
-	_, err = s.completePlaybackSample(ctx, tx, entry.ProfileID, entry.MediaItemID, *sample)
+	written, err := s.writeProgress(ctx, tx, entry.ProfileID, targetID, position, entry.DurationSeconds, completed, sample)
+	if err != nil {
+		return err
+	}
+	if written {
+		return s.updateProgressHints(ctx, tx.Exec, entry.ProfileID, targetID, stop.Hints)
+	}
+	if !completed || sample == nil {
+		return nil
+	}
+	_, err = s.completePlaybackSample(ctx, tx, entry.ProfileID, targetID, *sample)
 	return err
 }
 
@@ -319,87 +207,29 @@ func (s *PostgresUserStore) completePlaybackSample(ctx context.Context, tx pgx.T
 	}
 	tag, err := tx.Exec(ctx, `UPDATE user_watch_progress
 		SET completed = TRUE, position_seconds = CASE
-			WHEN resume_session_id = $4 AND resume_at = $5 THEN 0 ELSE position_seconds END,
-			last_file_position_seconds = CASE
-			WHEN resume_session_id = $4 AND resume_at = $5 THEN NULL ELSE last_file_position_seconds END
+			WHEN resume_session_id = $4 AND resume_at = $5 THEN 0 ELSE position_seconds END
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
 		  AND (NOT completed OR (resume_session_id = $4 AND resume_at = $5 AND position_seconds > 0))`,
 		s.userID, profileID, mediaItemID, sample.SessionID, at)
 	return tag.RowsAffected() > 0, err
 }
 
-// progressWrite is one write of an item's resume point.
-type progressWrite struct {
-	position, duration float64
-	completed          bool
-	// sample is the playback sample the position came from. Nil is a change a
-	// person made or a sync write, which always applies.
-	sample *userstore.PlaybackSample
-	// always applies sample as it arrives, for a client whose reports carry no
-	// order. The row still remembers the session.
-	always bool
-	// stop marks sample as an explicit stop's. It yields only to another
-	// playback session that saved after this one last played.
-	stop bool
-	// late marks a sample that can arrive long after it was taken: a repeated
-	// pause or an expired session. It can't bring back a row the viewer cleared
-	// since, and it makes a stop's order also yield to a later write without a
-	// session.
-	late bool
-	// hints name the file that played. Nil keeps the stored ones.
-	hints *userstore.VersionHints
-}
-
 // updateProgress orders heartbeats and expiry recovery by acceptance time.
 // Explicit writes use the database clock. Only updated_at is raised to keep
 // a play visible after a history reset.
-func (s *PostgresUserStore) updateProgress(ctx context.Context, exec func(context.Context, string, ...any) (pgconn.CommandTag, error), profileID, mediaItemID string, write progressWrite) (bool, error) {
-	tag, err := exec(ctx, updateProgressSQL, s.updateProgressArgs(profileID, mediaItemID, write)...)
-	if err != nil {
-		return false, fmt.Errorf("updating progress: %w", err)
-	}
-	return tag.RowsAffected() > 0, nil
+func (s *PostgresUserStore) updateProgress(ctx context.Context, profileID, mediaItemID string, position, duration float64, completed bool, sample *userstore.PlaybackSample) (bool, error) {
+	var written bool
+	err := s.withWatchStateSeries(ctx, []string{mediaItemID}, func(tx pgx.Tx) error {
+		var err error
+		written, err = s.writeProgress(ctx, tx, profileID, mediaItemID, position, duration, completed, sample)
+		return err
+	})
+	return written, err
 }
 
-// updateProgressArgs are the parameters progressUpsertSQL numbers $1 to $18.
-func (s *PostgresUserStore) updateProgressArgs(profileID, mediaItemID string, write progressWrite) []any {
-	var acceptedAt *time.Time
-	var sessionID string
-	if write.sample != nil {
-		sessionID = write.sample.SessionID
-		if !write.sample.AcceptedAt.IsZero() {
-			acceptedAt = &write.sample.AcceptedAt
-		}
-	}
-	var fileID *int
-	var resolution, codec, edition *string
-	var hdr *bool
-	var filePosition *float64
-	if hints := write.hints; hints != nil {
-		fileID, resolution, hdr, codec, edition = &hints.FileID, &hints.Resolution, &hints.HDR, &hints.CodecVideo, nilIfEmpty(hints.EditionKey)
-		if !write.completed {
-			filePosition = hints.FilePositionSeconds
-		}
-	}
-	return []any{
-		s.userID, profileID, mediaItemID, write.position, write.duration, write.completed, acceptedAt, sessionID, write.sample == nil || write.always, write.stop,
-		write.hints != nil, fileID, resolution, hdr, codec, edition, filePosition, write.late,
-	}
-}
-
-var updateProgressSQL = progressUpsertSQL("")
-
-// heartbeatSQL is updateProgressSQL for a playback sample: it writes only
-// while the sample at sequence $19, from stop $20 if any, may be saved.
-var heartbeatSQL = progressUpsertSQL(`
-		CROSS JOIN (
-			SELECT 1 FROM playback_v3_attempts a
-			WHERE session_id = $8::text::uuid AND last_sequence = $19 AND user_id = $1 AND profile_id = $2
-			  AND ` + sampleMaySaveSQL("$20::text", "COALESCE($7::timestamptz, 'epoch')") + `
-			FOR UPDATE
-		) attempt`)
-
-// progressUpsertSQL is the resume-point write. guard joins a condition on it.
+// writeProgress writes one profile's progress row inside tx. The caller holds
+// the watch-state series lock, so an episode alias cannot move the target
+// between canonicalization and the write.
 //
 // `completed` is a one-way watched latch; position resets to 0 on
 // completion so `position_seconds > 0` means "has a resume point".
@@ -408,59 +238,55 @@ var heartbeatSQL = progressUpsertSQL(`
 // resume at the stale, later position on every client). Rewatching a
 // completed row still re-enters Continue Watching (stored position is 0,
 // any heartbeat replaces it) while the watched flag survives.
-//
-// A stop keeps its place in the order: resume_at is when its session last
-// played, not when the stop arrived. The added microsecond keeps it apart
-// from that session's own last heartbeat, because a tie looks like an
-// unstamped write to clear_replaced_resume_sample.
-func progressUpsertSQL(guard string) string {
-	return `
+func (s *PostgresUserStore) writeProgress(ctx context.Context, tx pgx.Tx, profileID, mediaItemID string, position, duration float64, completed bool, sample *userstore.PlaybackSample) (bool, error) {
+	var acceptedAt *time.Time
+	var sessionID string
+	if sample != nil {
+		sessionID = sample.SessionID
+		if !sample.AcceptedAt.IsZero() {
+			acceptedAt = &sample.AcceptedAt
+		}
+	}
+	targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `
 		WITH visible AS (
-			SELECT seed.written_at, hhi.hidden_before,
+			SELECT seed.written_at,
 				CASE
 					WHEN hhi.hidden_before IS NOT NULL AND seed.written_at <= hhi.hidden_before
 					THEN hhi.hidden_before + interval '1 second'
 					ELSE seed.written_at
 				END AS updated_at
-			FROM (SELECT COALESCE(CASE WHEN NOT $10 THEN $7::timestamptz END, clock_timestamp()) AS written_at) seed
+			FROM (SELECT COALESCE($7::timestamptz, clock_timestamp()) AS written_at) seed
 			LEFT JOIN user_history_hidden_items hhi
 			  ON hhi.user_id = $1
 			 AND hhi.profile_id = $2
 			 AND hhi.media_item_id = $3
 		)
-		INSERT INTO user_watch_progress (user_id, profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, resume_at, resume_session_id,
-			last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key, last_file_position_seconds)
+		INSERT INTO user_watch_progress (user_id, profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, resume_at, resume_session_id)
 		-- An unstamped sample predates stamped samples, even when recovered last.
 		SELECT $1, $2, $3, $4, $5, $6, updated_at,
-		       CASE WHEN $10 THEN $7 + interval '1 microsecond' WHEN $9 THEN written_at ELSE COALESCE($7, 'epoch'::timestamptz) END, NULLIF($8::text, ''),
-		       $12::int, $13::text, $14::boolean, $15::text, $16::text, $17::double precision
-		FROM visible` + guard + `
-		-- A restored cutoff can lie ahead of the clock. It says nothing about
-		-- what the viewer did since the sample.
-		WHERE NOT ($18 AND COALESCE(hidden_before > $7::timestamptz AND hidden_before <= clock_timestamp(), FALSE)
-		           AND NOT EXISTS (SELECT 1 FROM user_watch_progress WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3))
+		       CASE WHEN $9 THEN written_at ELSE COALESCE($7, 'epoch'::timestamptz) END, NULLIF($8::text, '')
+		FROM visible
 		ON CONFLICT(user_id, profile_id, media_item_id) DO UPDATE SET
 			position_seconds = CASE WHEN excluded.completed THEN 0
 				ELSE excluded.position_seconds END,
 			duration_seconds = excluded.duration_seconds,
 			completed = CASE WHEN excluded.completed
 				THEN TRUE ELSE user_watch_progress.completed END,
-			resume_at = CASE
-				WHEN $10 AND user_watch_progress.resume_session_id = excluded.resume_session_id
-				THEN GREATEST(excluded.resume_at, user_watch_progress.resume_at + interval '1 microsecond')
-				WHEN $9 THEN clock_timestamp() ELSE excluded.resume_at END,
+			resume_at = CASE WHEN $9 THEN clock_timestamp() ELSE excluded.resume_at END,
 			resume_session_id = excluded.resume_session_id,
 			updated_at = excluded.updated_at,
-			event_at = excluded.updated_at,
-			last_file_id = CASE WHEN $11 THEN excluded.last_file_id ELSE user_watch_progress.last_file_id END,
-			last_resolution = CASE WHEN $11 THEN excluded.last_resolution ELSE user_watch_progress.last_resolution END,
-			last_hdr = CASE WHEN $11 THEN excluded.last_hdr ELSE user_watch_progress.last_hdr END,
-			last_codec_video = CASE WHEN $11 THEN excluded.last_codec_video ELSE user_watch_progress.last_codec_video END,
-			last_edition_key = CASE WHEN $11 THEN excluded.last_edition_key ELSE user_watch_progress.last_edition_key END,
-			last_file_position_seconds = excluded.last_file_position_seconds
-		WHERE $9
-		   OR ($10 AND NOT (COALESCE(user_watch_progress.resume_session_id <> $8::text, $18::boolean) AND COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) > $7::timestamptz))
-		   OR (NOT $10 AND COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) < $7::timestamptz)`
+			event_at = excluded.updated_at
+		WHERE $9 OR COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) < $7::timestamptz`,
+		s.userID, profileID, targetID, position, duration, completed, acceptedAt, sessionID, sample == nil,
+	)
+	if err != nil {
+		return false, fmt.Errorf("updating progress: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SetProgress accepts backward seeks just as UpdateProgress does.
@@ -481,14 +307,19 @@ func (s *PostgresUserStore) SetProgressAt(ctx context.Context, profileID, mediaI
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}
-	suppressed, err := s.historyIsHidden(ctx, profileID, mediaItemID, updatedAt.UTC())
-	if err != nil {
-		return err
-	}
-	if suppressed {
-		return nil
-	}
-	_, err = s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, []string{mediaItemID}, func(tx pgx.Tx) error {
+		targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
+		if err != nil {
+			return err
+		}
+		suppressed, err := s.historyIsHidden(ctx, tx, profileID, targetID, updatedAt.UTC())
+		if err != nil {
+			return err
+		}
+		if suppressed {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `
 		INSERT INTO user_watch_progress (user_id, profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, resume_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, LEAST($7::timestamptz, clock_timestamp()))
 		ON CONFLICT(user_id, profile_id, media_item_id) DO UPDATE SET
@@ -497,13 +328,14 @@ func (s *PostgresUserStore) SetProgressAt(ctx context.Context, profileID, mediaI
 			completed = user_watch_progress.completed OR excluded.completed,
 			updated_at = excluded.updated_at,
 			event_at = excluded.updated_at,
-			resume_at = LEAST(excluded.updated_at, clock_timestamp()), resume_session_id = NULL, last_file_position_seconds = NULL`,
-		s.userID, profileID, mediaItemID, position, duration, completed, updatedAt.UTC(),
-	)
-	if err != nil {
-		return fmt.Errorf("setting progress at time: %w", err)
-	}
-	return nil
+			resume_at = LEAST(excluded.updated_at, clock_timestamp()), resume_session_id = NULL`,
+			s.userID, profileID, targetID, position, duration, completed, updatedAt.UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("setting progress at time: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PostgresUserStore) SetProgressIfNewer(ctx context.Context, profileID, mediaItemID string, position, duration float64, completed bool, updatedAt time.Time) (bool, error) {
@@ -519,17 +351,23 @@ func (s *PostgresUserStore) SetProgressIfNewer(ctx context.Context, profileID, m
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}
-	suppressed, err := s.historyIsHidden(ctx, profileID, mediaItemID, updatedAt.UTC())
-	if err != nil {
-		return false, err
-	}
-	if suppressed {
-		return false, nil
-	}
-	// event_at is the LWW comparison key (the clamped client event time); the
-	// synced_seq cursor is stamped server-side by the user_watch_progress trigger.
-	// A fast device must not put the resume point ahead of the next live seek.
-	tag, err := s.pool.Exec(ctx, `
+	var written bool
+	err := s.withWatchStateSeries(ctx, []string{mediaItemID}, func(tx pgx.Tx) error {
+		targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
+		if err != nil {
+			return err
+		}
+		suppressed, err := s.historyIsHidden(ctx, tx, profileID, targetID, updatedAt.UTC())
+		if err != nil {
+			return err
+		}
+		if suppressed {
+			return nil
+		}
+		// event_at is the LWW comparison key (the clamped client event time); the
+		// synced_seq cursor is stamped server-side by the user_watch_progress trigger.
+		// A fast device must not put the resume point ahead of the next live seek.
+		tag, err := tx.Exec(ctx, `
 		INSERT INTO user_watch_progress (user_id, profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, event_at, resume_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $7, LEAST($7::timestamptz, clock_timestamp()))
 		ON CONFLICT(user_id, profile_id, media_item_id) DO UPDATE SET
@@ -538,14 +376,20 @@ func (s *PostgresUserStore) SetProgressIfNewer(ctx context.Context, profileID, m
 				completed = user_watch_progress.completed OR EXCLUDED.completed,
 				updated_at = EXCLUDED.updated_at,
 				event_at = EXCLUDED.event_at,
-				resume_at = LEAST(EXCLUDED.event_at, clock_timestamp()), resume_session_id = NULL, last_file_position_seconds = NULL
+				resume_at = LEAST(EXCLUDED.event_at, clock_timestamp()), resume_session_id = NULL
 			WHERE EXCLUDED.event_at > user_watch_progress.event_at`,
-		s.userID, profileID, mediaItemID, position, duration, completed, updatedAt.UTC(),
-	)
+			s.userID, profileID, targetID, position, duration, completed, updatedAt.UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("setting newer progress: %w", err)
+		}
+		written = tag.RowsAffected() > 0
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("setting newer progress: %w", err)
+		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	return written, nil
 }
 
 // LatchCompletion checks the cutoff in the update itself, so a mark unwatched
@@ -559,15 +403,13 @@ func (s *PostgresUserStore) SetProgressIfNewer(ctx context.Context, profileID, m
 //
 // So are movies and episodes split into parts: a sync event carries a position
 // inside one file without naming it, so an older completion can be the end of
-// part one while the newer progress is in part two. A position inside a part
-// says so by itself, also once a scan has left only one part.
+// part one while the newer progress is in part two.
 func (s *PostgresUserStore) LatchCompletion(ctx context.Context, profileID, mediaItemID string, completedAt time.Time) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE user_watch_progress
 		SET completed = TRUE
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
 		  AND NOT completed
-		  AND last_file_position_seconds IS NULL
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM user_history_hidden_items hhi
@@ -601,7 +443,7 @@ func (s *PostgresUserStore) ListProgressSince(ctx context.Context, profileID, cu
 	const limit = 500
 	rows, err := s.pool.Query(ctx, `
 		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, synced_seq,
-		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key, last_file_position_seconds
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
 		FROM user_watch_progress
 		WHERE user_id = $1 AND profile_id = $2 AND synced_seq IS NOT NULL AND synced_seq > $3
 		  AND NOT EXISTS (
@@ -629,7 +471,7 @@ func (s *PostgresUserStore) ListProgressSince(ctx context.Context, profileID, cu
 		var seq int64
 		if err := rows.Scan(
 			&wp.ProfileID, &wp.MediaItemID, &wp.PositionSeconds, &wp.DurationSeconds, &wp.Completed, &updatedAt, &seq,
-			&wp.LastFileID, &wp.LastResolution, &wp.LastHDR, &wp.LastCodecVideo, &wp.LastEditionKey, &wp.FilePositionSeconds,
+			&wp.LastFileID, &wp.LastResolution, &wp.LastHDR, &wp.LastCodecVideo, &wp.LastEditionKey,
 		); err != nil {
 			return nil, cursor, fmt.Errorf("scanning progress since row: %w", err)
 		}
@@ -649,21 +491,26 @@ func (s *PostgresUserStore) MarkWatched(ctx context.Context, profileID, mediaIte
 	if duration < 0 {
 		duration = 0
 	}
-
-	_, err := s.updateProgress(ctx, s.pool.Exec, profileID, mediaItemID, progressWrite{duration: duration, completed: true})
+	_, err := s.updateProgress(ctx, profileID, mediaItemID, 0, duration, true, nil)
 	return err
 }
 
 func (s *PostgresUserStore) ClearProgress(ctx context.Context, profileID, mediaItemID string) error {
-	_, err := s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, []string{mediaItemID}, func(tx pgx.Tx) error {
+		targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
 		DELETE FROM user_watch_progress
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3`,
-		s.userID, profileID, mediaItemID,
-	)
-	if err != nil {
-		return fmt.Errorf("clearing progress: %w", err)
-	}
-	return nil
+			s.userID, profileID, targetID,
+		)
+		if err != nil {
+			return fmt.Errorf("clearing progress: %w", err)
+		}
+		return nil
+	})
 }
 
 // ClearResumePosition is one conditional UPDATE, so there is no window for a
@@ -671,7 +518,13 @@ func (s *PostgresUserStore) ClearProgress(ctx context.Context, profileID, mediaI
 // to at least event_at: the stamp trigger copies updated_at into an unchanged
 // event_at, and an offline write may have left event_at slightly ahead.
 func (s *PostgresUserStore) ClearResumePosition(ctx context.Context, profileID, mediaItemID string, at time.Time) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
+	var cleared bool
+	err := s.withWatchStateSeries(ctx, []string{mediaItemID}, func(tx pgx.Tx) error {
+		targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
 		WITH locked AS (
 			SELECT 1 FROM user_watch_progress
 			WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
@@ -682,7 +535,6 @@ func (s *PostgresUserStore) ClearResumePosition(ctx context.Context, profileID, 
 			-- A tie looks like an unstamped write to clear_replaced_resume_sample.
 			resume_at = GREATEST(resume_at + interval '1 microsecond', clock_timestamp()),
 			resume_session_id = NULL,
-			last_file_position_seconds = NULL,
 			updated_at = GREATEST($4::timestamptz, updated_at, event_at),
 			event_at = GREATEST($4::timestamptz, event_at)
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
@@ -696,12 +548,18 @@ func (s *PostgresUserStore) ClearResumePosition(ctx context.Context, profileID, 
 			  AND hhi.media_item_id = user_watch_progress.media_item_id
 			  AND user_watch_progress.updated_at <= hhi.hidden_before
 		  )`,
-		s.userID, profileID, mediaItemID, at.UTC(),
-	)
+			s.userID, profileID, targetID, at.UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("clearing resume position: %w", err)
+		}
+		cleared = tag.RowsAffected() > 0
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("clearing resume position: %w", err)
+		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	return cleared, nil
 }
 
 // MarkWatchedBatch atomically marks incomplete targets watched and inserts
@@ -738,7 +596,7 @@ func (s *PostgresUserStore) MarkWatchedBatch(
 		return nil, fmt.Errorf("begin mark watched batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	written, err := s.markWatchedBatchTx(ctx, tx, profileID, targets, entries, nil, false)
+	written, err := s.markWatchedBatchTx(ctx, tx, profileID, targets, entries, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -748,9 +606,28 @@ func (s *PostgresUserStore) MarkWatchedBatch(
 	return written, nil
 }
 
-func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, profileID string, targets []userstore.MarkWatchedTarget, entries []userstore.WatchHistoryEntry, order *userstore.PlaybackSample, explicitStop bool) ([]userstore.WatchHistoryEntry, error) {
+func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, profileID string, targets []userstore.MarkWatchedTarget, entries []userstore.WatchHistoryEntry, expiry *userstore.PlaybackSample) ([]userstore.WatchHistoryEntry, error) {
 	if len(targets) == 0 {
 		return nil, nil
+	}
+
+	allIDs := make([]string, 0, len(targets)+len(entries))
+	for _, target := range targets {
+		if mediaItemID := strings.TrimSpace(target.MediaItemID); mediaItemID != "" {
+			allIDs = append(allIDs, mediaItemID)
+		}
+	}
+	for _, entry := range entries {
+		if mediaItemID := strings.TrimSpace(entry.MediaItemID); mediaItemID != "" {
+			allIDs = append(allIDs, mediaItemID)
+		}
+	}
+	if err := lockWatchStateSeries(ctx, tx, allIDs); err != nil {
+		return nil, err
+	}
+	canonicalByID, err := canonicalWatchStateIDMap(ctx, tx, allIDs)
+	if err != nil {
+		return nil, err
 	}
 
 	mediaItemIDs := make([]string, 0, len(targets))
@@ -764,6 +641,7 @@ func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, p
 		if mediaItemID == "" {
 			continue
 		}
+		mediaItemID = canonicalByID[mediaItemID]
 		if _, ok := seen[mediaItemID]; ok {
 			continue
 		}
@@ -790,23 +668,22 @@ func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, p
 		}
 	}
 
-	marked, err := s.markBatchProgress(ctx, tx, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, order, explicitStop)
+	marked, err := s.markBatchProgress(ctx, tx, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, expiry)
 	if err != nil {
 		return nil, err
+	}
+	for i := range entries {
+		if mediaItemID := strings.TrimSpace(entries[i].MediaItemID); mediaItemID != "" {
+			entries[i].MediaItemID = canonicalByID[mediaItemID]
+		}
 	}
 	return s.addMarkedHistory(ctx, tx, profileID, entries, marked)
 }
 
-// markBatchProgress marks the targets watched. order places a play's end among
-// other writes, as in updateProgress; nil always applies.
-func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, profileID string, mediaItemIDs []string, durations []float64, eventDates []*time.Time, rewatchIDs []string, order *userstore.PlaybackSample, explicitStop bool) ([]string, error) {
+func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, profileID string, mediaItemIDs []string, durations []float64, eventDates []*time.Time, rewatchIDs []string, expiry *userstore.PlaybackSample) ([]string, error) {
 	var acceptedAt *time.Time
-	var sessionID string
-	if order != nil {
-		sessionID = order.SessionID
-		if !order.AcceptedAt.IsZero() {
-			acceptedAt = &order.AcceptedAt
-		}
+	if expiry != nil && !expiry.AcceptedAt.IsZero() {
+		acceptedAt = &expiry.AcceptedAt
 	}
 	markedRows, err := tx.Query(ctx, `
 		WITH target(media_item_id, duration_seconds, event_at) AS (
@@ -817,14 +694,12 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 				t.media_item_id,
 				t.duration_seconds,
 				t.event_at,
-				hhi.hidden_before,
 				CASE
-					WHEN hhi.hidden_before IS NOT NULL AND seed.written_at <= hhi.hidden_before
+					WHEN hhi.hidden_before IS NOT NULL AND COALESCE($7::timestamptz, statement_timestamp()) <= hhi.hidden_before
 					THEN hhi.hidden_before + interval '1 second'
-					ELSE seed.written_at
+					ELSE COALESCE($7::timestamptz, statement_timestamp())
 				END AS updated_at
 			FROM target t
-			CROSS JOIN (SELECT COALESCE(CASE WHEN NOT $9 THEN $7::timestamptz END, statement_timestamp()) AS written_at) seed
 			LEFT JOIN user_history_hidden_items hhi
 			  ON hhi.user_id = $1
 			 AND hhi.profile_id = $2
@@ -833,11 +708,8 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 		INSERT INTO user_watch_progress
 			(user_id, profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, event_at, resume_at)
 		SELECT $1, $2, media_item_id, 0, duration_seconds, TRUE, updated_at, COALESCE(event_at, updated_at),
-		       CASE WHEN $8 OR $9 THEN clock_timestamp() ELSE COALESCE($7, 'epoch'::timestamptz) END
-		FROM visible v
-		-- As in updateProgress, an expiry can't bring back a row the viewer cleared.
-		WHERE $8 OR $9 OR NOT (COALESCE(hidden_before > $7::timestamptz AND hidden_before <= clock_timestamp(), FALSE)
-		           AND NOT EXISTS (SELECT 1 FROM user_watch_progress p WHERE p.user_id = $1 AND p.profile_id = $2 AND p.media_item_id = v.media_item_id))
+		       CASE WHEN $8 THEN clock_timestamp() ELSE COALESCE($7, 'epoch'::timestamptz) END
+		FROM visible
  ORDER BY media_item_id
 		ON CONFLICT (user_id, profile_id, media_item_id) DO UPDATE SET
 			position_seconds = 0,
@@ -850,14 +722,11 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 			END,
 			completed = TRUE,
 			-- A batch can wait on an earlier episode while this one receives progress.
-			resume_at = CASE WHEN $8 OR $9 THEN clock_timestamp() ELSE EXCLUDED.resume_at END,
+			resume_at = CASE WHEN $8 THEN clock_timestamp() ELSE EXCLUDED.resume_at END,
 			resume_session_id = NULL,
-			last_file_position_seconds = NULL,
 			updated_at = EXCLUDED.updated_at,
 			event_at = EXCLUDED.event_at
- WHERE ($8
-  OR ($9 AND NOT (COALESCE(user_watch_progress.resume_session_id <> $10::text, FALSE) AND user_watch_progress.resume_at > $7::timestamptz))
-  OR (NOT $9 AND COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) < $7::timestamptz))
+ WHERE ($8 OR COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) < $7::timestamptz)
  AND (NOT user_watch_progress.completed
   OR (user_watch_progress.position_seconds > 0 AND user_watch_progress.media_item_id = ANY($6::text[]))
   OR EXISTS (
@@ -866,7 +735,7 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
   AND hhi.media_item_id = user_watch_progress.media_item_id AND user_watch_progress.updated_at <= hhi.hidden_before
  ))
  RETURNING media_item_id`,
-		s.userID, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, acceptedAt, order == nil, explicitStop, sessionID,
+		s.userID, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, acceptedAt, expiry == nil,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("marking watched batch: %w", err)
@@ -877,7 +746,7 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 	}
 	// The upsert locked every target. Finish any episode whose newer
 	// position won without moving its date, position or file hints.
-	if order != nil && len(marked) < len(mediaItemIDs) {
+	if expiry != nil && len(marked) < len(mediaItemIDs) {
 		rows, err := tx.Query(ctx, `UPDATE user_watch_progress SET completed = TRUE
 			WHERE user_id = $1 AND profile_id = $2 AND media_item_id = ANY($3::text[]) AND NOT completed
 			RETURNING media_item_id`, s.userID, profileID, mediaItemIDs)
@@ -1018,7 +887,15 @@ func (s *PostgresUserStore) MarkProgressBatch(ctx context.Context, profileID str
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}
-	_, err := s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, mediaItemIDs, func(tx pgx.Tx) error {
+		canonicalIDs, err := canonicalWatchStateIDs(ctx, tx, mediaItemIDs)
+		if err != nil {
+			return err
+		}
+		if len(canonicalIDs) == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `
 		WITH target(media_item_id) AS (
 			SELECT unnest($3::text[])
 		),
@@ -1045,16 +922,16 @@ func (s *PostgresUserStore) MarkProgressBatch(ctx context.Context, profileID str
 		    position_seconds = 0,
 		    resume_at = EXCLUDED.resume_at,
 		    resume_session_id = NULL,
-		    last_file_position_seconds = NULL,
 		    updated_at = EXCLUDED.updated_at
 		WHERE user_watch_progress.completed IS DISTINCT FROM TRUE
 		   OR user_watch_progress.updated_at < EXCLUDED.updated_at`,
-		s.userID, profileID, mediaItemIDs, updatedAt.UTC(),
-	)
-	if err != nil {
-		return fmt.Errorf("marking progress batch: %w", err)
-	}
-	return nil
+			s.userID, profileID, canonicalIDs, updatedAt.UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("marking progress batch: %w", err)
+		}
+		return nil
+	})
 }
 
 // ClearProgressBatch resets every (user, profile, media_item_id) row to
@@ -1074,18 +951,27 @@ func (s *PostgresUserStore) ClearProgressBatch(ctx context.Context, profileID st
 	// DELETE-d the row unconditionally, so any non-default state must be
 	// cleared. Skip rows already in the target state (completed = FALSE AND
 	// position_seconds = 0) to avoid pointless writes.
-	_, err := s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, mediaItemIDs, func(tx pgx.Tx) error {
+		canonicalIDs, err := canonicalWatchStateIDs(ctx, tx, mediaItemIDs)
+		if err != nil {
+			return err
+		}
+		if len(canonicalIDs) == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `
 		UPDATE user_watch_progress
-		SET completed = FALSE, position_seconds = 0, last_file_position_seconds = NULL, updated_at = $4
+		SET completed = FALSE, position_seconds = 0, updated_at = $4
 		WHERE user_id = $1 AND profile_id = $2
 		  AND media_item_id = ANY($3::text[])
 		  AND (completed = TRUE OR position_seconds <> 0)`,
-		s.userID, profileID, mediaItemIDs, updatedAt.UTC(),
-	)
-	if err != nil {
-		return fmt.Errorf("clearing progress batch: %w", err)
-	}
-	return nil
+			s.userID, profileID, canonicalIDs, updatedAt.UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("clearing progress batch: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PostgresUserStore) GetProgress(ctx context.Context, profileID, mediaItemID string) (*userstore.WatchProgress, error) {
@@ -1100,7 +986,7 @@ func (s *PostgresUserStore) GetProgress(ctx context.Context, profileID, mediaIte
 // $3 media item.
 const progressSQL = `
 		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
-		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key, last_file_position_seconds
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
 		FROM user_watch_progress
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
 		  AND NOT EXISTS (
@@ -1139,7 +1025,7 @@ const progressVisibleFrom = `
 // append the status predicate, any window predicate, ORDER BY, and LIMIT.
 const progressListSelect = `
 		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
-		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key, last_file_position_seconds` + progressVisibleFrom
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key` + progressVisibleFrom
 
 // progressStatusPredicate is the `AND ...` clause for a status filter; empty
 // for the full listing.
@@ -1182,7 +1068,7 @@ func (s *PostgresUserStore) queryProgressRows(ctx context.Context, query string,
 
 func (s *PostgresUserStore) ListProgress(ctx context.Context, profileID, status string, limit, offset int) ([]userstore.WatchProgress, error) {
 	query := progressListSelect + progressStatusPredicate(status) + `
-		ORDER BY updated_at DESC, media_item_id
+		ORDER BY updated_at DESC
 		LIMIT $3 OFFSET $4`
 	return s.queryProgressRows(ctx, query, s.userID, profileID, limit, offset)
 }
@@ -1279,7 +1165,7 @@ func (s *PostgresUserStore) ListProgressFiltered(ctx context.Context, profileID,
 
 	query := `
 		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
-		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key, last_file_position_seconds
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
 		FROM user_watch_progress
 		WHERE user_id = $1 AND profile_id = $2 AND ` + statusClause + filterClause + `
 		  AND NOT EXISTS (
@@ -1408,8 +1294,7 @@ var _ userstore.CatalogProgressRelationStore = (*PostgresUserStore)(nil)
 // applies only when catalog shares this account's database; separate databases
 // and other progress backends keep using ListProgressByMediaItems. updated_at
 // has the second precision ListProgressByMediaItems reports, so ordering ties
-// match the backend-neutral path; written_at is the same time in full, which
-// ListProgress orders by, and event_at is the play date.
+// match the backend-neutral path.
 func (s *PostgresUserStore) CatalogProgressRelation(pool *pgxpool.Pool, userID int, profileID string, firstArg int) (string, []any, bool) {
 	if s == nil || pool == nil || s.pool != pool || s.userID != userID {
 		return "", nil, false
@@ -1417,8 +1302,7 @@ func (s *PostgresUserStore) CatalogProgressRelation(pool *pgxpool.Pool, userID i
 	return fmt.Sprintf(`(
 		SELECT user_watch_progress.media_item_id, user_watch_progress.position_seconds,
 		       user_watch_progress.completed,
-		       date_trunc('second', user_watch_progress.updated_at) AS updated_at,
-		       user_watch_progress.updated_at AS written_at, user_watch_progress.event_at
+		       date_trunc('second', user_watch_progress.updated_at) AS updated_at
 		FROM user_watch_progress
 		WHERE user_watch_progress.user_id = $%d AND user_watch_progress.profile_id = $%d
 		  AND %s
@@ -1426,10 +1310,6 @@ func (s *PostgresUserStore) CatalogProgressRelation(pool *pgxpool.Pool, userID i
 }
 
 func (s *PostgresUserStore) ListProgressByMediaItems(ctx context.Context, profileID string, mediaItemIDs []string) (map[string]userstore.WatchProgress, error) {
-	return (watchedBatchReader{db: s.pool, userID: s.userID}).ListProgressByMediaItems(ctx, profileID, mediaItemIDs)
-}
-
-func (s watchedBatchReader) ListProgressByMediaItems(ctx context.Context, profileID string, mediaItemIDs []string) (map[string]userstore.WatchProgress, error) {
 	result := make(map[string]userstore.WatchProgress, len(mediaItemIDs))
 	if len(mediaItemIDs) == 0 {
 		return result, nil
@@ -1438,9 +1318,9 @@ func (s watchedBatchReader) ListProgressByMediaItems(ctx context.Context, profil
 	// Keep one statement shape for every batch size. Expanding IDs into IN
 	// parameters can make a reused plan scan all profile progress and compare
 	// each row against thousands of parameters instead of using the item index.
-	rows, err := s.db.Query(ctx, `
+	rows, err := s.pool.Query(ctx, `
 		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
-		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key, last_file_position_seconds
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
 		FROM user_watch_progress
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = ANY($3::text[])
 		  AND `+visibleProgressSQL("user_watch_progress"),
@@ -1486,9 +1366,7 @@ var _ userstore.SeriesEpisodeRollupStore = (*PostgresUserStore)(nil)
 //     catalog.EpisodeRollupUserData.
 //
 // Series with no available episodes produce no row, so callers keep the same
-// "no rollup" behavior the episode-list path had for them. A page of several
-// series reads the profile's rows by series key range (seriesWatchCountsSQL)
-// instead of walking every episode.
+// "no rollup" behavior the episode-list path had for them.
 func (s *PostgresUserStore) SeriesEpisodeWatchCounts(ctx context.Context, profileID string, seriesIDs []string) (map[string]userstore.SeriesWatchCounts, error) {
 	if len(seriesIDs) == 0 {
 		return map[string]userstore.SeriesWatchCounts{}, nil
@@ -1566,9 +1444,9 @@ func (s *PostgresUserStore) SeasonEpisodeWatchCounts(ctx context.Context, profil
 		GROUP BY e.season_id`, profileID, seasonIDs)
 }
 
-// episodeWatchCountsSQL is the per-episode rollup of the season variant. It
-// selects its grouping column first, then appends its $3 parent filter and
-// GROUP BY.
+// episodeWatchCountsSQL is the rollup shared by the series and season
+// variants. Each selects its grouping column first, then appends its $3
+// parent filter and GROUP BY.
 var episodeWatchCountsSQL = fmt.Sprintf(episodeWatchCountsTemplate, "")
 
 // oneSeriesWatchCountsSQL is episodeWatchCountsSQL for one series. OFFSET 0
@@ -1577,8 +1455,8 @@ var episodeWatchCountsSQL = fmt.Sprintf(episodeWatchCountsTemplate, "")
 // it a plan can hash the profile's whole history instead, and a generic plan
 // prices that hash for the average profile: for a profile with 53k history
 // rows it took about 100 ms where the lookups take under 1 ms. Pages of
-// seasons keep the planner's choice, since hashing a short history beats a
-// lookup for each of their many episodes.
+// several series keep the planner's choice, since hashing a short history
+// beats a lookup for each of their many episodes.
 var oneSeriesWatchCountsSQL = fmt.Sprintf(episodeWatchCountsTemplate, "OFFSET 0")
 
 const episodeWatchCountsTemplate = `
@@ -1608,7 +1486,21 @@ const episodeWatchCountsTemplate = `
 		        ) AS watched,
 		        COALESCE(p.position_seconds, 0) > 0 AS resumable
 		) ws
-		WHERE EXISTS (SELECT 1 FROM episode_libraries el WHERE el.episode_id = e.content_id)`
+		WHERE NOT EXISTS (
+		    SELECT 1 FROM episode_aliases ea
+		    WHERE ea.alias_episode_id = e.content_id
+		)
+		  AND (
+		      EXISTS (SELECT 1 FROM episode_libraries el WHERE el.episode_id = e.content_id)
+		      OR EXISTS (
+		          SELECT 1
+		          FROM episode_aliases ea
+		          JOIN media_files mf ON mf.episode_id = ea.alias_episode_id
+		          WHERE ea.canonical_episode_id = e.content_id
+		            AND ea.alias_episode_id IS NOT NULL
+		            AND mf.missing_since IS NULL
+		      )
+		  )`
 
 // queryEpisodeWatchCounts runs one episodeWatchCountsSQL rollup and keys the
 // counts by its grouping column.
@@ -1657,12 +1549,38 @@ func scanEpisodeWatchCounts[K comparable](rows pgx.Rows, result map[K]userstore.
 }
 
 // UpdateProgressHints writes the version hints of an existing progress row.
-// Playback writes its hints with the position instead. Repeating the stored
-// hints matches no row: the stamp trigger restamps
+// Heartbeats and stops repeat the hints of the file being played, so the
+// update matches only when a hint changed: the stamp trigger restamps
 // synced_seq on every update, which would resend an unchanged row to every
 // offline-sync device.
 func (s *PostgresUserStore) UpdateProgressHints(ctx context.Context, profileID, mediaItemID string, hints userstore.VersionHints) error {
-	_, err := s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, []string{mediaItemID}, func(tx pgx.Tx) error {
+		targetID, err := canonicalWatchStateID(ctx, tx, mediaItemID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+		UPDATE user_watch_progress
+		SET last_file_id = $4, last_resolution = $5, last_hdr = $6, last_codec_video = $7, last_edition_key = $8
+		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
+		  AND (last_file_id IS DISTINCT FROM $4 OR last_resolution IS DISTINCT FROM $5 OR last_hdr IS DISTINCT FROM $6
+		       OR last_codec_video IS DISTINCT FROM $7 OR last_edition_key IS DISTINCT FROM $8)`,
+			s.userID, profileID, targetID,
+			hints.FileID, hints.Resolution, hints.HDR, hints.CodecVideo, nilIfEmpty(hints.EditionKey),
+		)
+		if err != nil {
+			return fmt.Errorf("updating progress hints: %w", err)
+		}
+		return nil
+	})
+}
+
+// updateProgressHints writes the version hints of an existing progress row
+// through exec, so callers inside a transaction share it. The update matches
+// only when a hint changed: the stamp trigger restamps synced_seq on every
+// update, which would resend an unchanged row to every offline-sync device.
+func (s *PostgresUserStore) updateProgressHints(ctx context.Context, exec func(context.Context, string, ...any) (pgconn.CommandTag, error), profileID, mediaItemID string, hints userstore.VersionHints) error {
+	_, err := exec(ctx, `
 		UPDATE user_watch_progress
 		SET last_file_id = $4, last_resolution = $5, last_hdr = $6, last_codec_video = $7, last_edition_key = $8
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3
@@ -1698,37 +1616,53 @@ func (s *PostgresUserStore) AddHistory(ctx context.Context, entry userstore.Watc
 	if err != nil {
 		return fmt.Errorf("parsing history watched_at: %w", err)
 	}
-	suppressed, err := s.historyIsHidden(ctx, entry.ProfileID, entry.MediaItemID, watchedAt)
-	if err != nil {
-		return err
-	}
-	if suppressed {
-		return nil
-	}
 	identityJSON, err := json.Marshal(entry.Identity)
 	if err != nil {
 		return fmt.Errorf("marshaling watch identity: %w", err)
 	}
-	_, err = s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, []string{entry.MediaItemID}, func(tx pgx.Tx) error {
+		targetID, err := canonicalWatchStateID(ctx, tx, entry.MediaItemID)
+		if err != nil {
+			return err
+		}
+		suppressed, err := s.historyIsHidden(ctx, tx, entry.ProfileID, targetID, watchedAt)
+		if err != nil {
+			return err
+		}
+		if suppressed {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `
 		INSERT INTO user_watch_history (id, user_id, profile_id, media_item_id, watched_at, duration_seconds, completed, source, watch_identity)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		entry.ID, s.userID, entry.ProfileID, entry.MediaItemID,
-		watchedAt, entry.DurationSeconds, entry.Completed, entry.Source,
-		string(identityJSON),
-	)
-	if err != nil {
-		return fmt.Errorf("adding history entry: %w", err)
-	}
-	return nil
+			entry.ID, s.userID, entry.ProfileID, targetID,
+			watchedAt, entry.DurationSeconds, entry.Completed, entry.Source,
+			string(identityJSON),
+		)
+		if err != nil {
+			return fmt.Errorf("adding history entry: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PostgresUserStore) AddVisibleHistory(ctx context.Context, entry userstore.WatchHistoryEntry) (userstore.WatchHistoryEntry, error) {
-	return s.addVisibleHistory(ctx, s.pool, entry)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return entry, fmt.Errorf("begin visible history: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	written, err := s.addVisibleHistory(ctx, tx, entry)
+	if err != nil {
+		return written, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return written, fmt.Errorf("commit visible history: %w", err)
+	}
+	return written, nil
 }
 
-func (s *PostgresUserStore) addVisibleHistory(ctx context.Context, db interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, entry userstore.WatchHistoryEntry) (userstore.WatchHistoryEntry, error) {
+func (s *PostgresUserStore) addVisibleHistory(ctx context.Context, tx pgx.Tx, entry userstore.WatchHistoryEntry) (userstore.WatchHistoryEntry, error) {
 	if entry.ID == "" {
 		entry.ID = generateUUID()
 	}
@@ -1738,12 +1672,19 @@ func (s *PostgresUserStore) addVisibleHistory(ctx context.Context, db interface 
 	if entry.Source == "" {
 		entry.Source = userstore.WatchHistorySourceLegacy
 	}
+	if err := lockWatchStateSeries(ctx, tx, []string{entry.MediaItemID}); err != nil {
+		return entry, err
+	}
+	targetID, err := canonicalWatchStateID(ctx, tx, entry.MediaItemID)
+	if err != nil {
+		return entry, err
+	}
 	identityJSON, err := json.Marshal(entry.Identity)
 	if err != nil {
 		return entry, fmt.Errorf("marshaling watch identity: %w", err)
 	}
 	var watchedAt time.Time
-	if err := db.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		WITH visible AS (
 			SELECT
 				CASE
@@ -1772,7 +1713,7 @@ func (s *PostgresUserStore) addVisibleHistory(ctx context.Context, db interface 
 			) THEN EXCLUDED.watched_at ELSE user_watch_history.watched_at END
 		WHERE NOT user_watch_history.completed AND EXCLUDED.completed
 		RETURNING watched_at`,
-		entry.ID, s.userID, entry.ProfileID, entry.MediaItemID, entry.WatchedAt,
+		entry.ID, s.userID, entry.ProfileID, targetID, entry.WatchedAt,
 		entry.DurationSeconds, entry.Completed, entry.Source, string(identityJSON),
 	).Scan(&watchedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1809,6 +1750,13 @@ func (s *PostgresUserStore) AddHistoryIfMissing(ctx context.Context, entry users
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Shared with RemoveHistoryItems. The next statement gets a fresh READ
 	// COMMITTED snapshot after any concurrent import or hide has committed.
+	if err := lockWatchStateSeries(ctx, tx, []string{entry.MediaItemID}); err != nil {
+		return false, err
+	}
+	targetID, err := canonicalWatchStateID(ctx, tx, entry.MediaItemID)
+	if err != nil {
+		return false, err
+	}
 	if err := LockHistoryCutoff(ctx, tx, s.userID, entry.ProfileID); err != nil {
 		return false, err
 	}
@@ -1845,7 +1793,7 @@ func (s *PostgresUserStore) AddHistoryIfMissing(ctx context.Context, entry users
                   AND hhi.media_item_id = h.media_item_id AND h.watched_at <= hhi.hidden_before
               )
         )`,
-		entry.ID, s.userID, entry.ProfileID, entry.MediaItemID, watchedAt, entry.DurationSeconds, entry.Completed, entry.Source, string(identityJSON),
+		entry.ID, s.userID, entry.ProfileID, targetID, watchedAt, entry.DurationSeconds, entry.Completed, entry.Source, string(identityJSON),
 		watchedAt.Truncate(time.Second))
 	if err != nil {
 		return false, fmt.Errorf("adding missing history: %w", err)
@@ -2093,23 +2041,18 @@ func (s *PostgresUserStore) RemoveHistoryItems(
 	mediaItemIDs []string,
 	removedAt time.Time,
 ) error {
-	return s.RemoveHistoryWithBookmarks(ctx, profileID, mediaItemIDs, mediaItemIDs, removedAt)
-}
-
-// Personal history and party state share one transaction, including when a
-// series only has a party bookmark on an episode whose file is gone.
-func (s *PostgresUserStore) RemoveHistoryWithBookmarks(ctx context.Context, profileID string, mediaItemIDs, partyIDs []string, removedAt time.Time) error {
-	if len(mediaItemIDs) == 0 && len(partyIDs) == 0 {
+	if len(compactMediaItemIDs(mediaItemIDs)) == 0 {
 		return nil
 	}
-	if removedAt.IsZero() {
-		removedAt = time.Now().UTC()
-	}
 	return s.inHistoryCutoffTx(ctx, "remove history items", func(tx pgx.Tx) error {
-		if err := s.removeHistoryItems(ctx, tx, profileID, mediaItemIDs, removedAt); err != nil {
+		if err := lockWatchStateSeries(ctx, tx, mediaItemIDs); err != nil {
 			return err
 		}
-		return userstore.RemovePartyHistory(ctx, tx, s.userID, profileID, partyIDs, removedAt)
+		canonicalIDs, err := canonicalWatchStateIDs(ctx, tx, mediaItemIDs)
+		if err != nil {
+			return err
+		}
+		return s.removeHistoryItems(ctx, tx, profileID, canonicalIDs, removedAt)
 	})
 }
 
@@ -2124,7 +2067,14 @@ func (s *PostgresUserStore) ClearWatchedState(
 		return nil
 	}
 	return s.inHistoryCutoffTx(ctx, "clear watched state", func(tx pgx.Tx) error {
-		return s.clearWatchedState(ctx, tx, profileID, mediaItemIDs, clearedAt)
+		if err := lockWatchStateSeries(ctx, tx, mediaItemIDs); err != nil {
+			return err
+		}
+		canonicalIDs, err := canonicalWatchStateIDs(ctx, tx, mediaItemIDs)
+		if err != nil {
+			return err
+		}
+		return s.clearWatchedState(ctx, tx, profileID, canonicalIDs, clearedAt)
 	})
 }
 
@@ -2148,9 +2098,7 @@ func (s *PostgresUserStore) inHistoryCutoffTx(ctx context.Context, op string, fn
 func (s *PostgresUserStore) removeHistoryItems(ctx context.Context, tx pgx.Tx, profileID string, mediaItemIDs []string, removedAt time.Time) error {
 	mediaItemIDs = compactMediaItemIDs(mediaItemIDs)
 	if len(mediaItemIDs) == 0 {
-		// A fileless episode can have only a joint bookmark. Hold the
-		// same lock even when there are no personal cutoffs to raise.
-		return LockHistoryCutoff(ctx, tx, s.userID, profileID)
+		return nil
 	}
 	cutoffs, err := s.raiseHistoryCutoffs(ctx, tx, profileID, mediaItemIDs, removedAt, true)
 	if err != nil {
@@ -2270,18 +2218,28 @@ func (s *PostgresUserStore) deleteClearedProgress(ctx context.Context, tx pgx.Tx
 }
 
 func (s *PostgresUserStore) DeleteHistoryBySource(ctx context.Context, profileID string, mediaItemIDs []string, source userstore.WatchHistorySource) error {
+	mediaItemIDs = compactMediaItemIDs(mediaItemIDs)
 	if len(mediaItemIDs) == 0 {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `
+	return s.withWatchStateSeries(ctx, mediaItemIDs, func(tx pgx.Tx) error {
+		canonicalIDs, err := canonicalWatchStateIDs(ctx, tx, mediaItemIDs)
+		if err != nil {
+			return err
+		}
+		if len(canonicalIDs) == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `
 		DELETE FROM user_watch_history
 		WHERE user_id = $1 AND profile_id = $2 AND source = $3 AND media_item_id = ANY($4::text[])`,
-		s.userID, profileID, source, mediaItemIDs,
-	)
-	if err != nil {
-		return fmt.Errorf("deleting history by source: %w", err)
-	}
-	return nil
+			s.userID, profileID, source, canonicalIDs,
+		)
+		if err != nil {
+			return fmt.Errorf("deleting history by source: %w", err)
+		}
+		return nil
+	})
 }
 
 // historyIsHidden reports whether a write at watchedAt is at or before the
@@ -2289,11 +2247,12 @@ func (s *PostgresUserStore) DeleteHistoryBySource(ctx context.Context, profileID
 // microsecond, so a write later in the same second as a removal stays visible.
 func (s *PostgresUserStore) historyIsHidden(
 	ctx context.Context,
+	db watchStateRowQuerier,
 	profileID, mediaItemID string,
 	watchedAt time.Time,
 ) (bool, error) {
 	var exists bool
-	if err := s.pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1
 			FROM user_history_hidden_items

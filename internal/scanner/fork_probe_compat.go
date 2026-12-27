@@ -105,3 +105,21 @@ func probeFileFastWithin(ctx context.Context, ffprobePath string, filePath strin
 func impliedBitrateBps(sizeBytes int64, durationSeconds float64) float64 {
 	return float64(sizeBytes) * 8 / durationSeconds
 }
+
+// buildProbeArgs returns the bounded metadata-probe argv for ffprobe. It is
+// split out so tests can assert the remote-stream analysis limits without
+// executing a process. inputOptions come after the defaults so a caller's
+// deeper window wins, as ffprobe keeps the last value of a repeated option.
+func buildProbeArgs(filePath string, inputOptions ...string) []string {
+	args := []string{
+		"-v", ffprobeErrorLevel,
+		ffprobePrintFormatFlag, ffprobeJSONFormat,
+		ffprobeShowFormatFlag,
+		ffprobeShowStreamsFlag,
+		ffprobeShowChaptersFlag,
+		probeSizeFlag, probeSizeLimit,
+		probeAnalyzeDurationFlag, probeAnalyzeDuration,
+	}
+	args = append(args, inputOptions...)
+	return append(args, filePath)
+}

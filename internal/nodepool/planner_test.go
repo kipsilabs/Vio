@@ -198,10 +198,12 @@ func TestPlannerSkipsTranscodeNodesWithoutAKey(t *testing.T) {
 		t.Fatal("the keyless node left the pool")
 	}
 
+	// Vio signs worker calls with the shared auth secret, so without a wired
+	// key check the pool keeps keyless rows selectable.
 	unchecked := NewTranscodePool()
 	unchecked.SetNodes([]*Node{transcodeNode(3, "http://unissued", nil, 0)})
-	if unchecked.Acquire() != nil {
-		t.Fatal("a pool without a key check placed work on a node with no issued key")
+	if unchecked.Acquire() == nil {
+		t.Fatal("a pool without a key check dropped a signable shared-secret node")
 	}
 }
 

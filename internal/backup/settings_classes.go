@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/plugins"
-	"github.com/Silo-Server/silo-server/internal/tv"
 )
 
 // SettingKind is how a restore treats one server setting. Every setting
@@ -41,7 +40,7 @@ const (
 var serverSpecificSettings = append(strings.Fields(`
 	server.identity_id server.public_url server.local_url server.web_media_url
 	database. redis. userdb. storage. artwork. s3. backup. setup.
-	auth.jwt_secret auth.stream_signing_keys audiobooks.abs.jwt_secret
+	auth.jwt_secret audiobooks.abs.jwt_secret
 	ratelimit.
 	catalog.search.provider catalog.search.meilisearch.url catalog.search.meilisearch.api_key
 	catalog.search.meilisearch.index
@@ -53,12 +52,13 @@ var serverSpecificSettings = append(strings.Fields(`
 	jellyfin_compat.public_url jellyfin_compat.web_install_dir
 	recommendations.embedding_provider_id recommendations.embedding_lock recommendations.policy_marked_generation
 	media_images. chapter_thumbnails. ui.dashboard.hidden_attention
+	virtual_library.movie_library_id virtual_library.series_library_id virtual_library.monitor_file
 	direct_connections.
 `), plugins.ProvisionRestoreHoldKey)
 
 // restoredSettings are the keys and prefixes restored as the backup has
 // them.
-var restoredSettings = append(strings.Fields(`
+var restoredSettings = strings.Fields(`
 	server.lan_discovery server.log_level server.log_quiet
 	branding. theme. overlays. defaults. ui.admin_theme_vars
 	opslog. policy. auth. password_reset. media_servers.
@@ -67,8 +67,8 @@ var restoredSettings = append(strings.Fields(`
 	download. requests. tmdb. mdblist. introdb.
 	ai. subtitle_ai. metadata_ai. email. discord. notifications.
 	jellyfin_compat. audiobookshelf_compat. recommendations.
-	watchsync. taskmanager. autoscan.
-`), tv.SettingTimeshiftWindowSeconds, tv.SettingScratchMaxBytes, tv.SettingLineupCacheMiB, tv.SettingShowSourceGroups, tv.SettingLiveTieBreak)
+	watchsync. taskmanager. autoscan. virtual_library.
+`)
 
 // Reasons a switch setting is restored as the backup has it.
 const (
@@ -85,7 +85,6 @@ const (
 var restoredFlagSettings = map[string]string{
 	"allow_4k_transcode":                                   whyCapacity,
 	"catalog.scope_versions_to_library":                    "presentation",
-	"catalog.show_unavailable_episodes":                    "presentation",
 	"catalog.search.meilisearch.binary_quantized":          "search index tuning",
 	"download.local_transcode_fallback":                    "how a permitted download is prepared",
 	"enable_transcode_throttle":                            whyCapacity,
@@ -107,11 +106,16 @@ var restoredFlagSettings = map[string]string{
 	"playback.transcode_enabled":                           "transcoding capacity: it changes how a permitted stream plays, not who may play",
 	"playback.transcode_hardware_tone_map_enabled":         whyLocal,
 	"playback.transcode_software_tone_map_enabled":         whyLocal,
+	"playback.transcode_vpp_tone_map_enabled":              whyLocal,
 	"policy.editor_enabled":                                "the admin policy editor; admins only",
 	"scanner.empty_trash_after_scan":                       "catalog upkeep",
 	"scanner.realtime_monitoring":                          whyLocal,
 	"subtitles.auto_sync":                                  whyLocal,
-	tv.SettingShowSourceGroups:                             "presentation",
+	"virtual_library.discover_before_playback":             whyTuning,
+	"virtual_library.enable_quality_profiles":              whyTuning,
+	"virtual_library.enabled":                              whyLocal,
+	"virtual_library.fallback_to_any_stream":               whyTuning,
+	"virtual_library.single_stream_with_failover":          whyTuning,
 }
 
 // SettingKindOf is key's kind: a stricter or route setting by its table,

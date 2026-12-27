@@ -39,7 +39,7 @@ func newCompatWebHandler(webFS fs.FS, version string) http.Handler {
 		}
 
 		if version != "" {
-			w.Header().Set("X-Silo-Jellyfin-Web-Version", version)
+			w.Header().Set("X-Vio-Jellyfin-Web-Version", version)
 		}
 		// Block content sniffing on everything we serve here. A CSP is
 		// intentionally NOT set: the vendored jellyfin-web bundle relies on
@@ -150,7 +150,7 @@ func compatWebDisabledMessage(ctx context.Context, deps Dependencies) string {
 	case !proxyEnabled:
 		return "Jellyfin Web UI is disabled because the Jellyfin compatibility proxy is disabled"
 	case !webEnabled:
-		return "Jellyfin Web UI is disabled in Silo settings"
+		return "Jellyfin Web UI is disabled in Vio settings"
 	default:
 		return "Jellyfin Web UI is disabled"
 	}

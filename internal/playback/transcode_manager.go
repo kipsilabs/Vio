@@ -20,7 +20,6 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Silo-Server/silo-server/internal/clientip"
-	"github.com/Silo-Server/silo-server/internal/clientmetadata"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
@@ -37,7 +36,6 @@ type TranscodeRuntimeConfig struct {
 	HWAccel                 string
 	HWDevice                string
 	SegmentRetentionSeconds int
-	TranscodePreset         string
 }
 
 // sessionReconstructor is the SessionManager capability used to re-register a
@@ -74,34 +72,32 @@ type TranscodeManager struct {
 	Config func() TranscodeRuntimeConfig
 	// LogSinkFn returns the ffmpeg log sink for reconstructed processes.
 	LogSinkFn func() FFmpegLogSink
-	// NodeKeysFn returns the keyring that signs remote transcode-node
-	// DELETEs with each node's own key.
-	NodeKeysFn func() nodeauth.Keyring
-	// NodeRecipesFn returns the store transcode nodes rebuild their
-	// transports from (internal/noderecipe). StopRemoteTranscode deletes the
-	// stopped transport's recipe there before it sends the node its DELETE,
-	// unless the recipe names another node. Nil, or a nil result, deletes
-	// nothing.
-	NodeRecipesFn func() NodeRecipeDeleter
+	// JWTSecretFn returns the shared secret that signs remote transcode-node
+	// DELETEs.
+	JWTSecretFn func() string
+	// OnFFmpegCrash is invoked when a reconstructed/local ffmpeg exits with an
+	// error so the embedding handler can tear down the playback session (keeping
+	// the card, so a resume can respawn). dead is the exact session that crashed;
+	// the handler passes it back through CloseTranscodeSessionIf so a successor
+	// reconstructed under the same id between the exit and teardown is not killed.
+	// No-op when nil.
+	OnFFmpegCrash func(ctx context.Context, sessionID string, dead *TranscodeSession)
+	// OnDemuxFailure is forwarded into every local transcode this manager starts
+	// or reconstructs so repeated input demux failures can stamp the source
+	// candidate known-bad. No-op when nil.
+	OnDemuxFailure func(ctx context.Context, mediaFileID int, canonicalPath string) error
+	// OnSourceRejected is forwarded alongside OnDemuxFailure so a decoder that
+	// rejects the source stamps the same candidate known-bad. It shares the
+	// callback shape and the one failed_at mechanism. No-op when nil.
+	OnSourceRejected func(ctx context.Context, mediaFileID int, canonicalPath string) error
 	// StartThrottler optionally starts the segment throttler for a (re)started
 	// transcode, reading the embedding handler's settings. No-op when nil.
 	StartThrottler func(ctx context.Context, ts *TranscodeSession)
-	// RestoreReconstructedClient fills in the client metadata of a card that
-	// carries none (a stream token's card never does) from what the embedding
-	// handler stored for the session, so a session rebuilt after a restart
-	// keeps its client. No-op when nil.
-	RestoreReconstructedClient func(ctx context.Context, card *RecipeCard)
-	// TrackPartyPreparation makes a recovered stream follow the same durable
-	// first frame or cancellation as the node which admitted it.
-	TrackPartyPreparation func(sessionID string)
-	// RestoreReconstructedWatch returns the watch-time measurement the
-	// embedding handler saved for a session, so a session rebuilt after a
-	// restart or on another server keeps measuring the same play. ok is false
-	// when none was saved. No-op when nil.
-	RestoreReconstructedWatch func(ctx context.Context, sessionID string) (watch WatchTime, ok bool)
-	// StreamEndsFn returns the recorder that stores where a transcode found a
-	// file's media ends. Nil, or a nil result, stores nothing.
-	StreamEndsFn func() *StreamEndRecorder
+	// ResolveInput turns a durable canonical source into the concrete,
+	// short-lived input used by FFmpeg during reconstruction. The returned
+	// cleanup function lives with the transcode session. This keeps provider
+	// credentials out of recipe cards while still allowing restart/resume.
+	ResolveInput func(ctx context.Context, mediaFileID int, ownerInstallationID int, userID int, profileID string, canonicalPath string) (resolvedPath string, cleanup func(), err error)
 
 	// Package-private execution seams keep reconstruction lifecycle tests
 	// deterministic without invoking a host FFmpeg binary. Production always
@@ -112,6 +108,9 @@ type TranscodeManager struct {
 
 	transcodeMu sync.RWMutex
 	transcodes  map[string]*TranscodeSession
+	// retired holds displaced generations kept servable for a bounded overlap
+	// after a same-session replan publishes a successor. Guarded by transcodeMu.
+	retired map[string]*RetainedGeneration
 	// shuttingDown is set under transcodeMu before the shutdown drain takes the
 	// live map. Every publication path checks it under the same lock so a late
 	// FFmpeg process cannot escape the drain and leave its cache behind.
@@ -147,14 +146,39 @@ type TranscodeManager struct {
 	// racing a fresh start could run two ffmpeg writers against the same dir.
 	lifecycleMu    sync.Mutex
 	lifecycleLocks map[string]*lifecycleLock
+
+	// asyncRestartMu guards asyncRestarts, the per-session coalesced far-seek
+	// restart workers. Each entry records the latest requested segment so two
+	// far-seeks landing on the same session converge on one restart at the
+	// newest target instead of racing to be the last writer.
+	asyncRestartMu sync.Mutex
+	asyncRestarts  map[string]*pendingAsyncRestart
+
+	// asyncRestartFinishHook, when non-nil, runs once the coalescing worker has
+	// atomically decided to leave its loop but before it returns. A test uses it
+	// to inject a request in the completion window, where a late target must
+	// start a fresh worker rather than update an entry that is being removed.
+	// Production leaves it nil.
+	asyncRestartFinishHook func()
 }
 
-// lifecycleLock is a refcounted per-session mutex. The refcount lets the manager
+// lifecycleLock is a refcounted per-session lock. The refcount lets the manager
 // drop the map entry once no path holds or waits on it, so the map does not grow
 // unbounded across the lifetime of a long-running server.
+//
+// The lock is a one-slot channel rather than a sync.Mutex so a waiter can give
+// up on a deadline: a stop finalization fenced by a lease must not block past it
+// behind an unrelated holder and then run teardown after another replica has
+// taken the work over. newLifecycleLock seeds the single token.
 type lifecycleLock struct {
-	mu   sync.Mutex
-	refs int
+	token chan struct{}
+	refs  int
+}
+
+func newLifecycleLock() *lifecycleLock {
+	lk := &lifecycleLock{token: make(chan struct{}, 1)}
+	lk.token <- struct{}{}
+	return lk
 }
 
 // NewTranscodeManager returns a manager with its internal maps initialized. The
@@ -162,15 +186,16 @@ type lifecycleLock struct {
 func NewTranscodeManager() *TranscodeManager {
 	return &TranscodeManager{
 		transcodes:          make(map[string]*TranscodeSession),
+		retired:             make(map[string]*RetainedGeneration),
 		reconstructInFlight: make(map[string]struct{}),
 	}
 }
 
-func (m *TranscodeManager) nodeKeys() nodeauth.Keyring {
-	if m.NodeKeysFn == nil {
-		return nil
+func (m *TranscodeManager) jwtSecret() string {
+	if m.JWTSecretFn == nil {
+		return ""
 	}
-	return m.NodeKeysFn()
+	return m.JWTSecretFn()
 }
 
 func (m *TranscodeManager) logSink() FFmpegLogSink {
@@ -339,56 +364,12 @@ func (m *TranscodeManager) SwapTranscodeSessionIf(
 	return true
 }
 
-// NodeRecipeDeleter deletes the recipe a transcode node rebuilds a transport
-// from, keeping one issued for another route
-// (RecipeExecutor.IssuedForAnotherRoute). *noderecipe.Store implements it.
-type NodeRecipeDeleter interface {
-	DeleteUnlessIssuedElsewhere(ctx context.Context, transportID string, executor RecipeExecutor) (kept bool, err error)
-}
-
-// nodeRecipeDeleteTimeout bounds the recipe deletion a remote stop runs
-// before it tells the node to stop.
-const nodeRecipeDeleteTimeout = 5 * time.Second
-
 // StopRemoteTranscode removes only the remote node process. It deliberately
 // leaves the local live-map entry untouched for an atomic remote-to-local v3
 // replacement.
-//
-// The transport's stored node recipe is deleted first, so a request a relay
-// forwards while the stop is in flight cannot have the node rebuild the
-// session from it. The deletion keeps a recipe that names another node: a
-// transport keeps its id when it moves, and jellycompat reuses one id across
-// the start candidates it tries, so a late stop on one node must not remove
-// the card of the node that runs the transport now. A failed deletion is
-// logged and the node is told to stop either way.
 func (m *TranscodeManager) StopRemoteTranscode(sessionID, transcodeNodeURL string) {
-	if transcodeNodeURL == "" {
-		return
-	}
-	m.deleteNodeRecipeUnlessMoved(sessionID, transcodeNodeURL)
-	if err := m.deleteRemoteTranscode(context.Background(), sessionID, transcodeNodeURL, true, ""); err != nil {
+	if err := m.deleteRemoteTranscode(context.Background(), sessionID, transcodeNodeURL, true); err != nil {
 		slog.Warn("remote transcode delete failed", "error", err, "session", sessionID, "node", transcodeNodeURL, "playback_session_id", sessionID)
-	}
-}
-
-// deleteNodeRecipeUnlessMoved deletes transportID's stored node recipe unless
-// it names a node other than the one at transcodeNodeURL.
-func (m *TranscodeManager) deleteNodeRecipeUnlessMoved(transportID, transcodeNodeURL string) {
-	if m.NodeRecipesFn == nil {
-		return
-	}
-	recipes := m.NodeRecipesFn()
-	if recipes == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), nodeRecipeDeleteTimeout)
-	defer cancel()
-	kept, err := recipes.DeleteUnlessIssuedElsewhere(ctx, transportID, RecipeExecutor{NodeURL: transcodeNodeURL})
-	switch {
-	case err != nil:
-		slog.Warn("delete the stopped transport's node recipe failed", "error", err, "session", transportID, "node", transcodeNodeURL, "playback_session_id", transportID)
-	case kept:
-		slog.Info("kept a node recipe that names another node", "session", transportID, "node", transcodeNodeURL, "playback_session_id", transportID)
 	}
 }
 
@@ -408,26 +389,24 @@ func (m *TranscodeManager) StopRemoteTranscodeAfterFailure(sessionID, transcodeN
 // exists. User-visible stop paths use this before removing the playback session
 // so a node partition leaves a live session the caller can retry stopping.
 func (m *TranscodeManager) CancelRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string) error {
-	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, true, "")
+	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, true)
 }
 
 // TranscodeStopFenceQueryParam set to "0" on a node stop asks the node not to
 // fence the transport against reconstruction.
-const TranscodeStopFenceQueryParam = "fence"
-
 // TranscodeStopStartIDQueryParam on a release names the start it releases;
-// the node leaves a job another start published under the same id.
+// a job another start published under the ID is left running.
 const TranscodeStopStartIDQueryParam = "start_id"
+
+const TranscodeStopFenceQueryParam = "fence"
 
 // ReleaseRemoteTranscode stops a remote job whose transport id lives on: the
 // API is moving it between nodes. The node does not fence the id, so a replica
 // or a stream token whose route still names that node can rebuild it there,
 // and a release that lands late cannot lock out a successor started under the
-// same id. startID names the start being released; the node then leaves a job
-// any other start published. Without one the node ends only the job it holds
-// when the release arrives.
-func (m *TranscodeManager) ReleaseRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL, startID string) error {
-	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, false, startID)
+// same id.
+func (m *TranscodeManager) ReleaseRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string) error {
+	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, false)
 }
 
 // LockSessionLifecycle acquires the per-session lifecycle mutex and returns a
@@ -437,28 +416,55 @@ func (m *TranscodeManager) ReleaseRemoteTranscode(ctx context.Context, sessionID
 // lock is refcounted: the map entry is dropped once the last holder/waiter
 // releases, so the map stays bounded.
 func (m *TranscodeManager) LockSessionLifecycle(sessionID string) func() {
+	unlock, _ := m.lockSessionLifecycle(context.Background(), sessionID)
+	return unlock
+}
+
+// LockSessionLifecycleContext is LockSessionLifecycle bounded by ctx: it returns
+// ctx.Err() instead of blocking once the context ends. Teardown paths that must
+// finish inside a lease use it so a holder they cannot outlast makes them give
+// up rather than start work after the deadline.
+func (m *TranscodeManager) LockSessionLifecycleContext(ctx context.Context, sessionID string) (func(), error) {
+	return m.lockSessionLifecycle(ctx, sessionID)
+}
+
+func (m *TranscodeManager) lockSessionLifecycle(ctx context.Context, sessionID string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.lifecycleMu.Lock()
 	if m.lifecycleLocks == nil {
 		m.lifecycleLocks = make(map[string]*lifecycleLock)
 	}
 	lk := m.lifecycleLocks[sessionID]
 	if lk == nil {
-		lk = &lifecycleLock{}
+		lk = newLifecycleLock()
 		m.lifecycleLocks[sessionID] = lk
 	}
 	lk.refs++
 	m.lifecycleMu.Unlock()
 
-	lk.mu.Lock()
-	return func() {
-		lk.mu.Unlock()
-		m.lifecycleMu.Lock()
-		lk.refs--
-		if lk.refs == 0 {
-			delete(m.lifecycleLocks, sessionID)
-		}
-		m.lifecycleMu.Unlock()
+	select {
+	case <-lk.token:
+	case <-ctx.Done():
+		// The ref taken above is released, but the lock is never held: a waiter
+		// that gave up does not own the critical section.
+		m.releaseLifecycleLock(sessionID, lk)
+		return nil, ctx.Err()
 	}
+	return func() {
+		lk.token <- struct{}{}
+		m.releaseLifecycleLock(sessionID, lk)
+	}, nil
+}
+
+func (m *TranscodeManager) releaseLifecycleLock(sessionID string, lk *lifecycleLock) {
+	m.lifecycleMu.Lock()
+	lk.refs--
+	if lk.refs == 0 {
+		delete(m.lifecycleLocks, sessionID)
+	}
+	m.lifecycleMu.Unlock()
 }
 
 // RestartSessionLocked re-spawns ts under the per-session lifecycle lock so a
@@ -479,23 +485,314 @@ func (m *TranscodeManager) RestartSessionLocked(ctx context.Context, sessionID s
 // RestartSegmentLocked resolves and restarts one missing HLS segment under the
 // per-session lifecycle lock. Copy-video resolution reads the current manifest,
 // so keeping resolution and restart inside the same lock preserves the mapping
-// it observed. seenGeneration is the GenerationStartedAt of the progress the
-// restart was decided on (see TranscodeSession.RestartSegmentSince).
+// it observed.
 func (m *TranscodeManager) RestartSegmentLocked(
 	ctx context.Context,
 	sessionID string,
 	ts *TranscodeSession,
 	segNum int,
-	seenGeneration time.Time,
+) (SegmentRecoveryTarget, bool, error) {
+	return m.RestartSegmentLockedForRecovery(ctx, sessionID, ts, segNum, 0)
+}
+
+// RestartSegmentLockedForRecovery is RestartSegmentLocked for a request
+// numbered by BeginSegmentRecovery. The sequence travels into the lifecycle
+// critical section, where a newer seek makes the restart refuse instead of
+// moving FFmpeg to the position the viewer left (see
+// TranscodeSession.RestartSegmentForRecovery).
+func (m *TranscodeManager) RestartSegmentLockedForRecovery(
+	ctx context.Context,
+	sessionID string,
+	ts *TranscodeSession,
+	segNum int,
+	seq uint64,
+) (SegmentRecoveryTarget, bool, error) {
+	return m.restartSegmentLockedWithTarget(ctx, sessionID, ts, func() (int, uint64) { return segNum, seq })
+}
+
+// restartSegmentLockedWithTarget is RestartSegmentLocked with the segment and
+// its recovery sequence read inside the lifecycle critical section. The
+// coalescing worker uses it so two queued far-seeks collapse onto the target
+// that is current when the lock is actually held, and a target a newer seek
+// replaced during that wait is refused instead of applied.
+func (m *TranscodeManager) restartSegmentLockedWithTarget(
+	ctx context.Context,
+	sessionID string,
+	ts *TranscodeSession,
+	nextTarget func() (segNum int, seq uint64),
 ) (SegmentRecoveryTarget, bool, error) {
 	var target SegmentRecoveryTarget
 	var ok bool
 	err := m.restartSessionLocked(sessionID, ts, func() error {
+		segNum, seq := nextTarget()
 		var restartErr error
-		target, ok, restartErr = ts.RestartSegmentSince(ctx, segNum, seenGeneration)
+		target, ok, restartErr = ts.RestartSegmentForRecovery(ctx, segNum, seq)
 		return restartErr
 	})
+	if err != nil {
+		ok = false
+	}
 	return target, ok, err
+}
+
+// restartSegmentAsyncTimeout bounds one detached seek restart so a wedged
+// resolver cannot leak the goroutine forever.
+const restartSegmentAsyncTimeout = 2 * time.Minute
+
+// pendingAsyncRestart coalesces the detached far-seek restarts for one session.
+// A request that arrives while a restart runs records the newest segment here
+// instead of starting a competing worker, so the running worker re-reads the
+// target after each restart and converges on the latest request. Without it two
+// far-seeks serialized by the lifecycle lock would apply in whatever order they
+// happened to acquire the lock, and the older target could win.
+type pendingAsyncRestart struct {
+	// mu guards ts, segNum and adoptions.
+	mu sync.Mutex
+	// ts is the generation the worker restarts. It starts as the generation the
+	// request named and is adopted forward to a live successor when a replan
+	// replaces that generation while the restart waits for the lifecycle lock.
+	ts *TranscodeSession
+	// segNum is the latest requested segment, and seq is the arrival number of
+	// the request that named it. A request that reaches the coalescer after a
+	// newer one (a wait that expired later) must not overwrite the newer
+	// target with its older position.
+	segNum int
+	seq    uint64
+	// adoptions counts the successors this worker has followed, so a replan
+	// storm cannot keep one detached seek restart alive indefinitely.
+	adoptions int
+}
+
+// maxAsyncRestartSuccessors bounds how many replaced generations one detached
+// far-seek restart follows before it gives up. One replan superseding the seek
+// is the shape it is for; a longer chain means the session is churning and the
+// client's next playlist reload should decide the position.
+const maxAsyncRestartSuccessors = 2
+
+func (p *pendingAsyncRestart) session() *TranscodeSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ts
+}
+
+// RestartSegmentAsync runs RestartSegmentLocked on its own goroutine so a
+// far-seek restart is not serialized behind the request that triggered it. The
+// generation rotates on restart, so the triggering request's token no longer
+// names the bytes the restart produces; the serve handler waits for the
+// restarted generation's segment and serves it through the absolute-segment
+// continuity rule (see HandleGetTranscodeSegment). The context is detached from
+// the request so a client that disconnects does not cancel a restart another
+// request may still depend on.
+//
+// Concurrent far-seeks to different positions on one session coalesce onto a
+// single worker that ends at the latest requested segment, so a burst of seeks
+// cannot leave ffmpeg parked at an older position than the player's last one.
+func (m *TranscodeManager) RestartSegmentAsync(sessionID string, ts *TranscodeSession, segNum int) {
+	if m == nil || ts == nil {
+		return
+	}
+	m.RestartSegmentAsyncForRequest(sessionID, ts, segNum, ts.BeginSegmentRecovery())
+}
+
+// RestartSegmentAsyncForRequest is RestartSegmentAsync for a request numbered
+// by BeginSegmentRecovery. The number orders the coalesced target by when the
+// viewer asked, not by when a wait happened to expire, so a stale wait cannot
+// overwrite the newer target a seek already recorded.
+func (m *TranscodeManager) RestartSegmentAsyncForRequest(sessionID string, ts *TranscodeSession, segNum int, seq uint64) {
+	if m == nil || ts == nil {
+		return
+	}
+	if seq == 0 {
+		// An unnumbered caller is the newest request right now.
+		seq = ts.BeginSegmentRecovery()
+	}
+	m.asyncRestartMu.Lock()
+	if m.asyncRestarts == nil {
+		m.asyncRestarts = make(map[string]*pendingAsyncRestart)
+	}
+	if pending := m.asyncRestarts[sessionID]; pending != nil {
+		pending.mu.Lock()
+		sameGeneration := pending.ts == ts
+		newer := seq >= pending.seq
+		if sameGeneration && newer {
+			// A restart for this generation is already running: record the
+			// newest target and let the worker converge on it. An older
+			// request leaves the newer target in place.
+			pending.segNum = segNum
+			pending.seq = seq
+		}
+		pending.mu.Unlock()
+		if sameGeneration {
+			m.asyncRestartMu.Unlock()
+			return
+		}
+	}
+	pending := &pendingAsyncRestart{ts: ts, segNum: segNum, seq: seq}
+	m.asyncRestarts[sessionID] = pending
+	m.asyncRestartMu.Unlock()
+
+	go m.runAsyncRestart(sessionID, pending)
+}
+
+// runAsyncRestart applies far-seek restarts until the coalesced target stops
+// moving. A newer target arriving mid-restart makes the loop run once more, so
+// the final applied position is the last one the player asked for.
+//
+// The decision to leave the loop and the removal of the coalescing entry happen
+// in one critical section (see tryFinishAsyncRestart). If they did not, a
+// request landing after the "did the target move?" read but before the removal
+// would find the entry still present, record its target, and return without a
+// worker — and the exiting worker would then delete the entry, dropping the
+// newest target. Under one lock the request either lands before the read (the
+// worker loops onto it) or after the removal (it starts a fresh worker).
+func (m *TranscodeManager) runAsyncRestart(sessionID string, pending *pendingAsyncRestart) {
+	defer func() {
+		m.asyncRestartMu.Lock()
+		if m.asyncRestarts[sessionID] == pending {
+			delete(m.asyncRestarts, sessionID)
+		}
+		m.asyncRestartMu.Unlock()
+	}()
+	for {
+		// Read the target inside the lifecycle critical section: a request that
+		// queued behind another worker's restart is collapsed onto whatever the
+		// latest requested segment is when the lock is actually held.
+		applied := 0
+		nextTarget := func() (int, uint64) {
+			pending.mu.Lock()
+			defer pending.mu.Unlock()
+			applied = pending.segNum
+			return applied, pending.seq
+		}
+
+		generation := pending.session()
+		ctx, cancel := context.WithTimeout(context.Background(), restartSegmentAsyncTimeout)
+		target, ok, err := m.restartSegmentLockedWithTarget(ctx, sessionID, generation, nextTarget)
+		cancel()
+		if errors.Is(err, ErrSessionSuperseded) && m.followAsyncRestartSuccessor(sessionID, pending, generation) {
+			// The seek outlived the generation it was queued on: a replan
+			// replaced that generation while this restart waited for the
+			// lifecycle lock. The successor is a fresh generation at the old
+			// position, so dropping the restart here would abandon the
+			// player's newer seek and leave every later request on the
+			// successor anchored where the replan started. Adopt it and apply
+			// the same target.
+			continue
+		}
+		m.recordAsyncRestartOutcome(sessionID, generation, applied, target, ok, err)
+
+		// A superseded target is not a failure: a newer seek owns the session,
+		// and the finish check below either loops onto the target that request
+		// recorded or lets it start its own worker. Every other error is
+		// terminal for this generation, so stop rather than loop; the latched
+		// verdict is what the next request answers.
+		if err != nil && !errors.Is(err, ErrSegmentRecoverySuperseded) {
+			return
+		}
+		if m.tryFinishAsyncRestart(sessionID, pending, applied) {
+			if m.asyncRestartFinishHook != nil {
+				m.asyncRestartFinishHook()
+			}
+			return
+		}
+	}
+}
+
+// tryFinishAsyncRestart atomically ends the coalescing worker when no newer
+// target arrived while it applied applied. It returns true when the worker
+// should leave the loop, having removed its entry under asyncRestartMu so a
+// request landing immediately after this check starts a fresh worker instead of
+// updating an entry about to be deleted. It returns false when the coalesced
+// target moved, so the caller loops and applies it.
+func (m *TranscodeManager) tryFinishAsyncRestart(sessionID string, pending *pendingAsyncRestart, applied int) bool {
+	m.asyncRestartMu.Lock()
+	defer m.asyncRestartMu.Unlock()
+	pending.mu.Lock()
+	advanced := pending.segNum != applied
+	pending.mu.Unlock()
+	if advanced {
+		return false
+	}
+	if m.asyncRestarts[sessionID] == pending {
+		delete(m.asyncRestarts, sessionID)
+	}
+	return true
+}
+
+func (m *TranscodeManager) recordAsyncRestartOutcome(sessionID string, ts *TranscodeSession, segNum int, target SegmentRecoveryTarget, ok bool, err error) {
+	switch {
+	case errors.Is(err, ErrSessionSuperseded):
+		// Routine teardown: the session was closed while the seek restart
+		// waited for the lifecycle lock, so nothing was re-spawned. A replaced
+		// generation is followed instead (see followAsyncRestartSuccessor).
+		slog.Debug("restart transcode at missing segment skipped, session superseded (async)",
+			"component", "playback", "segment", segNum, "session", sessionID)
+	case errors.Is(err, ErrSegmentRecoverySuperseded):
+		// A newer seek replaced this target while the worker waited for the
+		// lifecycle lock. Nothing was re-spawned for the old position.
+		slog.Debug("restart transcode at missing segment skipped, request superseded (async)",
+			"component", "playback", "segment", segNum, "session", sessionID)
+	case err != nil && !errors.Is(err, ErrManifestNotReady):
+		slog.Warn("restart transcode at missing segment (async)", "component", "playback", "error", err, "segment", segNum, "session", sessionID)
+		// Latch the verdict so the retry surfaces the real failure instead of
+		// stale_generation again (the scheduled restart never rotated the
+		// generation it promised).
+		ts.RecordAsyncRestartFailure(err)
+	case ok:
+		slog.Info("transcode seek restart", "component", "playback", "segment", segNum,
+			"seek_seconds", target.SeekSeconds, "stream_origin_seconds", target.StreamOriginSeconds,
+			"resolved_start_segment", target.StartSegmentNumber, "session", sessionID)
+	}
+}
+
+// followAsyncRestartSuccessor adopts the live generation that replaced the one
+// the far-seek restart was queued on, so the seek is applied to the successor
+// instead of being dropped with its predecessor.
+//
+// A replan holds the per-session lifecycle lock across "spawn → register", and
+// a detached seek restart waits on that same lock. When the replan commits, the
+// live generation has changed and restartSessionLocked answers
+// ErrSessionSuperseded. Treating that as teardown is only right when the
+// session is gone: a replacement successor is a fresh generation anchored at
+// the position the replan started from (usually the session's last reported
+// position, which trails the seek), so dropping the restart leaves every later
+// request for the seek's segment on a generation that cannot reach it.
+//
+// The successor is not rebuilt when it already starts at or past the target —
+// the seek is already its position — and one worker follows a bounded number of
+// successors so a replan storm cannot keep it alive.
+func (m *TranscodeManager) followAsyncRestartSuccessor(sessionID string, pending *pendingAsyncRestart, superseded *TranscodeSession) bool {
+	if pending == nil {
+		return false
+	}
+	successor := m.GetTranscodeSession(sessionID)
+	if successor == nil || successor == superseded {
+		return false
+	}
+	pending.mu.Lock()
+	target := pending.segNum
+	pending.mu.Unlock()
+	if target <= 0 {
+		return false
+	}
+	if start := successor.Opts().StartSegmentNumber; start > 0 && start >= target {
+		return false
+	}
+	m.asyncRestartMu.Lock()
+	defer m.asyncRestartMu.Unlock()
+	if m.asyncRestarts[sessionID] != pending {
+		// A newer request already replaced this worker's coalescing entry, so
+		// that worker owns the successor; adopting here would restart it twice.
+		return false
+	}
+	pending.mu.Lock()
+	defer pending.mu.Unlock()
+	if pending.ts == successor || pending.adoptions >= maxAsyncRestartSuccessors {
+		return false
+	}
+	pending.adoptions++
+	pending.ts = successor
+	return true
 }
 
 func (m *TranscodeManager) restartSessionLocked(sessionID string, ts *TranscodeSession, restart func() error) error {
@@ -504,6 +801,12 @@ func (m *TranscodeManager) restartSessionLocked(sessionID string, ts *TranscodeS
 	if live := m.GetTranscodeSession(sessionID); live != ts {
 		return ErrSessionSuperseded
 	}
+	// Install a liveness predicate for the restart's cancel→respawn section.
+	// A stop that unregisters this session while the restart is in flight makes
+	// the predicate reject, so the restart aborts before spawning (or stops the
+	// process it just spawned) instead of leaving ffmpeg running after the close.
+	ts.setLifecycleLiveness(func() bool { return m.GetTranscodeSession(sessionID) == ts })
+	defer ts.setLifecycleLiveness(nil)
 	return restart()
 }
 
@@ -585,23 +888,33 @@ func (m *TranscodeManager) LoadOrReconstructSession(ctx context.Context, getSess
 	return session, status
 }
 
-// LoadOrReconstructSessionDetail is LoadOrReconstructSession plus whether the
-// session it returned was rebuilt from the card rather than found live.
+// LoadOrReconstructSessionDetail is LoadOrReconstructSessionDetailWithError
+// with the underlying failure dropped, for callers that render the status only.
+func (m *TranscodeManager) LoadOrReconstructSessionDetail(ctx context.Context, getSession func(string) (*Session, error), sessionID string, requestUserID int, card *RecipeCard) (*Session, SessionLoadStatus, bool) {
+	session, status, reconstructed, _ := m.LoadOrReconstructSessionDetailWithError(ctx, getSession, sessionID, requestUserID, card)
+	return session, status, reconstructed
+}
+
+// LoadOrReconstructSessionDetailWithError is LoadOrReconstructSession plus
+// whether the session it returned was rebuilt from the card rather than found
+// live, and the backend error behind SessionLoadFailed. A serve handler needs
+// the error so its request log names the cause while its response body stays
+// generic.
 //
 // A handler needs the distinction when the card pins a route that may have been
 // withdrawn since it was signed: a live session was already re-decided by
 // whatever withdrew it, while a reconstruction replays the recipe verbatim and
 // has to re-check it. See the copy-safety refusal on the stream serve path.
-func (m *TranscodeManager) LoadOrReconstructSessionDetail(ctx context.Context, getSession func(string) (*Session, error), sessionID string, requestUserID int, card *RecipeCard) (*Session, SessionLoadStatus, bool) {
+func (m *TranscodeManager) LoadOrReconstructSessionDetailWithError(ctx context.Context, getSession func(string) (*Session, error), sessionID string, requestUserID int, card *RecipeCard) (*Session, SessionLoadStatus, bool, error) {
 	session, err := getSession(sessionID)
 	if err != nil {
 		if !errors.Is(err, ErrSessionNotFound) {
-			return nil, SessionLoadFailed, false
+			return nil, SessionLoadFailed, false, err
 		}
 		// A nil manager (documented optional on StreamHandler) cannot reconstruct,
 		// so a missing session is simply not-found rather than a panic.
 		if m == nil || card == nil {
-			return nil, SessionMissing, false
+			return nil, SessionMissing, false, nil
 		}
 		// Lost the in-memory session (e.g. restart): rebuild it from the token's
 		// recipe. ReconstructSession re-binds the session to the card owner and
@@ -609,9 +922,9 @@ func (m *TranscodeManager) LoadOrReconstructSessionDetail(ctx context.Context, g
 		// the authless bearer routes), so a nil result here is a genuine not-found.
 		session = m.ReconstructSession(ctx, sessionID, requestUserID, *card)
 		if session == nil {
-			return nil, SessionMissing, false
+			return nil, SessionMissing, false, nil
 		}
-		return session, SessionLoaded, true
+		return session, SessionLoaded, true, nil
 	}
 	// Live session: enforce the existing ownership check. A zero caller is
 	// allowed (these routes treat the session UUID as a bearer when auth is
@@ -624,12 +937,12 @@ func (m *TranscodeManager) LoadOrReconstructSessionDetail(ctx context.Context, g
 	// negotiated the mode (legacy v3 and jellycompat alike) keep the bearer
 	// behavior unchanged.
 	if requestUserID == 0 && session.RequireMediaAuthorization {
-		return nil, SessionUnauthorized, false
+		return nil, SessionUnauthorized, false, nil
 	}
 	if requestUserID != 0 && session.UserID != requestUserID {
-		return nil, SessionForbidden, false
+		return nil, SessionForbidden, false, nil
 	}
-	return session, SessionLoaded, false
+	return session, SessionLoaded, false, nil
 }
 
 type transcodeLoadResult struct {
@@ -715,8 +1028,9 @@ func (m *TranscodeManager) doLoadOrReconstructTranscode(
 		if card == nil {
 			return transcodeLoadResult{status: SessionMissing}
 		}
-		session, inserted, _ = m.reconstructSession(ctx, sessionID, requestUserID, *card, true)
-		if session == nil {
+		var ok bool
+		session, inserted, ok = m.reconstructSession(ctx, sessionID, requestUserID, *card, true)
+		if !ok || session == nil {
 			return transcodeLoadResult{status: SessionMissing}
 		}
 		if inserted != nil {
@@ -743,9 +1057,7 @@ func (m *TranscodeManager) doLoadOrReconstructTranscode(
 		}
 		return transcodeLoadResult{session: session, status: SessionLoaded}
 	}
-	// An HLS remux still needs FFmpeg to package the copied video.
-	hlsRemux := session.PlayMethod == PlayRemux && card != nil && card.isJellyfinHLSRemux()
-	if session.PlayMethod != PlayTranscode && !hlsRemux {
+	if session.PlayMethod != PlayTranscode {
 		if inserted != nil {
 			atomicSessions.ConfirmReconstructedExecution(inserted, 0, card.ToneMapMode, card.EffectiveEncoderHWAccel())
 		}
@@ -780,14 +1092,6 @@ func (m *TranscodeManager) completeTranscodeLoad(
 			return transcodeLoadResult{status: SessionMissing}
 		}
 	}
-	// The session can be gone although nothing above expected one. No other
-	// request would then close the runtime.
-	if m.CloseTranscodeSessionIfSessionGone(session.ID, runtime, func() bool {
-		_, err := getSession(session.ID)
-		return !errors.Is(err, ErrSessionNotFound)
-	}) {
-		return transcodeLoadResult{status: SessionMissing}
-	}
 	if current, err := getSession(session.ID); err == nil {
 		session = current
 	}
@@ -800,64 +1104,26 @@ func (m *TranscodeManager) completeTranscodeLoad(
 // Returns the (re)registered session, or nil if reconstruct is not possible (no
 // card, ownership mismatch, or unsupported session manager).
 func (m *TranscodeManager) ReconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard) *Session {
-	session, _ := m.ReconstructSessionWithError(ctx, sessionID, requestUserID, card)
+	session, _, ok := m.reconstructSession(ctx, sessionID, requestUserID, card, false)
+	if !ok {
+		return nil
+	}
 	return session
 }
 
-// ReconstructSessionWithError is ReconstructSession that also returns the
-// admission error (ErrTooManyStreams, ErrTooManyTranscodes,
-// ErrTranscodingDisabled or ErrAudioTranscodingDisabled) when the user's
-// limits refused the rebuild. Every other refusal returns a nil session and a
-// nil error.
-func (m *TranscodeManager) ReconstructSessionWithError(ctx context.Context, sessionID string, requestUserID int, card RecipeCard) (*Session, error) {
-	session, _, err := m.reconstructSession(ctx, sessionID, requestUserID, card, false)
-	return session, err
-}
-
-// The versioned copy recipe selects the HLS runtime. Jellyfin admission
-// counts it as a remux only when the recipe explicitly copies video.
-func (c RecipeCard) isJellyfinHLSRemux() bool {
-	return c.IsJellyfinCompat && c.PlayMethod == playMethodCopyFMP4V1 && c.VideoStreamCopy()
-}
-
-// reconstructSession returns a nil session when it cannot rebuild, with the
-// admission error when the user's limits refused it.
-func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) (*Session, *Session, error) {
-	s := m.rebuiltSession(ctx, sessionID, requestUserID, card, deferToneMapConfirmation)
-	if s == nil {
-		return nil, nil, nil
-	}
-	session, err := m.registerReconstructedSession(ctx, s)
-	if err != nil {
-		return nil, nil, err
-	}
-	slog.InfoContext(ctx, "playback session reconstructed from recipe card", "component", "playback",
-		"session", sessionID, "playback_session_id", sessionID, "user", card.UserID, "method", s.PlayMethod)
-	var inserted *Session
-	if session == s {
-		inserted = s
-		if card.PreparingParty && m.TrackPartyPreparation != nil {
-			m.TrackPartyPreparation(sessionID)
-		}
-	}
-	return session, inserted, nil
-}
-
-// rebuiltSession returns the unregistered playback Session a recipe card
-// describes, or nil when the card is unusable for sessionID and the caller.
-func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) *Session {
+func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) (*Session, *Session, bool) {
 	if m == nil || m.Sessions == nil {
-		return nil
+		return nil, nil, false
 	}
 	if card.SessionID == "" || card.SessionID != sessionID {
 		// The token's recipe must be for the session id in the URL; a mismatch is
 		// a forged or stale request.
-		return nil
+		return nil, nil, false
 	}
 	if err := ValidateCopyFMP4RecipeCard(card); err != nil {
 		slog.WarnContext(ctx, "transcode reconstruct copy recipe rejected", "component", "playback",
 			"session", sessionID, "playback_session_id", sessionID, "error", err)
-		return nil
+		return nil, nil, false
 	}
 	// Re-bind ownership to the card owner. A zero caller is allowed (the authless
 	// transcode delivery routes — HLS master.m3u8 / segment — treat the session
@@ -868,15 +1134,13 @@ func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string,
 		slog.WarnContext(ctx, "transcode reconstruct ownership rejected", "component", "playback",
 			"session", sessionID, "playback_session_id", sessionID,
 			"request_user", requestUserID, "card_user", card.UserID)
-		return nil
+		return nil, nil, false
 	}
 
 	// An empty PlayMethod is a card written before direct/remux were
 	// reconstructable; treat it as a transcode (the only kind then persisted).
 	method := card.PlayMethod
-	if card.isJellyfinHLSRemux() {
-		method = PlayRemux
-	} else if method == "" || method == playMethodCopyFMP4V1 {
+	if method == "" || method == playMethodCopyFMP4V1 {
 		method = PlayTranscode
 	}
 
@@ -884,12 +1148,7 @@ func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string,
 	if deferToneMapConfirmation && method == PlayTranscode {
 		toneMapMode = ""
 	}
-	if m.RestoreReconstructedClient != nil && card.ClientName == "" && card.ClientUserAgent == "" && card.DeviceID == "" {
-		m.RestoreReconstructedClient(ctx, &card)
-	}
 	s := &Session{
-		PreparingParty:                card.PreparingParty,
-		IsPaused:                      card.PreparingParty,
 		ID:                            card.SessionID,
 		UserID:                        card.UserID,
 		ProfileID:                     card.ProfileID,
@@ -906,8 +1165,6 @@ func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string,
 		RoutingExecutionNodeID:        card.RoutingExecutionNodeID,
 		RoutingEgress:                 card.RoutingEgress,
 		RoutingEgressNodeID:           card.RoutingEgressNodeID,
-		MediaTransport:                card.MediaTransport,
-		PathGeneration:                card.PathGeneration,
 		AudioTrackIndex:               card.AudioTrackIndex,
 		TranscodeAudio:                card.TranscodeAudio,
 		RemuxDVMode:                   card.RemuxDVMode,
@@ -923,18 +1180,13 @@ func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string,
 		ToneMapMode:                   toneMapMode,
 		// Client metadata survives the restart so the admin views keep the
 		// client label and Jellyfin identification for the session's lifetime.
-		ClientName:       clientmetadata.NormalizeName(card.ClientName),
+		ClientName:       normalizeClientMetadataValue(card.ClientName, 128),
 		ClientVersion:    normalizeClientMetadataValue(card.ClientVersion, 64),
 		ClientBuild:      normalizeClientMetadataValue(card.ClientBuild, 64),
 		ClientChannel:    normalizeClientMetadataValue(card.ClientChannel, 32),
 		ClientUserAgent:  normalizeClientMetadataValue(card.ClientUserAgent, 512),
 		DeviceID:         normalizeClientMetadataValue(card.DeviceID, 128),
-		DevicePlatform:   normalizeClientMetadataValue(card.DevicePlatform, 40),
-		Origin:           storedPlayOrigin(card.Origin),
 		IsJellyfinCompat: card.IsJellyfinCompat,
-		// So do the reasons the admin views give for the adaptation.
-		AdaptationReasons: NormalizeAdaptationReasons(card.AdaptationReasons),
-		Subtitle:          card.Subtitle,
 		// The card carries no address; the media request rebuilding the
 		// session comes from the viewer's player.
 		ClientIP: clientip.FromContext(ctx),
@@ -949,10 +1201,9 @@ func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string,
 		RequestedMediaFileID:       card.RequestedMediaFileID,
 		DisableProgressPersistence: card.DisableProgressPersistence,
 	}
-	if card.VideoStreamCopy() {
-		// A copy applies neither target; the card keeps them only to match and
-		// rebuild the negotiated stream, so the admin views must not show them.
-		s.TargetResolution, s.TargetBitrateKbps = "", 0
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(card.InputPath)), "virtual://") {
+		s.VirtualSourceURI = card.InputPath
+		s.VirtualSourceOwnerInstallationID = card.VirtualSourceOwnerInstallationID
 	}
 	if card.IsTranscodeRecipe() {
 		s.OutputContainer = HLSOutputContainer(card.TranscodeOpts("", "", nil))
@@ -960,46 +1211,38 @@ func (m *TranscodeManager) rebuiltSession(ctx context.Context, sessionID string,
 	} else if method == PlayRemux {
 		s.OutputContainer, s.OutputProtocol = OutputContainerFMP4, OutputProtocolHTTP
 	}
-	if m.RestoreReconstructedWatch != nil {
-		if watch, ok := m.RestoreReconstructedWatch(ctx, sessionID); ok {
-			s.Watch = watch
-		}
-	}
-	if shared, ok := m.Sessions.(interface {
-		SharedProgressAt(ctx context.Context, sessionID string) time.Time
-	}); ok {
-		s.LastPlaybackAt = shared.SharedProgressAt(ctx, sessionID)
-	}
-	return s
-}
-
-// registerReconstructedSession enforces the same per-user concurrency caps a
-// fresh StartSession would, so a replayed token cannot reconstruct past the
-// user's limit. Reconstructing the user's own surviving sessions still succeeds
-// up to the cap; only the over-cap replay is rejected, with its admission error.
-func (m *TranscodeManager) registerReconstructedSession(ctx context.Context, s *Session) (*Session, error) {
+	// Enforce the same per-user concurrency caps a fresh StartSession would, so a
+	// replayed token cannot reconstruct past the user's limit. Reconstructing the
+	// user's own surviving sessions still succeeds up to the cap; only the over-cap
+	// replay is rejected.
 	session, err := m.Sessions.RegisterReconstructedWithLimits(ctx, s)
-	if err == nil {
-		return session, nil
+	if err != nil {
+		// Admission denials must still refuse: a replayed token cannot reconstruct
+		// past a current cap or after transcoding has been disabled for the user.
+		if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) || errors.Is(err, ErrTranscodingDisabled) || errors.Is(err, ErrAudioTranscodingDisabled) {
+			slog.WarnContext(ctx, "playback session reconstruct refused by admission policy", "component", "playback",
+				"session", sessionID, "playback_session_id", sessionID,
+				"user", card.UserID, "method", method, "error", err)
+			return nil, nil, false
+		}
+		// Otherwise the limit provider itself could not be evaluated (e.g. a
+		// transient Postgres error during a post-restart reconstruct wave). Fail
+		// open and admit the session WITHOUT the limit gate: denying here would
+		// collapse a recoverable dependency error into a permanent 404 and stop
+		// playback for a user who is within their limits. The cap will re-apply on
+		// the next fresh StartSession once the provider recovers.
+		slog.WarnContext(ctx, "playback session reconstruct admitting despite unevaluated limits (degraded; limit provider unavailable)", "component", "playback",
+			"session", sessionID, "playback_session_id", sessionID,
+			"user", card.UserID, "method", method, "error", err)
+		session = m.Sessions.RegisterReconstructed(s)
 	}
-	// Admission denials must still refuse: a replayed token cannot reconstruct
-	// past a current cap or after transcoding has been disabled for the user.
-	if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) || errors.Is(err, ErrTranscodingDisabled) || errors.Is(err, ErrAudioTranscodingDisabled) {
-		slog.WarnContext(ctx, "playback session reconstruct refused by admission policy", "component", "playback",
-			"session", s.ID, "playback_session_id", s.ID,
-			"user", s.UserID, "method", s.PlayMethod, "error", err)
-		return nil, err
+	slog.InfoContext(ctx, "playback session reconstructed from recipe card", "component", "playback",
+		"session", sessionID, "playback_session_id", sessionID, "user", card.UserID, "method", method)
+	var inserted *Session
+	if session == s {
+		inserted = s
 	}
-	// Otherwise the limit provider itself could not be evaluated (e.g. a
-	// transient Postgres error during a post-restart reconstruct wave). Fail
-	// open and admit the session WITHOUT the limit gate: denying here would
-	// collapse a recoverable dependency error into a permanent 404 and stop
-	// playback for a user who is within their limits. The cap will re-apply on
-	// the next fresh StartSession once the provider recovers.
-	slog.WarnContext(ctx, "playback session reconstruct admitting despite unevaluated limits (degraded; limit provider unavailable)", "component", "playback",
-		"session", s.ID, "playback_session_id", s.ID,
-		"user", s.UserID, "method", s.PlayMethod, "error", err)
-	return m.Sessions.RegisterReconstructed(s), nil
+	return session, inserted, true
 }
 
 // ReconstructTranscode rebuilds the in-memory TranscodeSession (and, if
@@ -1027,11 +1270,9 @@ func (m *TranscodeManager) registerReconstructedSession(ctx context.Context, s *
 // affinity, each front-end that misses the in-memory session will reconstruct its
 // OWN local ffmpeg — a split-brain with divergent segment dirs. Integrated
 // transcode is therefore only safe single-front-end or with session affinity at
-// the load balancer. Remote transcode-node sessions are served by relaying to
-// their node. A front-end whose own copy of the session is stale (another
-// front-end replanned it onto a node) can still reach this with the node's
-// card, so a card with a TranscodeNodeURL is refused here rather than started
-// locally.
+// the load balancer. Remote transcode-node sessions are unaffected: their
+// non-empty TranscodeNodeURL routes every front-end to the same ffmpeg via the
+// proxy path, so ReconstructTranscode is never reached for them.
 //
 // This constraint is currently documented, not enforced: a robust fix needs a
 // per-session owning-instance claim in a store shared across front-ends (e.g.
@@ -1063,16 +1304,6 @@ func (m *TranscodeManager) ReconstructTranscodeWithError(ctx context.Context, se
 	// directly so we never enter single-flight only to discard a duplicate.
 	if existing := m.GetTranscodeSession(sessionID); existing != nil {
 		return existing, nil
-	}
-	// A card whose committed route runs on a node is served by relaying to that
-	// node, never by an FFmpeg on this server. Without session affinity a
-	// replica can hold a stale copy of a session that another replica replanned
-	// onto a node, and must not start a second, local encode for it (#4601).
-	// Moving a transcode here clears the node from the card before calling.
-	if card.TranscodeNodeURL != "" {
-		slog.WarnContext(ctx, "refusing to rebuild a node transcode on this server", "component", "playback",
-			"session", sessionID, "playback_session_id", sessionID, "requested_segment", requestedSegment)
-		return nil, nil
 	}
 
 	v, err, _ := m.reconstructGroup.Do(sessionID, func() (interface{}, error) {
@@ -1138,12 +1369,36 @@ func (m *TranscodeManager) doReconstructTranscode(ctx context.Context, sessionID
 	// not a fresh generation: restore the conservative manifest lead so recovery
 	// never exposes a hardware encoder after only one fragment.
 	opts.FastStart = false
+	opts.OnDemuxFailure = m.OnDemuxFailure
+	opts.OnSourceRejected = m.OnSourceRejected
+
+	if m.ResolveInput != nil {
+		resolved, cleanup, err := m.ResolveInput(ctx, card.MediaFileID, card.VirtualSourceOwnerInstallationID, card.UserID, card.ProfileID, opts.InputPath)
+		if err != nil {
+			slog.ErrorContext(ctx, "reconstruct transcode input resolution failed", "component", "playback", "error", err, "session", sessionID, "playback_session_id", sessionID)
+			return nil, err
+		}
+		if resolved != "" {
+			opts.CanonicalInputPath = opts.InputPath
+			opts.InputPath = resolved
+			opts.InputCleanup = cleanup
+			canonicalPath := opts.CanonicalInputPath
+			opts.RefreshInput = func(refreshCtx context.Context) (string, func(), error) {
+				return m.ResolveInput(refreshCtx, card.MediaFileID, card.VirtualSourceOwnerInstallationID, card.UserID, card.ProfileID, canonicalPath)
+			}
+		}
+	}
+	inputTransferred := false
+	defer func() {
+		if !inputTransferred && opts.InputCleanup != nil {
+			opts.InputCleanup()
+		}
+	}()
 	// Re-resolve environment-specific encode knobs from current config so an
 	// operator config change applies to reconstructed sessions too.
 	opts.HWAccel = cfg.HWAccel
 	opts.HWDevice = cfg.HWDevice
 	opts.SegmentRetentionSeconds = cfg.SegmentRetentionSeconds
-	opts.TranscodePreset = NormalizeTranscodePreset(opts.TranscodePreset)
 
 	// Serialize before taking a global pacing slot. A reconstruct stalled behind
 	// another start for this session must not consume capacity needed by unrelated
@@ -1162,15 +1417,12 @@ func (m *TranscodeManager) doReconstructTranscode(ctx context.Context, sessionID
 		return nil, ctx.Err()
 	}
 	defer slotRelease()
-	// Past admission the rebuild serves every request waiting on it, so its
-	// probes and its start must not end with the request that triggered it.
-	rebuildCtx := context.WithoutCancel(ctx)
 	var toneMapErr error
 	resolveToneMapExecutor := m.resolveToneMapExecutor
 	if resolveToneMapExecutor == nil {
 		resolveToneMapExecutor = ResolveToneMapExecutor
 	}
-	opts, toneMapErr = resolveToneMapExecutor(rebuildCtx, opts)
+	opts, toneMapErr = resolveToneMapExecutor(ctx, opts)
 	if toneMapErr != nil {
 		slog.ErrorContext(ctx, "reconstruct tone-map recipe unavailable", "component", "playback", "error", toneMapErr,
 			"session", sessionID, "playback_session_id", sessionID)
@@ -1198,13 +1450,14 @@ func (m *TranscodeManager) doReconstructTranscode(ctx context.Context, sessionID
 	}
 	// Under hw_accel=auto a reconstruct walks the same safer paths as a fresh
 	// start, keeping a slow process rather than duplicating it. Every other
-	// recipe starts once, and only one that decodes on the GPU is waited on,
-	// so a decoder that rejects the source can move to CPU decoding.
-	transcodeSession, err := StartReconstructTranscode(rebuildCtx, newPipeline(rebuildCtx, opts), TranscodeStartup{Start: startTranscode})
+	// recipe starts once without waiting, as segment requests already wait for
+	// a reconstructed process.
+	transcodeSession, err := StartReconstructTranscode(ctx, newPipeline(ctx, opts), TranscodeStartup{Start: startTranscode})
 	if err != nil {
 		slog.ErrorContext(ctx, "reconstruct transcode start failed", "component", "playback", "error", err, "session", sessionID, "playback_session_id", sessionID)
 		return nil, err
 	}
+	inputTransferred = true
 
 	// Register under the map lock. The lifecycle lock guarantees no other path
 	// registered since the re-check above; the existing-check is kept as defensive
@@ -1234,35 +1487,14 @@ func (m *TranscodeManager) doReconstructTranscode(ctx context.Context, sessionID
 		m.MonitorLocalTranscodeExit(sessionID, transcodeSession)
 	})
 
-	m.StartInitialThrottler(ctx, transcodeSession)
+	if m.StartThrottler != nil {
+		m.StartThrottler(ctx, transcodeSession)
+	}
 	m.MonitorLocalTranscodeExit(sessionID, transcodeSession)
 	slog.InfoContext(ctx, "transcode process reconstructed from recipe card", "component", "playback",
 		"session", sessionID, "playback_session_id", sessionID,
 		"requested_segment", requestedSegment, "start_segment_number", opts.StartSegmentNumber)
 	return transcodeSession, nil
-}
-
-// initialThrottleSettingsTimeout bounds the settings read behind a transcode's
-// first throttler start. A rebuild holds the session lifecycle lock and a
-// reconstruct slot across that read, so a stalled database must not keep them.
-const initialThrottleSettingsTimeout = 5 * time.Second
-
-// StartInitialThrottler starts the throttler for a transcode that was just
-// started or rebuilt. The transcode outlives the request that asked for it, so
-// the settings read is detached from that request and bounded instead. A
-// restart hook calls StartThrottler with the context Restart gives it, which
-// ends when the session closes or restartHookTimeout passes.
-func (m *TranscodeManager) StartInitialThrottler(ctx context.Context, ts *TranscodeSession) {
-	if m.StartThrottler == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), initialThrottleSettingsTimeout)
-	defer cancel()
-	m.StartThrottler(ctx, ts)
-	if ctx.Err() != nil {
-		slog.WarnContext(ctx, "transcode throttle settings read timed out; the transcode may run unthrottled until its next restart",
-			"component", "playback", "playback_session_id", ts.Opts().SessionID, "timeout", initialThrottleSettingsTimeout)
-	}
 }
 
 func reconstructionOutputDir(root, sessionID, signedSubdir string) string {
@@ -1277,12 +1509,8 @@ func reconstructionOutputDir(root, sessionID, signedSubdir string) string {
 }
 
 // MonitorLocalTranscodeExit watches a local ffmpeg process and, on an error exit,
-// drops the dead transcode (see closeCrashedTranscode). The playback session
-// stays: the client's next segment request or replan rebuilds the transcode at
-// its position, and a client that never returns lets the session expire.
+// invokes OnFFmpegCrash so the embedding handler tears down the playback session.
 // A clean exit (no error) leaves the segments servable until the client stops.
-// A failure the session answers by restarting on CPU decode is restarted here
-// instead (see restartCrashedOnCPUDecode).
 func (m *TranscodeManager) MonitorLocalTranscodeExit(sessionID string, session *TranscodeSession) {
 	if m == nil || sessionID == "" || session == nil {
 		return
@@ -1303,86 +1531,66 @@ func (m *TranscodeManager) MonitorLocalTranscodeExit(sessionID string, session *
 		if current != session {
 			return
 		}
+		if session.IsRunning() {
+			return
+		}
+		// The session stopped this process itself. A decode-verdict reap, a
+		// restart, or a close cancels the process context, so the exit looks like
+		// an error but is not worker loss. Reading the cancellation is the same
+		// distinction the manifest path makes (see processCanceled in transcode.go):
+		// reaping a rejected generation precedes the software-decode replacement,
+		// and tearing the playback session down while that replacement is still
+		// being prepared would answer the client's recovery with session_not_found.
+		if session.processCanceledBySession() {
+			return
+		}
+
 		// When ffmpeg exits cleanly (no error), the segments are fully written and
 		// should remain servable until the client stops the session. This is
 		// critical for copy-mode where ffmpeg finishes writing all content much
-		// faster than real-time playback. Only drop the transcode on error exits.
-		//
-		// Both facts come from one read: a segment request can restart the
-		// transcode between separate reads, and its replacement must not be
-		// dropped for the crash it recovered from.
-		crashed, restartsOnCPU := session.crashState()
-		if !crashed {
-			return
-		}
-		if restartsOnCPU && m.restartCrashedOnCPUDecode(sessionID, session) {
+		// faster than real-time playback. Only tear down the session on error exits.
+		if session.WaitError() == nil {
 			return
 		}
 
-		m.closeCrashedTranscode(sessionID, session, restartsOnCPU)
+		// A GPU-composited subtitle path that failed at runtime falls back to CPU
+		// subtitles in the same session instead of ending it: the viewer is
+		// mid-playback, and a reconstructed session would re-probe the same GPU
+		// filter and fail again. classifyGenerationFailure matches the active
+		// filter from the stderr filter context.
+		if err := classifyGenerationFailure(session.WaitError(), session.opts, session.stderr.String()); errors.Is(err, ErrGPUCompositeFailed) {
+			session.mu.Lock()
+			session.opts.gpuCompositeFailed = true
+			session.opts.gpuTextSubtitleState = gpuTextSubtitleDisabled
+			session.mu.Unlock()
+			if _, _, restartErr := session.RestartSegment(context.Background(), session.LastRequestedSegment()); restartErr == nil {
+				return
+			} else {
+				slog.WarnContext(context.Background(), "CPU-subtitle fallback restart failed; tearing down the transcode",
+					"component", "playback", "playback_session_id", sessionID, "error", restartErr)
+			}
+		}
+
+		// ffmpeg crash — tear the session down; a client holding a valid token can
+		// reconstruct it on the next request. Pass the dead session so teardown is a
+		// compare-and-delete: a reconstruct that registered a successor under this id
+		// between the current!=session check above and teardown must not be killed.
+		if m.OnFFmpegCrash != nil {
+			m.OnFFmpegCrash(context.Background(), sessionID, session)
+		}
 	}()
-}
-
-// closeCrashedTranscode frees what a crashed local transcode holds (its output
-// directory, device reservation and transcode map entry) and leaves its
-// playback session to the client (#5336). It runs under the session lifecycle
-// lock that restarts and rebuilds hold, and only while session is still the
-// registered transcode and still crashed (a failed restart counts): a segment
-// request that restarted it, even one whose FFmpeg has since finished cleanly,
-// or registered a successor in the meantime keeps what it started.
-// sawCPUFallback reports whether the crash this monitor saw qualified for the
-// CPU-decode fallback. When it did not and the session's crash now does, a
-// restart crashed in the meantime; its own monitor answers that crash with
-// the fallback, so this cleanup leaves it.
-func (m *TranscodeManager) closeCrashedTranscode(sessionID string, session *TranscodeSession, sawCPUFallback bool) {
-	unlock := m.LockSessionLifecycle(sessionID)
-	defer unlock()
-	crashed, restartsOnCPU := session.crashState()
-	if !crashed || (restartsOnCPU && !sawCPUFallback) {
-		return
-	}
-	m.CloseTranscodeSessionIf(sessionID, session, "")
-}
-
-// restartCrashedOnCPUDecode restarts a crashed session whose restart moves it
-// to CPU decode and reports whether it should stay registered. Tearing it down
-// would let the client reconstruct it on GPU decode, which fails at the same
-// frame, and a stream whose playlist lists only produced segments never asks
-// for the missing one.
-func (m *TranscodeManager) restartCrashedOnCPUDecode(sessionID string, session *TranscodeSession) bool {
-	ctx := context.Background()
-	keep := true
-	err := m.restartSessionLocked(sessionID, session, func() error {
-		crashed, restartsOnCPU := session.crashState()
-		if !restartsOnCPU {
-			// A segment request restarted it while this waited for the lock.
-			// Keep it unless that restart failed as well.
-			keep = !crashed
-			return nil
-		}
-		// Resume at the client's position, as a segment request would, so the
-		// pruner and throttler keep a true view of it. Segments FFmpeg had
-		// produced beyond that point are encoded again.
-		_, _, err := session.RestartSegment(ctx, session.LastRequestedSegment())
-		return err
-	})
-	if errors.Is(err, ErrSessionSuperseded) {
-		return true
-	}
-	if err != nil {
-		slog.WarnContext(ctx, "restarting a crashed transcode with CPU decoding failed; tearing it down",
-			"component", "playback",
-			"playback_session_id", sessionID,
-			"error", err,
-		)
-		return false
-	}
-	return keep
 }
 
 // CloseTranscodeSession stops a transcode session. If transcodeNodeURL is
 // non-empty, sends DELETE to the remote transcode node. Otherwise closes the
 // local session.
+//
+// A concurrent restart's cancel→respawn critical section is protected by a
+// liveness predicate the manager installs around Restart (see
+// restartSessionLocked): the restart re-checks that this session is still the
+// live mapped one before and after spawning, so a stop that unregisters it
+// during the window cannot leave the replacement ffmpeg running. The close
+// itself therefore needs no lifecycle lock — several stop paths already hold it.
 //
 // Under token-carried reconstruction there is no durable card to drop: a stopped
 // session simply stops being served, and its segment dir is reaped by the
@@ -1390,16 +1598,200 @@ func (m *TranscodeManager) restartCrashedOnCPUDecode(sessionID string, session *
 // (see CleanupOrphanedTranscodes). A remote node fences the stopped transport
 // for the token lifetime, so its still-valid tokens cannot rebuild it there.
 func (m *TranscodeManager) CloseTranscodeSession(sessionID, transcodeNodeURL string) {
+	m.closeTranscodeSessionLocal(sessionID)
+	m.StopRemoteTranscode(sessionID, transcodeNodeURL)
+}
+
+// closeTranscodeSessionLocal removes and closes the local runtime and retained
+// generation for sessionID.
+func (m *TranscodeManager) closeTranscodeSessionLocal(sessionID string) {
 	// Clean up local session if one exists (defensive).
 	m.transcodeMu.Lock()
 	session := m.transcodes[sessionID]
 	delete(m.transcodes, sessionID)
+	retained := m.retired[sessionID]
+	delete(m.retired, sessionID)
+	stopRetainedTimerLocked(retained)
+	reaped := retained == nil || claimRetainedReapedLocked(retained)
 	m.transcodeMu.Unlock()
 	if session != nil {
 		_ = session.Close()
 	}
+	if reaped && retained != nil && retained.Session != nil {
+		_ = retained.Session.Close()
+	}
+}
 
-	m.StopRemoteTranscode(sessionID, transcodeNodeURL)
+// RetainedGeneration is a displaced local transcode generation kept servable
+// for a bounded overlap window after a same-session replan publishes its
+// successor. The predecessor's process is stopped but its output directory is
+// left in place, so manifest/segment requests landing before the client adopts
+// the new playlist are served from already-produced bytes instead of 503.
+type RetainedGeneration struct {
+	Session   *TranscodeSession
+	ExpiresAt time.Time
+	// reaped is closed exactly once by whichever path (timer, read, close, or
+	// shutdown) wins the entry. Every path Closes the session outside the map
+	// lock, and time.AfterFunc may already be running when another path wins
+	// the entry (Stop does not wait for a running callback), so the loser must
+	// skip its Close rather than double-closing the session. Guarded by
+	// transcodeMu.
+	reaped chan struct{}
+	// timer reaps the entry at ExpiresAt even when no serve request ever reads
+	// it. Read-time reaping alone would leave a displaced directory pinned past
+	// its window when a switch is lost before a successor is registered (for
+	// example the switching worker dying between retire and publish), until the
+	// coarse orphan sweep hours later. Guarded by transcodeMu.
+	timer *time.Timer
+}
+
+// RetainedGenerationRetention bounds how long a displaced generation stays
+// servable. It covers the client's playlist-reload latency after a track or
+// version switch without pinning a stale directory indefinitely.
+const RetainedGenerationRetention = 30 * time.Second
+
+// RetireTranscodeSessionPredecessor displaces the predecessor without deleting
+// its output directory and keeps it servable for the bounded overlap. The
+// previous generation's process is stopped immediately (CloseProcess) so it
+// cannot compete for CPU; only its files are retained. A nil or already-retired
+// predecessor is a no-op. When retention is non-positive the predecessor is
+// closed outright, restoring the pre-overlap behavior.
+func (m *TranscodeManager) RetireTranscodeSessionPredecessor(sessionID string, predecessor *TranscodeSession, retention time.Duration) {
+	if m == nil || sessionID == "" || predecessor == nil {
+		return
+	}
+	if retention <= 0 {
+		_ = predecessor.Close()
+		return
+	}
+	// Stop the process but leave the output directory for the overlap window.
+	// This stop must NOT advance the generation: a retained predecessor has to
+	// keep matching the exact sgen token its in-flight playlist was minted with,
+	// or every one-behind segment request is refused with 412 and the client
+	// loops on a dead URL (the switchover regression). CloseProcess would bump
+	// the generation and break that match.
+	_ = predecessor.CloseProcessRetained()
+	m.transcodeMu.Lock()
+	if m.shuttingDown {
+		m.transcodeMu.Unlock()
+		_ = predecessor.Close()
+		return
+	}
+	if m.retired == nil {
+		m.retired = make(map[string]*RetainedGeneration)
+	}
+	// Replace any prior retained generation: only the most recently displaced
+	// bytes can still match the client's in-flight playlist. Its timer is
+	// stopped so a replaced entry cannot fire later. Its reaped channel is
+	// claimed here, so a timer already running when this replacement wins
+	// cannot double-close the displaced session. The entry is swapped under
+	// the same lock acquisition that claimed the prior, so a racing timer
+	// that already passed its map check finds neither entry and reaps
+	// nothing.
+	if prior := m.retired[sessionID]; prior != nil {
+		stopRetainedTimerLocked(prior)
+		reaped := claimRetainedReapedLocked(prior)
+		delete(m.retired, sessionID)
+		if reaped && prior.Session != nil && prior.Session != predecessor {
+			m.transcodeMu.Unlock()
+			_ = prior.Session.Close()
+			m.transcodeMu.Lock()
+		}
+	}
+	entry := &RetainedGeneration{Session: predecessor, ExpiresAt: time.Now().Add(retention), reaped: make(chan struct{})}
+	m.retired[sessionID] = entry
+	// Reap at expiry even if no serve request ever reads the entry, so a switch
+	// lost before its successor is published cannot pin the directory past the
+	// bounded window.
+	entry.timer = time.AfterFunc(retention, func() {
+		m.reapRetainedIfCurrent(sessionID, entry)
+	})
+	m.transcodeMu.Unlock()
+}
+
+// reapRetainedIfCurrent removes and closes a retained generation only while the
+// map still holds this exact entry, so a replacement or an earlier read that
+// already reaped it is left untouched. It is the timer-driven counterpart of
+// the read-time reap in GetRetainedTranscodeSession. The entry's reaped channel
+// fences the Close against a racing read: time.AfterFunc may already be running
+// when a read wins the entry, and Stop does not wait for it, so the loser must
+// skip its Close rather than double-closing the session.
+func (m *TranscodeManager) reapRetainedIfCurrent(sessionID string, entry *RetainedGeneration) {
+	if m == nil || entry == nil {
+		return
+	}
+	m.transcodeMu.Lock()
+	if m.retired[sessionID] != entry {
+		m.transcodeMu.Unlock()
+		return
+	}
+	delete(m.retired, sessionID)
+	reaped := claimRetainedReapedLocked(entry)
+	m.transcodeMu.Unlock()
+	if !reaped {
+		return
+	}
+	if entry.Session != nil {
+		_ = entry.Session.Close()
+	}
+}
+
+// stopRetainedTimerLocked stops an entry's expiry timer. Callers already hold
+// transcodeMu; the AfterFunc callback only ever takes the lock, so stopping
+// under it cannot deadlock (Stop does not wait for a running callback).
+func stopRetainedTimerLocked(entry *RetainedGeneration) {
+	if entry != nil && entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
+}
+
+// claimRetainedReapedLocked closes the entry's reaped channel iff this path is
+// the first to reap it, reporting whether the caller owns the Close. Callers
+// already hold transcodeMu.
+func claimRetainedReapedLocked(entry *RetainedGeneration) bool {
+	if entry.reaped == nil {
+		entry.reaped = make(chan struct{})
+		close(entry.reaped)
+		return true
+	}
+	select {
+	case <-entry.reaped:
+		return false
+	default:
+		close(entry.reaped)
+		return true
+	}
+}
+
+// GetRetainedTranscodeSession returns a displaced generation still inside its
+// overlap window, or nil. It reaps an expired entry (deleting its output dir)
+// on read; the entry's own timer reaps it out-of-band when no read arrives.
+// The reaped channel fences the Close against a racing timer (see
+// reapRetainedIfCurrent).
+func (m *TranscodeManager) GetRetainedTranscodeSession(sessionID string) *TranscodeSession {
+	if m == nil {
+		return nil
+	}
+	m.transcodeMu.Lock()
+	entry := m.retired[sessionID]
+	if entry == nil {
+		m.transcodeMu.Unlock()
+		return nil
+	}
+	if !time.Now().Before(entry.ExpiresAt) {
+		delete(m.retired, sessionID)
+		stopRetainedTimerLocked(entry)
+		reaped := claimRetainedReapedLocked(entry)
+		m.transcodeMu.Unlock()
+		if reaped && entry.Session != nil {
+			_ = entry.Session.Close()
+		}
+		return nil
+	}
+	session := entry.Session
+	m.transcodeMu.Unlock()
+	return session
 }
 
 // StartShutdownCleanup closes every local transcode when ctx is canceled and
@@ -1418,14 +1810,24 @@ func (m *TranscodeManager) StartShutdownCleanup(ctx context.Context) <-chan stru
 		m.shuttingDown = true
 		transcodes := m.transcodes
 		m.transcodes = make(map[string]*TranscodeSession)
+		retired := m.retired
+		m.retired = make(map[string]*RetainedGeneration)
+		reaped := make([]*RetainedGeneration, 0, len(retired))
+		for _, entry := range retired {
+			stopRetainedTimerLocked(entry)
+			if entry != nil && claimRetainedReapedLocked(entry) {
+				reaped = append(reaped, entry)
+			}
+		}
 		m.transcodeMu.Unlock()
-		// Close without the lifecycle lock. A restart holds that lock through
-		// its restart hook, which can block on the FFmpeg context only Close
-		// cancels. Close itself waits for a restart in flight, and none starts
-		// after it: the session is gone from the map and refuses restarts.
 		for _, session := range transcodes {
 			if session != nil {
 				_ = session.Close()
+			}
+		}
+		for _, entry := range reaped {
+			if entry.Session != nil {
+				_ = entry.Session.Close()
 			}
 		}
 	}()
@@ -1446,8 +1848,8 @@ func (m *TranscodeManager) StartShutdownCleanup(ctx context.Context) <-chan stru
 // Returns true iff the live entry still matched expected and was torn down;
 // false iff a different (successor) or nil session held the slot and was left
 // untouched. Callers MUST treat this return as the authoritative gate for any
-// further teardown of what the expected transcode served: when it is false, a
-// successor owns the id and must not be disturbed.
+// further teardown (e.g. stopping the upstream playback session): when it is
+// false, a successor owns the id and must not be disturbed.
 func (m *TranscodeManager) CloseTranscodeSessionIf(sessionID string, expected *TranscodeSession, transcodeNodeURL string) bool {
 	m.transcodeMu.Lock()
 	current := m.transcodes[sessionID]
@@ -1466,50 +1868,23 @@ func (m *TranscodeManager) CloseTranscodeSessionIf(sessionID string, expected *T
 	return true
 }
 
-// CloseTranscodeSessionIfSessionGone is for a start or rebuild that may have
-// registered expected after its playback session ended: whatever removed the
-// session closed the transcode first and found none. It reports whether
-// hasSession found no session for sessionID, and in that case tears down
-// expected if it is still the registered transcode.
-//
-// hasSession is read under the transcode map lock, which a request also takes
-// to adopt a registered transcode after it has registered the session again.
-// So either that request registered the session before this read, which then
-// finds it, or it reads the map after the removal and starts its own
-// transcode. A check followed by CloseTranscodeSessionIf would close a
-// transcode adopted in between.
-//
-// The close removes the output directory, so it runs under the session
-// lifecycle lock, which a start or rebuild holds before it writes there. The
-// caller must not hold that lock, and hasSession must not call into the
-// manager.
-func (m *TranscodeManager) CloseTranscodeSessionIfSessionGone(sessionID string, expected *TranscodeSession, hasSession func() bool) bool {
-	// The usual case takes no lock: the session is there.
-	if hasSession() {
-		return false
-	}
-	unlock := m.LockSessionLifecycle(sessionID)
-	defer unlock()
-	return m.CloseTranscodeSessionIfSessionGoneLocked(sessionID, expected, hasSession)
-}
-
-// CloseTranscodeSessionIfSessionGoneLocked is CloseTranscodeSessionIfSessionGone
-// for a caller that already holds sessionID's lifecycle lock, such as a start
-// publishing its transcode.
-func (m *TranscodeManager) CloseTranscodeSessionIfSessionGoneLocked(sessionID string, expected *TranscodeSession, hasSession func() bool) bool {
+// CloseTranscodeSessionIfLocked is CloseTranscodeSessionIf for callers that
+// already own the session lifecycle lock.
+func (m *TranscodeManager) CloseTranscodeSessionIfLocked(sessionID string, expected *TranscodeSession, transcodeNodeURL string) bool {
 	m.transcodeMu.Lock()
-	if hasSession() {
+	current := m.transcodes[sessionID]
+	if current != expected {
+		// A successor (or an already-completed close) holds the slot; leave it.
 		m.transcodeMu.Unlock()
 		return false
 	}
-	registered := expected != nil && m.transcodes[sessionID] == expected
-	if registered {
-		delete(m.transcodes, sessionID)
-	}
+	delete(m.transcodes, sessionID)
 	m.transcodeMu.Unlock()
-	if registered {
+	if expected != nil {
 		_ = expected.Close()
 	}
+
+	m.StopRemoteTranscode(sessionID, transcodeNodeURL)
 	return true
 }
 
@@ -1524,8 +1899,7 @@ var remoteTranscodeControlClient = func() *http.Client {
 	}
 	transport := base.Clone()
 	transport.DialContext = nodepool.NodeDialContext()
-	transport.MaxIdleConnsPerHost = 32
-	return &http.Client{Transport: transport, CheckRedirect: nodepool.RefuseRedirects}
+	return &http.Client{Transport: transport}
 }()
 
 // remoteOutputBoundTimeout bounds the output-bound read a replan makes. The
@@ -1546,7 +1920,9 @@ func (m *TranscodeManager) RemoteOutputBound(ctx context.Context, transportID, t
 	if err != nil {
 		return false, fmt.Errorf("build output-bound read: %w", err)
 	}
-	if err := nodeauth.SignTranscode(req, transcodeNodeURL, m.nodeKeys()); err != nil {
+	// A remote node authenticates with the shared worker secret, as the
+	// delete below does; a nil keyring here refused every read.
+	if err := nodeauth.Sign(req, transcodeNodeURL, m.jwtSecret()); err != nil {
 		return false, fmt.Errorf("sign output-bound read: %w", err)
 	}
 	resp, err := telemetry.DoTrustedNode(remoteTranscodeControlClient, req, "output_bound")
@@ -1569,7 +1945,7 @@ func (m *TranscodeManager) RemoteOutputBound(ctx context.Context, transportID, t
 // deleteRemoteTranscode sends DELETE to the assigned transcode node with a
 // bounded timeout. A missing process is already canceled and therefore
 // succeeds; other transport and HTTP failures remain retryable by the caller.
-func (m *TranscodeManager) deleteRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string, fence bool, startID string) error {
+func (m *TranscodeManager) deleteRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string, fence bool) error {
 	if transcodeNodeURL == "" {
 		return nil
 	}
@@ -1581,17 +1957,13 @@ func (m *TranscodeManager) deleteRemoteTranscode(ctx context.Context, sessionID,
 
 	deleteURL := transcodeNodeURL + "/transcode/" + sessionID
 	if !fence {
-		query := url.Values{TranscodeStopFenceQueryParam: {"0"}}
-		if startID != "" {
-			query.Set(TranscodeStopStartIDQueryParam, startID)
-		}
-		deleteURL += "?" + query.Encode()
+		deleteURL += "?" + TranscodeStopFenceQueryParam + "=0"
 	}
 	req, err := http.NewRequestWithContext(deleteCtx, http.MethodDelete, deleteURL, nil)
 	if err != nil {
 		return fmt.Errorf("build remote transcode delete request: %w", err)
 	}
-	if err := nodeauth.SignTranscode(req, transcodeNodeURL, m.nodeKeys()); err != nil {
+	if err := nodeauth.Sign(req, transcodeNodeURL, m.jwtSecret()); err != nil {
 		return fmt.Errorf("sign remote transcode delete: %w", err)
 	}
 
@@ -1636,17 +2008,4 @@ func (m *TranscodeManager) CleanupOrphanedTranscodes() (int, error) {
 	m.inFlightMu.Unlock()
 
 	return CleanupOrphanedTranscodeDirs(m.runtimeConfig().TranscodeDir, active, MaxTokenTTL)
-}
-
-// ServePastEndOfStream answers a segment request past the media's end
-// (TranscodeSession.ServePastEndOfStream) and records where mediaFileID's
-// media ends (StreamEndRecorder), and reports whether it answered.
-func (m *TranscodeManager) ServePastEndOfStream(ctx context.Context, w http.ResponseWriter, session *TranscodeSession, mediaFileID int, name string, err error) bool {
-	if !session.ServePastEndOfStream(w, name, err) {
-		return false
-	}
-	if end, ok := session.LearnedStreamEnd(); ok && m != nil && m.StreamEndsFn != nil {
-		m.StreamEndsFn().Note(ctx, mediaFileID, end)
-	}
-	return true
 }

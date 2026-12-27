@@ -81,12 +81,31 @@ export async function fetchWatchDetail(
   return watchDetailFromV2(detail);
 }
 
-export function useWatchDetail(id: string | undefined, fileId?: number, libraryId?: number) {
+export function useWatchDetail(
+  id: string | undefined,
+  fileId?: number,
+  libraryId?: number,
+  options?: {
+    enabled?: boolean;
+    staleTime?: number;
+    /**
+     * Re-read interval while the caller still needs an answer. The function form
+     * receives the query, so a caller can stop polling once the payload carries
+     * what it waited for: the hook's own return value is not in scope when the
+     * options are built.
+     */
+    refetchInterval?:
+      | number
+      | false
+      | ((query: { state: { data: WatchDetail | undefined } }) => number | false);
+  },
+) {
   return useQuery({
     queryKey: itemKeys.watchDetail(id!, fileId, libraryId),
     queryFn: () => fetchWatchDetail(id!, fileId, libraryId),
-    enabled: !!id,
-    staleTime: 15_000,
+    enabled: (options?.enabled ?? true) && !!id,
+    staleTime: options?.staleTime ?? 30_000,
+    refetchInterval: options?.refetchInterval,
   });
 }
 

@@ -52,22 +52,18 @@ type SectionItemMeta struct {
 	// EpisodeAirDate (YYYY-MM-DD) and RatingTMDB reach the v2 episode card
 	// only. They stay off the item because frozen v1 responses serialize it
 	// (the admin section preview) or its rating_tmdb (section cards).
-	EpisodeAirDate  *string
-	RatingTMDB      *float64
-	SeriesID        *string
-	SeriesTitle     string
-	SeasonNumber    *int
-	EpisodeNumber   *int
-	Badges          []string
-	PositionSeconds *float64
-	DurationSeconds *float64
-	// LastFileID and FilePositionSeconds are the part last played and the
-	// position inside it, for the Jellyfin layer (see userstore.WatchProgress).
-	LastFileID          *int
-	FilePositionSeconds *float64
-	ProgressUpdatedAt   *string
-	ItemSource          string    // "in_progress" or "next_up"
-	SortTimestamp       time.Time // orders Continue Watching: progress time, or a next-up row's catalog.NextUpResult.ActivityAt
+	EpisodeAirDate    *string
+	RatingTMDB        *float64
+	SeriesID          *string
+	SeriesTitle       string
+	SeasonNumber      *int
+	EpisodeNumber     *int
+	Badges            []string
+	PositionSeconds   *float64
+	DurationSeconds   *float64
+	ProgressUpdatedAt *string
+	ItemSource        string    // "in_progress" or "next_up"
+	SortTimestamp     time.Time // orders Continue Watching: progress time, or a next-up row's catalog.NextUpResult.ActivityAt
 }
 
 const recentSeasonPremiereBadgeWindowDays = 14
@@ -137,10 +133,6 @@ type Fetcher struct {
 	// now has onto the library watchlist before the watchlist section reads
 	// it. Nil skips promotion.
 	WatchlistPromoter catalog.WatchlistPromoter
-
-	// RequestedTitles lists the requested titles the request rows show. Nil
-	// renders those rows empty.
-	RequestedTitles RequestedTitlesReader
 
 	// AdminDefaults supplies the administrator's defaults for the Next Up
 	// settings when a request carries no resolved access scope (the node's
@@ -367,12 +359,8 @@ func writeSortedInts(b *strings.Builder, values []int) {
 	}
 }
 
-// FetchOne runs one section query and returns it with items. Continue
-// Watching and its Next Up read the profile's dropped series once between
-// them, or once for the whole request when the caller installed
-// catalog.WithDroppedSeriesMemo.
+// FetchOne runs one section query and returns it with items.
 func (f *Fetcher) FetchOne(ctx context.Context, resolved ResolvedSection, libraryID *int, libraryIDs []int, userID int, profileID string, filter catalog.AccessFilter) (SectionWithItems, error) {
-	ctx = catalog.WithDroppedSeriesMemo(ctx)
 	result, err := f.fetchOne(ctx, resolved, libraryID, libraryIDs, userID, profileID, filter)
 	keepTitleKeyForOwnTitle(resolved, &result)
 	return result, err
@@ -440,30 +428,21 @@ func (f *Fetcher) fetchOne(ctx context.Context, resolved ResolvedSection, librar
 
 	var items []*models.MediaItem
 	var total int
-	var key string
-	shared := false
 	if f.isCacheableSectionType(resolved) {
 		// User-agnostic rows share one process-global entry per access scope.
-		// getOrRefreshChecked returns a defensive slice copy, so reordering or
+		// getOrRefresh returns a defensive slice copy, so reordering or
 		// truncating result.Items below (or in a caller) cannot corrupt the
 		// cached entry; the pointed-to *MediaItem must not be mutated in place
 		// (see cloneMediaItems). The per-user overlay still runs fresh in
 		// buildSectionsResponse.
-		key, shared, err = f.resolvedListKey(ctx, resolved, libraryID, libraryIDs, filter)
+		var key string
+		key, err = f.resolvedListKey(ctx, resolved, libraryID, libraryIDs, filter)
 		if err != nil {
 			return SectionWithItems{}, err
 		}
-	}
-	if shared {
-		// A shared entry is built without the viewer, so nothing read from
-		// one profile's state (a collection that turned hide_watched on after
-		// the key was read) can reach another profile through the cache.
-		// Some row queries take their library list separately from the filter.
-		// Use the same scope for the membership check and the rebuild.
-		libraryIDs = effectiveFetchLibraryIDs(libraryIDs, filter)
-		items, total, err = getOrRefreshChecked(ctx, key, f.now(), resolvedListEmptyTTL(resolved.SectionType), resolvedListStaleBound(resolved.SectionType, filter), func(loadCtx context.Context) ([]*models.MediaItem, int, error) {
-			return f.fetchSection(loadCtx, resolved, libraryID, libraryIDs, 0, "", filter)
-		}, f.staleListLibraryAccessCheck(resolved, libraryID, libraryIDs, filter))
+		items, total, err = getOrRefresh(ctx, key, f.now(), func(loadCtx context.Context) ([]*models.MediaItem, int, error) {
+			return f.fetchSection(loadCtx, resolved, libraryID, libraryIDs, userID, profileID, filter)
+		})
 	} else {
 		items, total, err = f.fetchSection(ctx, resolved, libraryID, libraryIDs, userID, profileID, filter)
 	}
@@ -596,12 +575,7 @@ func (f *Fetcher) fetchContinueWatchingSection(ctx context.Context, resolved Res
 	// Home rows show one card per series, separate or combined with next up.
 	// Callers that suppress next up want every resume point instead.
 	collapseSeries := !resolved.SuppressNextUp
-	// Only an episode belongs to a dropped series, so a row that never shows
-	// episodes (Continue Listening) skips reading the drops.
-	var dropped catalog.DroppedSeriesSet
-	if ContinueTypeMatchesItem(continueType, "episode") {
-		dropped = f.activeDroppedSeries(ctx, userID, profileID)
-	}
+	dropped := f.activeDroppedSeries(ctx, userID, profileID)
 	orderedItems, err = f.collectContinueProgressItems(ctx, store, profileID, dismissals, dropped, continueType, effectiveLibID, effectiveLibraryIDs, filter, limit, collapseSeries, orderedItems, itemMeta, completedCache,
 		func(pageLimit, offset int) ([]userstore.WatchProgress, error) {
 			entries, err := store.ListProgress(ctx, profileID, "in_progress", pageLimit, offset)
@@ -621,7 +595,7 @@ func (f *Fetcher) fetchContinueWatchingSection(ctx context.Context, resolved Res
 	// With new releases first, a series finished before all of them still
 	// leads the row when its next episode was just released, so the lookup is
 	// not bounded.
-	if combined {
+	if combined { //nolint:nestif // upstream branch nesting exceeds Vio's limit; refactor tracked separately
 		newReleasesFirst := NextUpNewReleasesFirst(ctx, store, f.AdminDefaults, profileID)
 		var since *time.Time
 		if !newReleasesFirst {
@@ -896,7 +870,6 @@ func (f *Fetcher) fetchContinueProgressItems(ctx context.Context, store userstor
 		duration := entry.DurationSeconds
 		meta.PositionSeconds = &position
 		meta.DurationSeconds = &duration
-		meta.LastFileID, meta.FilePositionSeconds = entry.LastFileID, entry.FilePositionSeconds
 		progressUpdatedAt := entry.UpdatedAt
 		meta.ProgressUpdatedAt = &progressUpdatedAt
 		meta.ItemSource = "in_progress"
@@ -1240,8 +1213,7 @@ func (f *Fetcher) nextUpDismissedEpisodeIDs(ctx context.Context, userID int, pro
 
 // FetchAll runs all section queries in parallel and returns sections with items.
 // The sections share one read of the profile's watched set, which For You and
-// Because You Watched would otherwise each make, and one of its dropped
-// series, which Continue Watching and Next Up would.
+// Because You Watched would otherwise each make.
 func (f *Fetcher) FetchAll(ctx context.Context, resolved []ResolvedSection, libraryID *int, libraryIDs []int, userID int, profileID string, filter catalog.AccessFilter) []SectionWithItems {
 	start := time.Now()
 	ctx = WithCollectionCardGate(recommendations.WithSignalMemo(catalog.WithDroppedSeriesMemo(ctx)))
@@ -1442,8 +1414,6 @@ func (f *Fetcher) fetchSection(ctx context.Context, s ResolvedSection, libraryID
 		return f.fetchProfileActivityFeed(ctx, s, libraryID, libraryIDs, userID, profileID, filter)
 	case SectionWatchlist, SectionFavorites:
 		return f.fetchPersonalListSection(ctx, s, libraryID, libraryIDs, userID, profileID, filter)
-	case SectionRequestedByYou, SectionRecentlyRequested:
-		return f.fetchRequestedSection(ctx, s, libraryID, libraryIDs, userID, profileID, filter)
 	default:
 		return nil, 0, fmt.Errorf("unsupported section type: %s", s.SectionType)
 	}
@@ -1457,7 +1427,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 		return f.fetchUserCollection(ctx, s, libraryID, libraryIDs, userID, profileID, filter, userCollID)
 	}
 
-	// Library collection path (existing behaviour).
+	// Library collection path (existing behavior).
 	if f.CollectionRepo == nil {
 		return nil, 0, fmt.Errorf("collection sections require a collection repository")
 	}
@@ -1474,8 +1444,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 	// Library collection rails are shared across profiles (see
 	// isCacheableSectionType), so only the creator's user-agnostic default
 	// sort applies here — a viewer's personal override is honored on the
-	// collection's own browse page. One that hides watched titles is read
-	// per profile instead, but still in that default sort.
+	// collection's own browse page.
 	queryAccess := collectionRailQueryAccess(filter, libraryID, libraryIDs)
 	membership, err := catalog.ResolveLibraryCollectionMembership(collection, queryAccess, catalog.LibraryCollectionRatingSelection(ctx, f.RatingSources, collection))
 	if err != nil {
@@ -1486,13 +1455,8 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 			"collection_id", collection.ID, "error", err)
 		return []*models.MediaItem{}, 0, nil
 	}
-	// A collection that hides watched titles reads the viewer's watch state,
-	// so resolvedListKey keeps its row out of the shared cache.
-	viewerAccess := queryAccess
-	viewerAccess.UserID, viewerAccess.ProfileID = userID, profileID
-	display := catalog.LibraryCollectionDisplayFor(collection, viewerAccess)
 	if membership.Live {
-		return catalog.PreviewLiveLibraryCollection(ctx, f.pool, membership, viewerAccess, display, s.ItemLimit)
+		return catalog.PreviewLiveLibraryCollection(ctx, f.pool, membership, queryAccess, s.ItemLimit)
 	}
 
 	collectionItems, err := f.CollectionRepo.ListItems(ctx, cfg.LibraryCollectionID)
@@ -1508,11 +1472,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 		contentIDs = append(contentIDs, item.MediaItemID)
 	}
 	if membership.Sort.Field != "" {
-		sortAccess := queryAccess
-		if display != "" {
-			sortAccess = viewerAccess
-		}
-		items, total, err := catalog.QueryCollectionItemsBySort(ctx, f.pool, contentIDs, membership.Sort, sortAccess, s.ItemLimit, display)
+		items, total, err := catalog.QueryCollectionItemsBySort(ctx, f.pool, contentIDs, membership.Sort, queryAccess, s.ItemLimit, "")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1522,13 +1482,6 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 	// Filter before limiting, as the sorted and live branches do: limiting
 	// first let the access filter empty the row when the first members sit
 	// in libraries the viewer can't open.
-	if display != "" {
-		// Only the members the viewer has not watched are read in full.
-		contentIDs, err = unwatchedContentIDs(ctx, f.pool, contentIDs, display, viewerAccess)
-		if err != nil {
-			return nil, 0, err
-		}
-	}
 	items, err := f.fetchItemsInListOrder(ctx, contentIDs, s.ItemLimit, libraryID, libraryIDs, filter)
 	if err != nil {
 		return nil, 0, err
@@ -1536,24 +1489,6 @@ func (f *Fetcher) fetchCollection(ctx context.Context, s ResolvedSection, librar
 	// The total of an unsorted rail is the number of cards it shows, not the
 	// collection's membership.
 	return items, len(items), nil
-}
-
-// unwatchedContentIDs keeps, in order, the content IDs display admits for the
-// viewer in access.
-func unwatchedContentIDs(ctx context.Context, pool *pgxpool.Pool, contentIDs []string, display string, access catalog.AccessFilter) ([]string, error) {
-	members := make([]*models.MediaItem, len(contentIDs))
-	for i, id := range contentIDs {
-		members[i] = &models.MediaItem{ContentID: id}
-	}
-	kept, err := catalog.FilterCollectionItemsByDisplayQuery(ctx, pool, members, display, access)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, len(kept))
-	for i, item := range kept {
-		ids[i] = item.ContentID
-	}
-	return ids, nil
 }
 
 // fetchUserCollection resolves a personal (profile-scoped) user collection.
@@ -1593,15 +1528,12 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 			return nil, 0, fmt.Errorf("parsing user collection query_definition: %w", err)
 		}
 		if strings.TrimSpace(collection.DisplayQueryDefinition) == "" {
-			// The collection's limit, or the default cap, selects its members:
-			// a row sorted by a hidden rating keeps those members and lists
-			// them by date added.
-			qd = catalog.ApplySmartCollectionItemLimit(qd.Normalize())
+			qd = qd.Normalize()
 			// Build a synthetic resolved section with the query definition as config.
 			cfgBytes, _ := json.Marshal(qd)
-			// A shown sort takes the row's size as its limit, so a collection
-			// limit below the row size has to cap the row itself.
-			itemLimit := min(s.ItemLimit, *qd.Limit)
+			// fetchFiltered replaces the query's limit with the row's, so a
+			// collection limit below the row size has to cap the row itself.
+			itemLimit := min(s.ItemLimit, *catalog.ApplySmartCollectionItemLimit(qd).Limit)
 			synth := ResolvedSection{
 				ID:          s.ID,
 				SectionType: SectionCustomFilter,
@@ -1643,16 +1575,6 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 			return nil, 0, err
 		}
 
-		// The query's own sort picked the members above. When it is by a rating
-		// clients are not shown, the row lists them by date added, as the
-		// collection's page does.
-		if ownOrder, ok := catalog.CollectionOwnOrder(catalog.RatingSelection(ctx, f.RatingSources, qd.Sort), qd.Sort, true); ok {
-			items, err = catalog.OrderCollectionItemsBySort(ctx, f.pool, items, ownOrder, viewerAccess)
-			if err != nil {
-				return nil, 0, err
-			}
-		}
-
 		items, total := limitUserCollectionSectionItems(items, s.ItemLimit)
 		return items, total, nil
 	}
@@ -1681,8 +1603,7 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 	// A configured default is executed together with the display filter and
 	// rail limit. Querying before hydration avoids loading an entire large
 	// collection merely to render a bounded home rail.
-	defaultSort, hasDefault := catalog.ParseCollectionDefaultSort([]byte(collection.SortConfig), true)
-	if qs, ok := catalog.CollectionDefaultOrder(catalog.RatingSelection(ctx, f.RatingSources, defaultSort), defaultSort, hasDefault, catalog.QuerySort{}, false); ok {
+	if qs, ok := catalog.ParseCollectionDefaultSort([]byte(collection.SortConfig), true); ok {
 		items, total, err := catalog.QueryCollectionItemsBySort(
 			ctx,
 			f.pool,
@@ -1732,57 +1653,6 @@ func (f *Fetcher) fetchUserCollection(ctx context.Context, s ResolvedSection, li
 // catalog resolver uses for personal sources.
 const personalListFetchLimit = 10000
 
-type skipWatchlistPromotionKey struct{}
-
-// WithoutWatchlistPromotion marks a fetch as a read that must not change the
-// profile's watchlist: a watchlist row then lists the watchlist as stored,
-// without first moving titles the library has since gained onto it. An
-// administrator previewing another profile's row uses it. It travels on the
-// context because a recipe row reaches the fetcher again through the recipe
-// bridge, which builds its own ResolvedSection.
-func WithoutWatchlistPromotion(ctx context.Context) context.Context {
-	return context.WithValue(ctx, skipWatchlistPromotionKey{}, true)
-}
-
-func watchlistPromotionAllowed(ctx context.Context) bool {
-	skip, _ := ctx.Value(skipWatchlistPromotionKey{}).(bool)
-	return !skip
-}
-
-// RequestedTitlesReader lists the library content IDs of requested titles
-// that are available, newest request first: the ones profileID made on
-// account userID, or every account's when both are empty.
-type RequestedTitlesReader interface {
-	AvailableRequestedContentIDs(ctx context.Context, userID int, profileID string) ([]string, error)
-}
-
-// fetchRequestedSection resolves the request rows: Your Requests from the
-// viewing profile's requests, Recently Requested from every account's. The
-// viewer's access applies before the row's limit, so a title the viewer
-// cannot open never takes a card.
-func (f *Fetcher) fetchRequestedSection(ctx context.Context, s ResolvedSection, libraryID *int, libraryIDs []int, userID int, profileID string, filter catalog.AccessFilter) ([]*models.MediaItem, int, error) {
-	if f.RequestedTitles == nil {
-		return []*models.MediaItem{}, 0, nil
-	}
-	requesterID, requesterProfile := 0, ""
-	if s.SectionType == SectionRequestedByYou {
-		if userID <= 0 || profileID == "" {
-			return []*models.MediaItem{}, 0, nil
-		}
-		requesterID, requesterProfile = userID, profileID
-	}
-	contentIDs, err := f.RequestedTitles.AvailableRequestedContentIDs(ctx, requesterID, requesterProfile)
-	if err != nil {
-		return nil, 0, fmt.Errorf("listing requested titles for %s section: %w", s.SectionType, err)
-	}
-	items, err := f.fetchItemsInListOrder(ctx, contentIDs, 0, libraryID, libraryIDs, filter)
-	if err != nil {
-		return nil, 0, err
-	}
-	items, total := limitUserCollectionSectionItems(items, s.ItemLimit)
-	return items, total, nil
-}
-
 // fetchPersonalListSection resolves watchlist and favorites sections from the
 // profile's user store, preserving the stored list order and honoring the
 // section's optional filter_type / library filters.
@@ -1799,7 +1669,7 @@ func (f *Fetcher) fetchPersonalListSection(ctx context.Context, s ResolvedSectio
 	var listed []catalog.PersonalListEntry
 	switch s.SectionType {
 	case SectionWatchlist:
-		if f.WatchlistPromoter != nil && watchlistPromotionAllowed(ctx) {
+		if f.WatchlistPromoter != nil {
 			promoteAccess := filter
 			promoteAccess.UserID, promoteAccess.ProfileID = userID, profileID
 			f.WatchlistPromoter.PromoteWatchlist(ctx, promoteAccess)
@@ -3053,10 +2923,13 @@ func (f *Fetcher) fetchFiltered(ctx context.Context, s ResolvedSection, libraryI
 		return []*models.MediaItem{}, 0, nil
 	}
 
-	// The row lists what its See all page lists: a sort by a rating clients are
-	// not shown becomes date added, newest first.
-	sel := catalog.RatingSelection(ctx, f.RatingSources, def.Sort)
-	items, hasMore, err := catalog.CustomRowItems(ctx, f.pool, sel, def, filter, s.ItemLimit)
+	if s.ItemLimit > 0 {
+		limit := s.ItemLimit
+		def.Limit = &limit
+	}
+
+	executor := &catalog.QueryExecutor{Pool: f.pool}
+	items, _, hasMore, err := executor.PreviewPage(ctx, def, filter, s.ItemLimit, 0, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -3583,9 +3456,8 @@ func itemColumnsList(alias string) []string {
 	cols := []string{
 		"content_id", "type", "title", "sort_title", "original_title", "year", "genres",
 		"content_rating", "runtime", "overview", "tagline",
-		// Localizing a card compares its target language with these, and keeps
-		// a locked title.
-		"default_metadata_language", "original_language", "locked_fields",
+		// Localizing a card compares its target language with these.
+		"default_metadata_language", "original_language",
 		"rating_imdb", "rating_tmdb", "rating_rt_critic", "rating_rt_audience",
 		"imdb_id", "tmdb_id", "tvdb_id",
 		"poster_path", "poster_thumbhash", "backdrop_path", "backdrop_thumbhash", "logo_path",
@@ -3665,7 +3537,7 @@ func scanMediaItems(rows pgx.Rows) ([]*models.MediaItem, error) {
 		err := rows.Scan(
 			&item.ContentID, &item.Type, &item.Title, &item.SortTitle, &item.OriginalTitle,
 			&item.Year, &item.Genres, &item.ContentRating, &item.Runtime, &item.Overview, &item.Tagline,
-			&item.DefaultMetadataLanguage, &item.OriginalLanguage, &item.LockedFields,
+			&item.DefaultMetadataLanguage, &item.OriginalLanguage,
 			&item.RatingIMDB, &item.RatingTMDB, &item.RatingRTCritic, &item.RatingRTAudience,
 			&item.ImdbID, &item.TmdbID, &item.TvdbID,
 			&item.PosterPath, &item.PosterThumbhash, &item.BackdropPath, &item.BackdropThumbhash, &item.LogoPath,
@@ -4108,6 +3980,23 @@ func buildLibraryScope(libraryID *int, libraryIDs []int, configLibraryIDs []int,
 	return fromClause, conditions, args, argIdx
 }
 
+func fetchSortClause(sort, order string) string {
+	dir := "DESC"
+	if order == "asc" {
+		dir = "ASC"
+	}
+	switch sort {
+	case "rating":
+		return fmt.Sprintf("ORDER BY mi.rating_imdb %s NULLS LAST", dir)
+	case "year":
+		return fmt.Sprintf("ORDER BY mi.year %s", dir)
+	case "title":
+		return fmt.Sprintf("ORDER BY mi.sort_title %s", dir)
+	default:
+		return fmt.Sprintf("ORDER BY mi.created_at %s", dir)
+	}
+}
+
 // applyConfigTypeFilter adds a WHERE condition for the config's filter_type.
 func applyConfigTypeFilter(alias string, filterType string, conditions *[]string, args *[]any, argIdx *int) {
 	if filterType == "" {
@@ -4137,6 +4026,19 @@ func applyMediaTypesFilter(alias string, types []string, conditions *[]string, a
 	*conditions = append(*conditions, fmt.Sprintf("%s.type = ANY($%d)", alias, *argIdx))
 	*args = append(*args, types)
 	*argIdx++
+}
+
+func matchesContinueWatchingFilter(filterType string, itemType string) bool {
+	switch filterType {
+	case "movie", "series", "episode":
+		return ContinueTypeMatchesItem(ContinueTypeWatching, itemType)
+	case "audiobook":
+		return ContinueTypeMatchesItem(ContinueTypeListening, itemType)
+	case "ebook":
+		return ContinueTypeMatchesItem(ContinueTypeReading, itemType)
+	default:
+		return true
+	}
 }
 
 const (

@@ -258,11 +258,7 @@ export function createFencedFragmentLoader(
         },
         ...(callbacks.onAbort
           ? {
-              onAbort: (
-                stats: LoaderStats,
-                abortContext: LoaderContext,
-                networkDetails,
-              ) => {
+              onAbort: (stats: LoaderStats, abortContext: LoaderContext, networkDetails) => {
                 this.release(active);
                 this.currentContext = null;
                 callbacks.onAbort?.(stats, abortContext as FragmentLoaderContext, networkDetails);
