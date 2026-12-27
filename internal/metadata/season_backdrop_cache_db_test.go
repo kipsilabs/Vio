@@ -94,4 +94,48 @@ func TestSeasonBackdropBackfillAndRepairDB(t *testing.T) {
 	if got := queued(t); n != 1 || len(got) != 1 || got[missing] == nil || got[missing].ImageType != ImageCacheImageBackdrop || got[missing].SourcePath != "tvdb://banners/season-2-backdrop.jpg" {
 		t.Fatalf("repair queued %d jobs %v, want the season 2 backdrop from its provider source", n, got)
 	}
+
+	// A repair naming a superseded revision of the same artwork (a cached
+	// page still holding the previous manifest's keys) must still find the
+	// row: the stored path moved to a newer revision, but the directory
+	// match keeps the repair reachable.
+	staleKey := "tvdb/series/" + series + "/seasons/2/backdrop/original.stale.webp"
+	if _, err := pool.Exec(ctx, `DELETE FROM metadata_image_cache_jobs WHERE target_content_id LIKE $1`, prefix+"%"); err != nil {
+		t.Fatalf("clear jobs for stale repair: %v", err)
+	}
+	n, err = repo.EnqueueArtworkRepair(ctx, []string{staleKey}, 10)
+	if err != nil {
+		t.Fatalf("stale repair: %v", err)
+	}
+	if got := queued(t); n != 1 || len(got) != 1 || got[missing] == nil {
+		t.Fatalf("stale repair queued %d jobs %v, want the season 2 backdrop via directory match", n, got)
+	}
+
+	// A queued job parked in a long retry backoff is pulled due by an
+	// explicit artwork repair once its last attempt is stale, instead of
+	// leaving the artwork missing until the backoff expires.
+	if _, err := pool.Exec(ctx, `
+		UPDATE metadata_image_cache_jobs
+		SET status = 'queued', attempt_count = 6,
+		    next_attempt_at = NOW() + interval '6 days',
+		    updated_at = NOW() - interval '2 hours'
+		WHERE target_type = 'season' AND target_content_id = $1`, missing); err != nil {
+		t.Fatalf("park repair job: %v", err)
+	}
+	n, err = repo.EnqueueArtworkRepair(ctx, []string{staleKey}, 10)
+	if err != nil {
+		t.Fatalf("pull-due repair: %v", err)
+	}
+	var attempts int
+	var dueInSeconds float64
+	err = pool.QueryRow(ctx, `
+		SELECT attempt_count, EXTRACT(EPOCH FROM (next_attempt_at - NOW()))
+		FROM metadata_image_cache_jobs
+		WHERE target_type = 'season' AND target_content_id = $1`, missing).Scan(&attempts, &dueInSeconds)
+	if err != nil {
+		t.Fatalf("read pulled-due job: %v", err)
+	}
+	if n < 1 || attempts != 0 || dueInSeconds > 60 {
+		t.Fatalf("pull-due repair queued %d, attempts=%d dueIn=%0.0fs, want a due job with a fresh budget", n, attempts, dueInSeconds)
+	}
 }

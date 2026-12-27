@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -2114,6 +2116,10 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 				   j.status = 'failed'
 				   AND j.next_attempt_at <= NOW()
 			   )
+			   OR (
+				   j.status = 'queued'
+				   AND j.updated_at < NOW() - interval '1 hour'
+			   )
 			ORDER BY ac.target_type, ac.target_content_id, ac.target_language, ac.image_type
 			LIMIT $1
 		)
@@ -2125,7 +2131,23 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 		FROM candidates
 	`, "@itemOnlyArtworkBranches", itemOnlyArtworkRepairBranches())
 	query = strings.ReplaceAll(query, "@nonProviderSchemes", nonProviderImageSchemesSQL)
-	rows, err := r.pool.Query(ctx, query, limit, repairPaths)
+	// A requested variant can carry a superseded revision (a cached page
+	// still naming the previous manifest's keys) while the stored path
+	// already points at the current revision. Exact-path matching would
+	// then never enqueue a repair for files that are genuinely missing, so
+	// also match rows whose stored path lives in a repair path's directory.
+	repairDirs := make([]string, 0, len(repairPaths))
+	for _, p := range repairPaths {
+		if dir := artworkkey.Directory(p); dir != "" {
+			repairDirs = append(repairDirs, dir)
+		}
+	}
+	query = repairStoredPathPattern.ReplaceAllStringFunc(query, func(match string) string {
+		col := repairStoredPathPattern.FindStringSubmatch(match)[1]
+		return "(" + col + " = ANY($2) OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS repair_dir(dir) WHERE " +
+			col + " LIKE repair_dir.dir || '%'))"
+	})
+	rows, err := r.pool.Query(ctx, query, limit, repairPaths, repairDirs)
 	if err != nil {
 		return 0, fmt.Errorf("enqueueing existing provider artwork: %w", err)
 	}
@@ -2160,7 +2182,53 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("iterating existing provider artwork: %w", err)
 	}
-	return r.enqueueBatch(ctx, inputs, true)
+	enqueued, err := r.enqueueBatch(ctx, inputs, true)
+	if err != nil || enqueued == 0 {
+		return enqueued, err
+	}
+	// A confirmed artwork miss against a job parked in a long retry backoff
+	// is an explicit viewer need: pull backed-off queued rows due now. The
+	// attempt-count/far-future conditions are the state the enqueue upsert
+	// preserves (it refreshes updated_at), and they bound repeat hits on a
+	// still-failing source so the budget reset cannot hot-loop.
+	_ = r.pullStaleQueuedRepairDue(ctx, inputs)
+	return enqueued, nil
+}
+
+// repairStoredPathPattern matches one branch's exact stored-path test in
+// enqueueArtworkRepair's candidate query; see the directory-match comment
+// there.
+var repairStoredPathPattern = regexp.MustCompile(`(\b\w+\.\w+_path) = ANY\(\$2\)`)
+
+// pullStaleQueuedRepairDue makes queued repair jobs parked in a long
+// retry backoff (attempts spent, next attempt over an hour out) due
+// immediately, with a fresh attempt budget.
+func (r *ImageCacheJobRepository) pullStaleQueuedRepairDue(ctx context.Context, inputs []EnqueueImageCacheJobInput) error {
+	if len(inputs) == 0 {
+		return nil
+	}
+	targetTypes := make([]string, len(inputs))
+	contentIDs := make([]string, len(inputs))
+	imageTypes := make([]string, len(inputs))
+	languages := make([]string, len(inputs))
+	for i, in := range inputs {
+		targetTypes[i] = in.TargetType
+		contentIDs[i] = in.TargetContentID
+		imageTypes[i] = in.ImageType
+		languages[i] = in.TargetLanguage
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE metadata_image_cache_jobs j
+		SET next_attempt_at = NOW(), attempt_count = 0, rerun_requested = true, updated_at = NOW()
+		FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS k(target_type, target_content_id, image_type, target_language)
+		WHERE j.target_type = k.target_type
+		  AND j.target_content_id = k.target_content_id
+		  AND j.image_type = k.image_type
+		  AND j.target_language = k.target_language
+		  AND j.status = 'queued'
+		  AND j.attempt_count > 0
+		  AND j.next_attempt_at > NOW() + interval '1 hour'`, targetTypes, contentIDs, imageTypes, languages)
+	return err
 }
 
 // imageCacheLocalProviderID is the synthetic provider slug for local sidecar
