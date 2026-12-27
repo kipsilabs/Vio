@@ -68,7 +68,7 @@ func TestMatroskaIndexedTailSkipsMiddleClusters(t *testing.T) {
 		}
 		// Model a longer cluster run without allocating the payload. The
 		// index alone should rule out a native tail walk.
-		if keyframe {
+		if keyframe { //nolint:nestif // fixture setup condition
 			f.clusterEnd += 10 << 20
 			reader.reads = 0
 			if _, got := f.confirmTail(t.Context(), 12, true); got || !f.oversizedTail || reader.reads != 1 {

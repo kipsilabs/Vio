@@ -71,7 +71,7 @@ type mp4Runs struct {
 }
 
 func (r *mp4Runs) next() uint64 {
-	if r.left == 0 {
+	if r.left == 0 { //nolint:nestif // run refill guard, one extra nesting level
 		if len(r.data) < 8 {
 			r.failed = true
 			return 0
@@ -95,7 +95,7 @@ func (r *mp4Runs) next() uint64 {
 
 func (r *mp4Runs) complete() bool { return !r.failed && r.left == 0 && len(r.data) == 0 }
 
-func (m mp4SampleTables) readSamples(ctx context.Context, t *mp4ProbeTrack, storage byteSpan, edits []byte, movieScale uint32, samplesLeft *uint32) bool {
+func (m mp4SampleTables) readSamples(ctx context.Context, t *mp4ProbeTrack, storage byteSpan, edits []byte, movieScale uint32, samplesLeft *uint32) bool { //nolint:gocyclo // decoding branches on sample table box types
 	if ctx.Err() != nil || len(m.stsd) < 20 || be.Uint32(m.stsd) != 1 || int64(be.Uint32(m.stsd[4:])) != int64(len(m.stsd)-4) ||
 		be.Uint16(m.stsd[18:20]) != 1 || len(m.stsz) < 8 {
 		return false

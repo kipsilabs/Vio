@@ -17,7 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-func TestProbeContainerParity(t *testing.T) {
+func TestProbeContainerParity(t *testing.T) { //nolint:funlen // parity cases share one fixture setup
 	ffmpeg, ffprobe := containerProbeTools(t)
 	dir := t.TempDir()
 	base := filepath.Join(dir, "clip.mkv")

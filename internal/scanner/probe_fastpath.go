@@ -83,7 +83,7 @@ func readProbeContainer(ctx context.Context, path, format string) (mediaprobe.Co
 // A supported MP4 can use FFprobe just for its tail when the native reader
 // cannot verify it within its byte budget. errContainerProbe requests the
 // full FFprobe fallback, optionally carrying a native tail verdict.
-func tryContainerProbeWithTail(ctx context.Context, ffprobePath, path string, limits probeLimits, readFrameSideData bool) (*ProbeData, preverifiedTail, error) {
+func tryContainerProbeWithTail(ctx context.Context, ffprobePath, path string, limits probeLimits, readFrameSideData bool) (*ProbeData, preverifiedTail, error) { //nolint:gocyclo // probe fallback ladder keeps one tail-verdict flow
 	format := containerProbeFormat(path)
 	if format == "" || ctx.Err() != nil {
 		return nil, preverifiedTail{}, errContainerProbe

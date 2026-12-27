@@ -509,7 +509,7 @@ func walkMKVValues(data []byte, visit func(uint64, []byte) bool) bool {
 	}) && ok
 }
 
-func (f *mkvProbeFile) readTracks() bool {
+func (f *mkvProbeFile) readTracks() bool { //nolint:gocyclo // track parsing branches on Matroska element types in one pass
 	data, ok := f.metadata(matroska.IDTracks, 1<<20)
 	if !ok {
 		return false
