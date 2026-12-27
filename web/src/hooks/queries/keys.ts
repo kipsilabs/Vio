@@ -462,6 +462,25 @@ export const adminKeys = {
   apiClients: (hours: number) => ["admin", "dashboard", "api-clients", hours] as const,
   apiClientEndpoints: (sessionId: string, hours: number) =>
     ["admin", "dashboard", "api-clients", "endpoints", sessionId, hours] as const,
+  insightsRoot: () => ["admin", "insights"] as const,
+  insightsCapabilities: () => ["admin", "insights", "capabilities"] as const,
+  insightsActivity: (params: Record<string, unknown>) =>
+    ["admin", "insights", "activity", params] as const,
+  insightsPeople: (params: Record<string, unknown>) =>
+    ["admin", "insights", "people", params] as const,
+  insightsDevices: (params: Record<string, unknown>) =>
+    ["admin", "insights", "devices", params] as const,
+  insightsBandwidth: (params: Record<string, unknown>) =>
+    ["admin", "insights", "bandwidth", params] as const,
+  insightsDownloads: (params: Record<string, unknown>) =>
+    ["admin", "insights", "downloads", params] as const,
+  insightsAI: (params: Record<string, unknown>) => ["admin", "insights", "ai", params] as const,
+  insightsTitles: (params: Record<string, unknown>) =>
+    ["admin", "insights", "titles", params] as const,
+  insightsLibrary: (params: Record<string, unknown>) =>
+    ["admin", "insights", "library", params] as const,
+  insightsTitle: (contentId: string, params: Record<string, unknown>) =>
+    ["admin", "insights", "title", contentId, params] as const,
   restartKeys: () => ["admin", "restartKeys"] as const,
   catalogSearchStatus: () => ["admin", "catalogSearchStatus"] as const,
   jellyfinCompatStatus: () => ["admin", "jellyfinCompatStatus"] as const,

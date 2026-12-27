@@ -114,7 +114,9 @@ func (s *PGPlaybackAdminStore) RecordHistory(ctx context.Context, entry AdminPla
 	if s == nil || s.pool == nil {
 		return nil
 	}
-	if err := s.pool.SendBatch(ctx, historyBatch(entry)).Close(); err != nil {
+	if err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, historyBatch(entry)).Close()
+	}); err != nil {
 		return fmt.Errorf("recording playback history: %w", err)
 	}
 	return nil
@@ -131,6 +133,15 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 	// ended, so it watched a different stretch of the play.
 	const laterStretch = `(EXCLUDED.measured AND admin_playback_history.measured
 		AND EXCLUDED.measured_since > admin_playback_history.measured_until)`
+	// Repeat loadFileByPreferredID under a lock. If the requested version
+	// disappeared, lock the streamed file instead. A merge either sees
+	// this play or commits first and gives it the new item. Keep the
+	// requested ID in media_file_id for History removals.
+	// A second finalization never changes an existing session's identity.
+	const target = `COALESCE((
+		SELECT COALESCE(NULLIF(episode_id, ''), content_id, '')
+		FROM media_files WHERE id = $6 AND $5::text <> '' FOR SHARE
+	), $5)`
 	batch := &pgx.Batch{}
 	batch.Queue(`
 		INSERT INTO admin_playback_history
@@ -139,7 +150,7 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 			 start_position_seconds, played_seconds, paused_seconds, measured, measured_since, measured_until,
 			 device_id, device_platform, client_name, client_version, video_decision, audio_decision,
 			 end_reason, end_reason_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15, $16, $17, $18, $19,
+		VALUES ($1, $2, $3, $4, `+target+`, $6, $7, $8, $9, $10, $11, $12, $13::inet, $14, $15, $16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25, $26::text, CASE WHEN $26::text IS NOT NULL THEN $9::timestamptz END)
 		ON CONFLICT (session_id) DO UPDATE SET
 			watched_seconds = GREATEST(admin_playback_history.watched_seconds, EXCLUDED.watched_seconds),

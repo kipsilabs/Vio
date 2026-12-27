@@ -335,6 +335,7 @@ type Dependencies struct {
 	// History lists and removes watch history
 	// (*handlers.PersonalDataHandler).
 	History        HistoryService
+	Wrapped        WrappedService
 	DeviceSettings DeviceSettingsService
 	// Watch answers watch detail and marks items watched
 	// (*handlers.ItemsHandler).
