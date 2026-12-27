@@ -129,7 +129,7 @@ func PackExistingAnalysis(ctx context.Context, pool *pgxpool.Pool, storagePath s
 	}
 }
 
-func (p packingProgress) report(ctx context.Context, log *slog.Logger, space packingSpace, wasPaused bool) {
+func (p *packingProgress) report(ctx context.Context, log *slog.Logger, space packingSpace, wasPaused bool) {
 	log = log.With("rows_scanned", p.scanned, "rows_packed", p.packed, "payload_bytes_saved", p.saved)
 	switch {
 	case space.err != nil:
@@ -145,7 +145,7 @@ func (p packingProgress) report(ctx context.Context, log *slog.Logger, space pac
 	}
 }
 
-func (p *packingProgress) batch(ctx context.Context, tx pgx.Tx, limit int, space packingSpace) error {
+func (p *packingProgress) batch(ctx context.Context, tx pgx.Tx, limit int, space packingSpace) error { //nolint:funlen // upstream function exceeds Vio's 100-line limit; refactor tracked separately
 	// An unreadable path only describes this node. Do not publish it
 	// as a measurement of the shared database volume.
 	if space.err != nil {

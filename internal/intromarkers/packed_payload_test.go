@@ -138,7 +138,7 @@ func TestUnreadablePackedPayloadIsACacheMiss(t *testing.T) {
 
 // A file can have several analysis rows. Stopping in the middle
 // of its keys must neither strand the rest nor repack another consumer's data.
-func TestPackExistingMarkerAnalysisPostgres(t *testing.T) {
+func TestPackExistingMarkerAnalysisPostgres(t *testing.T) { //nolint:funlen,gocyclo // upstream function exceeds Vio's 100-line and complexity-30 limits; refactor tracked separately
 	ctx := t.Context()
 	pool := movieTestPool(t)
 	id := seedSilenceBackfillFixture(t, pool)[0]
