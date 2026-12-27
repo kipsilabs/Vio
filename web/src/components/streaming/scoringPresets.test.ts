@@ -53,8 +53,7 @@ describe("sort criteria enums", () => {
 });
 
 describe("French formats in the Vio recommended preset", () => {
-  const byId = (id: string) =>
-    VIO_RECOMMENDED_FORMATS.find((f) => f.id === id);
+  const byId = (id: string) => VIO_RECOMMENDED_FORMATS.find((f) => f.id === id);
 
   it("prioritizes French MULTI audio over French audio over French subtitles", () => {
     const multi = byId("french_multi_audio");

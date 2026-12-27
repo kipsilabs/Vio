@@ -522,13 +522,13 @@ func TestCandidateLanguageMatchRankPrecedence(t *testing.T) {
 
 // TestCandidateLanguageMatchRankMultilingualMembership pins MULTi membership
 // through ranking: a candidate whose parsed list carries the preferred
-// language ranks by that language in the MULTi tier (bare here: canonical
-// FRE vs bare fr), ahead of a single-audio match. The flag alone only ranks
+// language ranks by that language in the MULTi tier (exact here: canonical
+// FRE coincides with bare fr), ahead of a single-audio match. The flag alone only ranks
 // when no list entry matches.
 func TestCandidateLanguageMatchRankMultilingualMembership(t *testing.T) {
 	member := StreamCandidate{AudioLanguages: []string{"ENG", "FRE"}, IsMultiAudio: true}
-	if got := CandidateLanguageMatchRank(member, "fr"); got != 1 {
-		t.Fatalf("member rank = %d, want 1 (MULTi membership, bare tier)", got)
+	if got := CandidateLanguageMatchRank(member, "fr"); got != 0 {
+		t.Fatalf("member rank = %d, want 0 (MULTi membership, canonical FRE coincides with fr)", got)
 	}
 	if !CandidateHasLanguage(member, "fr") {
 		t.Fatal("member with French in its list reports no French")
@@ -545,8 +545,8 @@ func TestCandidateLanguageMatchRankMultilingualMembership(t *testing.T) {
 // downstream (see TestCandidateHasDistinctAudioLanguages).
 func TestCandidateLanguageMatchRankAliases(t *testing.T) {
 	bare := StreamCandidate{AudioLanguages: []string{"FRA"}}
-	if got := CandidateLanguageMatchRank(bare, "fr"); got != 4 {
-		t.Fatalf("bare FRA vs bare fr rank = %d, want 4 (canonical forms coincide)", got)
+	if got := CandidateLanguageMatchRank(bare, "fr"); got != 3 {
+		t.Fatalf("bare FRA vs bare fr rank = %d, want 3 (canonical forms coincide, single-audio exact tier)", got)
 	}
 	regional := StreamCandidate{AudioLanguages: []string{"FR-CA"}}
 	if got := CandidateLanguageMatchRank(regional, "fr-CA"); got != 3 {
