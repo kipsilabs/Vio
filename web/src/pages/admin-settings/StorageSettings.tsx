@@ -5,6 +5,7 @@ import { AlertTriangle } from "lucide-react";
 import type {
   ConnectionCheckResponse,
   StorageTransitionFailureCategory,
+  StorageTransitionFailureReason,
   StorageTransitionJobResult,
   StorageTransitionPhase,
 } from "@/api/types";
@@ -163,6 +164,30 @@ function transitionFailureLabel(category: StorageTransitionFailureCategory | und
       return "Storage settings could not be saved.";
     default:
       return "The storage transition did not complete.";
+  }
+}
+
+// A known reason says what to fix. Otherwise the category says which step failed
+// and points to the server log.
+function transitionFailureText(
+  category: StorageTransitionFailureCategory | undefined,
+  reason: StorageTransitionFailureReason | undefined,
+): string {
+  switch (reason) {
+    case "not_writable":
+      return "Silo can’t write to the new folder. Give write access to the system user that runs Silo. In Docker, also check that the folder is mounted into the container.";
+    case "read_only":
+      return "The new folder is read-only. Mount it with write access, then try again.";
+    case "storage_full":
+      return "There isn’t enough free space for the new folder. Free up space, raise any storage quota, or choose another disk, then try again.";
+    case "unreachable":
+      return "Couldn’t reach the S3 storage. Check the endpoint and that this server can connect to it.";
+    case "access_denied":
+      return "The S3 storage refused access. Check the bucket name, access key, and secret key. The keys need permission to list the files in the bucket, and to read, write, and delete them.";
+    case "bucket_not_found":
+      return "Couldn’t find the S3 bucket. Check the bucket name and the endpoint.";
+    default:
+      return `${transitionFailureLabel(category)} Check administrator diagnostics for details.`;
   }
 }
 
@@ -1068,9 +1093,11 @@ export default function StorageSettings() {
                 <p className="text-sm font-medium">Storage transition {failedTransition.status}</p>
                 <p className="text-muted-foreground text-xs">
                   {failedTransition.status === "cancelled"
-                    ? "The storage transition was canceled."
-                    : transitionFailureLabel(latestTransitionResult?.failure_category)}{" "}
-                  Check administrator diagnostics for details.
+                    ? "The storage transition was canceled. Check administrator diagnostics for details."
+                    : transitionFailureText(
+                        latestTransitionResult?.failure_category,
+                        latestTransitionResult?.failure_reason,
+                      )}
                 </p>
                 {verifiedObjectCount !== undefined ? (
                   <p className="text-muted-foreground text-xs">

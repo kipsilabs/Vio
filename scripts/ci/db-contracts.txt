@@ -2066,3 +2066,20 @@
 # A private recap must exclude removed, restricted and other profiles’ viewing.
 ./internal/api/handlers TestWrappedLateStopDB
 ./internal/api/handlers TestWrappedProfileHistoryDB
+
+# A failed storage migration logs its error without credentials and keeps the
+# reason the admin sees.
+./internal/adminjob TestFailedStorageTransitionLogsErrorAndKeepsReasonDB
+
+# Deleting an access group must not leave an invitation that creates its
+# account in the default group, which can allow more than the invited one.
+./internal/invitations TestAccessGroupDeleteKeepsLiveInvitationGroupDB
+./internal/invitations TestAccessGroupDeleteRevokesExpiredInvitationDB
+./internal/invitations TestAccessGroupDeleteWaitsForResendDB
+# Creating an invitation while its library is deleted must not deadlock with a
+# group change.
+./internal/invitations TestInvitationCreateWaitsForLibraryBeforeGroupDB
+
+# A lock one editor sets disappears when another changes a different lock at the
+# same moment, so a refresh overwrites the field.
+./internal/catalog TestLockChangesKeepConcurrentLocksDB

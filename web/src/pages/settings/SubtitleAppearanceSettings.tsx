@@ -76,28 +76,34 @@ function ColorPalette({
 }: ColorPaletteProps) {
   return (
     <div
-      role="group"
+      role="radiogroup"
       aria-labelledby={labelId}
       aria-describedby={descriptionId}
       className={`flex flex-wrap gap-2 ${disabled ? "opacity-40" : ""}`}
     >
-      {colors.map((color) => (
-        <button
-          key={color.hex}
-          type="button"
-          title={color.label}
-          aria-label={color.label}
-          onClick={() => onChange(color.hex)}
-          disabled={disabled}
-          className="h-7 w-7 rounded-full border-2 transition-transform hover:scale-110"
-          style={{
-            backgroundColor: color.hex,
-            borderColor: selected === color.hex ? "var(--primary)" : "transparent",
-            boxShadow:
-              color.hex === "#000000" ? "inset 0 0 0 1px rgba(255,255,255,0.2)" : undefined,
-          }}
-        />
-      ))}
+      {colors.map((color) => {
+        const isSelected = color.hex.toLowerCase() === selected.toLowerCase();
+        return (
+          <button
+            key={color.hex}
+            type="button"
+            role="radio"
+            aria-checked={isSelected}
+            data-slot="color-swatch"
+            title={color.label}
+            aria-label={color.label}
+            onClick={() => onChange(color.hex)}
+            disabled={disabled}
+            className="h-7 w-7 rounded-full border-2 transition-transform hover:scale-110"
+            style={{
+              backgroundColor: color.hex,
+              borderColor: isSelected ? "var(--primary)" : "transparent",
+              boxShadow:
+                color.hex === "#000000" ? "inset 0 0 0 1px rgba(255,255,255,0.2)" : undefined,
+            }}
+          />
+        );
+      })}
     </div>
   );
 }

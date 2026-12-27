@@ -14,6 +14,19 @@ export interface EpisodeCardLabels {
   episodeCode: string;
 }
 
+/**
+ * An episode's own title, or undefined when it has none or only the English
+ * default the server stores for an untitled episode ("Episode N"). Callers
+ * then show the episode code or a translated label instead.
+ */
+export function episodeOwnTitle(episodeNumber: number, title?: string): string | undefined {
+  const trimmed = title?.trim();
+  if (!trimmed || trimmed === `Episode ${episodeNumber}`) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 /** "S01E02", zero-padded like the Apple and Android episode cards. */
 export function formatEpisodeCode(seasonNumber: number, episodeNumber: number): string {
   return t("web.detail.episodeCode", {

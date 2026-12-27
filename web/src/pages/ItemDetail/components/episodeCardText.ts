@@ -1,5 +1,5 @@
 import type { EpisodeListItem } from "@/api/types";
-import { formatEpisodeCode } from "@/lib/episodeCardLabels";
+import { episodeOwnTitle, formatEpisodeCode } from "@/lib/episodeCardLabels";
 import { formatDate } from "@/lib/datetime";
 import { formatRuntimeMinutes } from "@/lib/mediaFormat";
 import { t } from "@/i18n";
@@ -15,7 +15,7 @@ export function episodeCardTitleParts(episode: EpisodeIdentity): {
   title?: string;
 } {
   const code = formatEpisodeCode(episode.season_number, episode.episode_number);
-  const title = episode.title?.trim();
+  const title = episodeOwnTitle(episode.episode_number, episode.title);
   return title ? { prefix: `${code} · `, title } : { prefix: code };
 }
 
@@ -26,7 +26,7 @@ export function episodeCardTitleParts(episode: EpisodeIdentity): {
  */
 export function episodeCardSpokenTitle(episode: EpisodeIdentity): string {
   const episodeNumber = episode.episode_number;
-  const title = episode.title?.trim();
+  const title = episodeOwnTitle(episode.episode_number, episode.title);
   if (episode.season_number === 0) {
     return title
       ? t("web.detail.episodes.spokenSpecialTitled", { episode: episodeNumber, title })

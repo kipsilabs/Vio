@@ -12,7 +12,7 @@ import {
 } from "@/lib/homeRows/describe";
 import type { HomeRow, PageRef, Surface } from "@/lib/homeRows/types";
 import { useT } from "@/i18n";
-import { useHomeRowTitle } from "@/lib/sectionTitle";
+import { homeRowTitleKey, useHomeRowTitle } from "@/lib/sectionTitle";
 import { GROUP_ICONS } from "./rowIcons";
 import { RowOriginBadge } from "./RowOriginBadge";
 
@@ -75,11 +75,16 @@ export function RowLine({
 }: RowLineProps) {
   const t = useT();
   const rowTitle = useHomeRowTitle();
+  const titleKey = homeRowTitleKey(row);
   return (
     <ListRow
       {...rest}
       id={row.id}
       title={rowTitle(row)}
+      // A name someone typed can be in either script; the server's own titles are translated.
+      titleDir={titleKey ? undefined : "auto"}
+      // The server's titles start alike and differ at the end, often in a library's name.
+      titleWraps={titleKey !== undefined}
       collapsed={!row.shown}
       collapsedText={collapsedRowText(surface, page, pageLabel)}
       art={<PosterPeek icon={icon ?? GROUP_ICONS[rowKindGroup(row.sectionType)]} request={peek} />}

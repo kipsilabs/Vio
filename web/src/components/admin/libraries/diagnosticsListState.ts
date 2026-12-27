@@ -10,8 +10,8 @@ const DESKTOP_QUERY = "(min-width: 64rem)";
 
 // Tailwind's xl breakpoint. Below it, with the admin sidebar open, the wide
 // diagnostics tables (Ambiguous Roots, Troubleshooting, Stale External IDs)
-// are wider than their section and would hide their last columns behind a
-// sideways scroll.
+// and the Users and Invitations lists are wider than their section and would
+// hide their last columns behind a sideways scroll.
 const WIDE_TABLE_QUERY = "(min-width: 80rem)";
 
 /**
@@ -28,6 +28,14 @@ export function useLibrariesTableLayout(): boolean {
  * shows cards. Tests have no matchMedia and get the tables.
  */
 export function useWideDiagnosticsTableLayout(): boolean {
+  return useMediaQuery(WIDE_TABLE_QUERY, true);
+}
+
+/**
+ * Whether an admin page with a wide table shows it, from `xl` up, or shows
+ * cards. Tests have no matchMedia and get the tables.
+ */
+export function useWideTableLayout(): boolean {
   return useMediaQuery(WIDE_TABLE_QUERY, true);
 }
 

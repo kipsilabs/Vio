@@ -152,3 +152,13 @@ func TestAdminAccessGroupAuthenticationPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestInvitationAccessGroupProblems(t *testing.T) {
+	if p := groupProblem(t.Context(), &access.GroupUsedByInvitationsError{Count: 1}); p.Status != http.StatusConflict {
+		t.Errorf("deleting a group with a pending invitation = %+v; want 409", p)
+	}
+	p := invitationProblem(access.ErrGroupNotFound, false)
+	if p.Status != http.StatusUnprocessableEntity || len(p.Errors) != 1 || p.Errors[0].Location != "body.access_group_id" {
+		t.Errorf("inviting into an unknown group = %+v; want 422 at body.access_group_id", p)
+	}
+}
