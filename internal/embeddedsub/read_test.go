@@ -190,17 +190,17 @@ func TestFrameCountsBoundsTargets(t *testing.T) {
 				el(matroska.IDTag, el(matroska.IDTargets, uintEl(matroska.IDTagTrackUID, 0), uintEl(matroska.IDTagTrackUID, 2)), statistic("2")),
 				el(matroska.IDTag, statistic("-1"), el(matroska.IDTargets, uintEl(matroska.IDTagTrackUID, 1))),
 			}, nil)
-			counts := map[uint64]int64{1: -1, 2: -1, 3: -1}
+			counts := map[uint64]frameCount{1: {count: -1}, 2: {count: -1}, 3: {count: -1}}
 			runtime.GC()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			parseFrameCounts(tags, counts)
+			parseFrameCounts(tags, "", counts)
 			runtime.ReadMemStats(&after)
 			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<10 {
 				t.Errorf("parsing %d bytes of targets allocated %d bytes for three indexed tracks", len(targets), allocated)
 			}
-			if len(counts) != 3 || counts[1] != 0 || counts[2] != 2 || counts[3] != -1 {
-				t.Errorf("frame counts: %d UIDs, known counts [%d %d %d]; want only the indexed UIDs with [0 2 -1]", len(counts), counts[1], counts[2], counts[3])
+			if len(counts) != 3 || counts[1].count != 0 || counts[2].count != 2 || counts[3].count != -1 {
+				t.Errorf("frame counts: %d UIDs, known counts [%d %d %d]; want only the indexed UIDs with [0 2 -1]", len(counts), counts[1].count, counts[2].count, counts[3].count)
 			}
 		})
 	}

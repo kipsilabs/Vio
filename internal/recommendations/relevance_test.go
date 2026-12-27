@@ -260,7 +260,7 @@ func (s *toyStore) FindTasteProfileCandidatesWithDetails(_ context.Context, embe
 	details := make(map[string]CandidateDetails, len(hits))
 	for i, h := range hits {
 		items[i] = ScoredItem{MediaItemID: h.item.id, Score: h.sim, Reason: "taste_profile_match"}
-		d := CandidateDetails{Meta: ItemMetadata{Type: h.item.mediaType, Genres: h.item.genres}, Embedding: h.item.vec, AddedAt: h.item.addedAt}
+		d := CandidateDetails{Meta: ItemMetadata{Type: h.item.mediaType, Genres: h.item.genres}, embedding: floatVector(h.item.vec), AddedAt: h.item.addedAt}
 		if h.item.rating > 0 {
 			d.Quality = &h.item.rating
 		}

@@ -219,7 +219,7 @@ func TestApplyMMREdgeCases(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := mmrItemIDs(applyMMR(tt.candidates, tt.embeddings, defaultMMRLambda, len(tt.candidates)))
+			got := mmrItemIDs(applyMMR(tt.candidates, floatEmbeddings(tt.embeddings), defaultMMRLambda, len(tt.candidates)))
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("applyMMR = %v, want %v", got, tt.want)
 			}
