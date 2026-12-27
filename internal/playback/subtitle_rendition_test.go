@@ -66,7 +66,7 @@ func TestBuildFFmpegArgsAppendsSubtitleRenditionOutput(t *testing.T) {
 			}
 			want := []string{"-y", "-map", "0:s:3", "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", filepath.Join(dir, "subtitles_2.vtt")}
 			if tc.videoStart {
-				want = append(want, "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-avoid_negative_ts", "disabled",
+				want = append(want, "-map", "0:V:0", "-c:v", "copy", "-frames:v", "1", "-avoid_negative_ts", "disabled",
 					"-flush_packets", "1", "-f", "framecrc", filepath.Join(dir, "subtitles_2_video.crc"))
 			}
 			if got := args[manifest+1:]; !slices.Equal(got, want) {
