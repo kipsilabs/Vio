@@ -193,7 +193,7 @@ func (page *episodeCandidatePage) read(ctx context.Context, tx pgx.Tx, after *ep
 	if err != nil {
 		return fmt.Errorf("listing intro marker candidates: %w", err)
 	}
-	if page.candidates, err = scanCandidates(rows); err != nil {
+	if page.candidates, err = appendCandidates(page.candidates, rows); err != nil {
 		return err
 	}
 	return page.readStates(ctx, tx, seasonIDs, rules.analysisHashes)
@@ -511,11 +511,12 @@ func (r *Repository) IsFileInEnabledLibrary(ctx context.Context, fileID int) (bo
 }
 
 func scanCandidates(rows pgx.Rows, extra ...any) ([]Candidate, error) {
+	return appendCandidates(nil, rows, extra...)
+}
+
+func appendCandidates(candidates []Candidate, rows pgx.Rows, extra ...any) ([]Candidate, error) {
 	defer rows.Close()
-	var (
-		candidates []Candidate
-		row        candidateRow
-	)
+	var row candidateRow
 	destinations := append(row.destinations(), extra...)
 	for rows.Next() {
 		row.candidate = Candidate{}

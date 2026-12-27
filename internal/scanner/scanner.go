@@ -1846,7 +1846,7 @@ func (s *Scanner) scanScope(
 	// Extras count as seen (so reconciliation keeps their rows) but are
 	// partitioned out of identity inference and match processing.
 	unseenExisting := unseenScanPresence(existing, filePaths)
-	existingCount := len(existing)
+	existingCount := existing.count
 	primaryPaths, extraCandidates := partitionExtraPaths(filePaths, folder.Type, folder.Paths, walkRoots)
 	run, err := s.newScopeRun(ctx, folder, reconcileRoots, len(filePaths))
 	if err != nil {
