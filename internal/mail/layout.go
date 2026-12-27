@@ -35,7 +35,7 @@ const (
 
 // LayoutOptions is the content RenderLayout places into the branded shell.
 type LayoutOptions struct {
-	// Brand supplies the header logo; the zero value is Silo's own. The
+	// Brand supplies the header logo; the zero value is Vio's own. The
 	// message must carry Brand.InlineImages() for the logo to display.
 	Brand Brand
 	// Preheader is the hidden inbox-preview snippet shown next to the subject

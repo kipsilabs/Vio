@@ -37,7 +37,7 @@ const megabytes = (bytes: number) =>
  * clients in `docs/admin-api.md`.
  *
  * `defaultUrl` is the bundled asset served while a slot is empty — the same
- * files `SiloBrand` and the favicon link fall back to. The login background has
+ * files `VioBrand` and the favicon link fall back to. The login background has
  * none: the auth pages just keep their theme gradient.
  */
 export const BRANDING_ASSET_SPECS: Record<BrandingAssetKind, BrandingAssetSpec> = {
@@ -49,7 +49,7 @@ export const BRANDING_ASSET_SPECS: Record<BrandingAssetKind, BrandingAssetSpec> 
         px: WORDMARK_PX,
         size: megabytes(WORDMARK_MAX_BYTES),
       }),
-    defaultUrl: "/silo-wordmark-sidebar.png",
+    defaultUrl: "/vio-wordmark-sidebar.png",
     emptyCaption: "web.admin.common.brandingAssets.defaultCaption",
   },
   mark: {
@@ -60,7 +60,7 @@ export const BRANDING_ASSET_SPECS: Record<BrandingAssetKind, BrandingAssetSpec> 
         px: MARK_PX,
         size: megabytes(MARK_MAX_BYTES),
       }),
-    defaultUrl: "/silo-icon-1024.png",
+    defaultUrl: "/vio-icon-1024.png",
     emptyCaption: "web.admin.common.brandingAssets.defaultCaption",
   },
   favicon: {

@@ -58,7 +58,7 @@ const DEFAULT_BRANDING: BrandingContextValue = {
 };
 
 // A non-null default means useBranding() is safe to call anywhere (e.g. in
-// SiloBrand rendered outside the provider in tests) and simply yields defaults.
+// VioBrand rendered outside the provider in tests) and simply yields defaults.
 export const BrandingContext = createContext<BrandingContextValue>(DEFAULT_BRANDING);
 
 function mapResponse(data: BrandingApiResponse | undefined): BrandingContextValue {
