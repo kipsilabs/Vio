@@ -1687,7 +1687,7 @@ func appendStreamSelectionArgs(args []string, opts TranscodeOpts) []string {
 	} else if bitmapBurnInActive(opts) {
 		args = append(args, "-map", "[vout]")
 	} else {
-		args = append(args, "-map", "0:v:0")
+		args = append(args, "-map", "0:V:0")
 	}
 	if audioTrackIndex >= 0 {
 		audioMap := fmt.Sprintf("0:a:%d", audioTrackIndex)
@@ -2968,13 +2968,13 @@ func gpuBitmapSubtitleGraph(mainPrefix, subInput, subUpload, gpuOverlay, postTai
 	overlayTail := joinFilters(gpuOverlay, postTail)
 	if !fit {
 		if mainPrefix == "" {
-			return subInput + subUpload + "[sub];[0:v:0][sub]" + overlayTail + "[vout]"
+			return subInput + subUpload + "[sub];[0:V:0][sub]" + overlayTail + "[vout]"
 		}
-		return "[0:v:0]" + mainPrefix + "[vmain];" + subInput + subUpload + "[sub];[vmain][sub]" + overlayTail + "[vout]"
+		return "[0:V:0]" + mainPrefix + "[vmain];" + subInput + subUpload + "[sub];[vmain][sub]" + overlayTail + "[vout]"
 	}
-	mainSplit := "[0:v:0]split=3[bsmain][bsref1][bsref2];"
+	mainSplit := "[0:V:0]split=3[bsmain][bsref1][bsref2];"
 	if mainPrefix != "" {
-		mainSplit = "[0:v:0]" + mainPrefix + ",split=3[bsmain][bsref1][bsref2];"
+		mainSplit = "[0:V:0]" + mainPrefix + ",split=3[bsmain][bsref1][bsref2];"
 	}
 	mainPad, ownPicture := "[bsmain]", ""
 	if gpuOverlay == overlayCUDAFilter {
@@ -3069,12 +3069,12 @@ func joinFilters(filters ...string) string {
 // bitmapSubtitleGraph labels the main video [vmain] after filters, then
 // composites the subtitle and runs tail, ending at [vout]. An empty main chain
 // becomes null, so the composite always reads a labeled pad and a deinterlace
-// prepended to [0:v:0] still feeds it.
+// prepended to [0:V:0] still feeds it.
 func bitmapSubtitleGraph(opts TranscodeOpts, sub, filters, tail string) string {
 	if filters == "" {
 		filters = "null"
 	}
-	graph := "[0:v:0]" + filters + "[vmain];" + bitmapSubtitleComposite(opts, "[vmain]", sub)
+	graph := "[0:V:0]" + filters + "[vmain];" + bitmapSubtitleComposite(opts, "[vmain]", sub)
 	if tail != "" {
 		graph += "," + tail
 	}
@@ -3121,7 +3121,7 @@ func appendBitmapSubtitleBurnInArgs(args []string, opts TranscodeOpts) []string 
 		// QSV device end-to-end (no VAAPI surface derivation, which deadlocks
 		// against remote HLS inputs).
 		graph = subInput + "format=bgra,hwupload[sub];" +
-			"[0:v:0][sub]overlay_vaapi=eof_action=pass," + qsvScaleFilter(opts.TargetResolution) + "[vout]"
+			"[0:V:0][sub]overlay_vaapi=eof_action=pass," + qsvScaleFilter(opts.TargetResolution) + "[vout]"
 	case "vaapi":
 		if opts.SoftwareVideoDecode {
 			graph = softwareDecodedBitmapBurnInGraph(opts, subInput, false)
@@ -3130,7 +3130,7 @@ func appendBitmapSubtitleBurnInArgs(args []string, opts TranscodeOpts) []string 
 		// GPU composite: same as QSV but the frames stay on VAAPI through the
 		// encoder, so no cross-device map is needed.
 		graph = subInput + "format=bgra,hwupload[sub];" +
-			"[0:v:0][sub]overlay_vaapi=eof_action=pass," + vaapiScaleFilter(opts.TargetResolution) + "[vout]"
+			"[0:V:0][sub]overlay_vaapi=eof_action=pass," + vaapiScaleFilter(opts.TargetResolution) + "[vout]"
 	default:
 		// NVENC and CPU: software overlay on CPU frames. Build the overlay
 		// fragment (subtitle input + optional post-scale) once, then wire it into
@@ -3145,11 +3145,11 @@ func appendBitmapSubtitleBurnInArgs(args []string, opts TranscodeOpts) []string 
 			graph = softwareDecodedBitmapBurnInGraph(opts, subInput, false)
 		} else if opts.HWAccel == transcodeHWNVENC {
 			// Download to CPU for the overlay, then re-upload to CUDA.
-			graph = "[0:v:0]" + hwSurfaceToCPUFilter(opts) + "[vmain];[vmain]" + cpuFilters +
+			graph = "[0:V:0]" + hwSurfaceToCPUFilter(opts) + "[vmain];[vmain]" + cpuFilters +
 				",format=nv12,hwupload_cuda[vout]"
 		} else {
 			// CPU encoding: overlay directly on decoded frames.
-			graph = "[0:v:0]" + cpuFilters + "[vout]"
+			graph = "[0:V:0]" + cpuFilters + "[vout]"
 		}
 	}
 
@@ -3168,7 +3168,7 @@ func softwareDecodedBitmapBurnInGraph(opts TranscodeOpts, subInput string, qsv b
 	if qsv {
 		filters += ",hwmap=derive_device=qsv,format=qsv"
 	}
-	return "[0:v:0]format=yuv420p[vmain];[vmain]" + filters + "[vout]"
+	return "[0:V:0]format=yuv420p[vmain];[vmain]" + filters + "[vout]"
 }
 
 // appendSubtitleBurnInArgs adds subtitle burn-in filter arguments for TEXT
