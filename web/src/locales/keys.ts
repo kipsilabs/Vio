@@ -7893,6 +7893,7 @@ export type MessageKey =
   | "web.admin.settings.network.direct.connected.account"
   | "web.admin.settings.network.direct.connected.connectedSince"
   | "web.admin.settings.network.direct.connected.device"
+  | "web.admin.settings.network.direct.connected.empty"
   | "web.admin.settings.network.direct.connected.emptyOnThisServer"
   | "web.admin.settings.network.direct.connected.noMatch"
   | "web.admin.settings.network.direct.connected.peerEndpoint"
@@ -9323,6 +9324,24 @@ export type MessageKey =
   | "web.admin.settings.search.storage.setting.tokenQueryParameter"
   | "web.admin.settings.search.storage.setting.tokenSecret"
   | "web.admin.settings.search.storage.setting.whatShouldMove"
+  | "web.admin.settings.search.streaming.description"
+  | "web.admin.settings.search.streaming.label"
+  | "web.admin.settings.search.streaming.setting.allowHttpForLocalManifests"
+  | "web.admin.settings.search.streaming.setting.allowPrivateNetworkStreams"
+  | "web.admin.settings.search.streaming.setting.cacheTtl"
+  | "web.admin.settings.search.streaming.setting.enableQualityProfiles"
+  | "web.admin.settings.search.streaming.setting.enableStreaming"
+  | "web.admin.settings.search.streaming.setting.manifestUrl"
+  | "web.admin.settings.search.streaming.setting.monitorFile"
+  | "web.admin.settings.search.streaming.setting.moviesLibraryId"
+  | "web.admin.settings.search.streaming.setting.networkAccess"
+  | "web.admin.settings.search.streaming.setting.quality"
+  | "web.admin.settings.search.streaming.setting.qualityPreset"
+  | "web.admin.settings.search.streaming.setting.scheduleRefresh"
+  | "web.admin.settings.search.streaming.setting.seriesLibraryId"
+  | "web.admin.settings.search.streaming.setting.stremioProvider"
+  | "web.admin.settings.search.streaming.setting.tmdbApiKey"
+  | "web.admin.settings.search.streaming.setting.virtualLibraries"
   | "web.admin.settings.search.title"
   | "web.admin.settings.security.backend.description"
   | "web.admin.settings.security.backend.descriptionNoRedis"
@@ -17301,6 +17320,7 @@ export type MessageKey =
   | "web.requests.seasons.requested"
   | "web.requests.seasons.season"
   | "web.requests.seasons.seasonNamed"
+  | "web.requests.seasons.seasonSource"
   | "web.requests.seasons.title"
   | "web.requests.seasons.upcoming"
   | "web.requests.selections.add"
@@ -20291,6 +20311,7 @@ export type MessageKey =
   | "web.wrapped.usualHour"
   | "web.wrapped.watches"
   | "web.wrapped.year";
+
 
 export interface AppLocale {
   tag: string;

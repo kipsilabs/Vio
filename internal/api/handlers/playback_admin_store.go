@@ -47,19 +47,20 @@ func (r PlaybackEndReason) userInitiated() bool {
 // AdminPlaybackHistoryEntry is the finalized admin-facing record for a
 // playback attempt.
 type AdminPlaybackHistoryEntry struct {
-	SessionID       string
-	UserID          int
-	ProfileID       string
-	ProfileName     string
-	MediaItemID     string
-	MediaFileID     int
-	PlayMethod      string
-	StartedAt       string
-	EndedAt         string
-	WatchedSeconds  float64
-	DurationSeconds *float64
-	Completed       bool
-	ClientIP        string
+	SessionID            string
+	UserID               int
+	ProfileID            string
+	ProfileName          string
+	MediaItemID          string
+	MediaFileID          int
+	EffectiveMediaFileID int
+	PlayMethod           string
+	StartedAt            string
+	EndedAt              string
+	WatchedSeconds       float64
+	DurationSeconds      *float64
+	Completed            bool
+	ClientIP             string
 	// Watch is the session's measured watch time. WatchedSeconds is where the
 	// play ended, not how much of it was watched.
 	Watch playback.WatchTime
@@ -141,6 +142,9 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 	const target = `COALESCE((
 		SELECT COALESCE(NULLIF(episode_id, ''), content_id, '')
 		FROM media_files WHERE id = $6 AND $5::text <> '' FOR SHARE
+	), (
+		SELECT COALESCE(NULLIF(episode_id, ''), content_id, '')
+		FROM media_files WHERE id = $27 AND $27 <> $6 AND $5::text <> '' FOR SHARE
 	), $5)`
 	batch := &pgx.Batch{}
 	batch.Queue(`
@@ -205,6 +209,7 @@ func historyBatch(entry AdminPlaybackHistoryEntry) *pgx.Batch {
 		nullableString(entry.VideoDecision),
 		nullableString(entry.AudioDecision),
 		nullableString(string(entry.EndReason)),
+		entry.EffectiveMediaFileID,
 	)
 	queueHistoryFacts(batch, entry)
 	return batch
