@@ -14,6 +14,14 @@
     "client_playback_context"
   ],
   "properties": {
+    "previous_playback_attempt_id": {
+      "$ref": "#/$defs/bounded_identifier",
+      "description": "Optional. The attempt whose explicit audio and subtitle selections a restart should carry when this request names neither. Resolved from the durable attempt store, so it works across replicas and after the predecessor session stopped; omit it to use the legacy unique-live-session match."
+    },
+    "force_relink": {
+      "type": "boolean",
+      "description": "When true, the server re-queries the provider for a fresh virtual-source listing instead of trusting the cached or pinned candidate; clients set it only on explicit retries of unavailable versions or no-streams terminals."
+    },
     "protocol_version": {
       "type": "integer",
       "const": 3
