@@ -2187,9 +2187,10 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 		return enqueued, err
 	}
 	// A confirmed artwork miss against a job parked in a long retry backoff
-	// is an explicit viewer need: pull stale queued rows due now (bounded
-	// by the same one-hour staleness the candidate filter uses, so repeat
-	// hits on a still-failing source cannot hot-loop the budget reset).
+	// is an explicit viewer need: pull backed-off queued rows due now. The
+	// attempt-count/far-future conditions are the state the enqueue upsert
+	// preserves (it refreshes updated_at), and they bound repeat hits on a
+	// still-failing source so the budget reset cannot hot-loop.
 	_ = r.pullStaleQueuedRepairDue(ctx, inputs)
 	return enqueued, nil
 }
@@ -2199,8 +2200,9 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 // there.
 var repairStoredPathPattern = regexp.MustCompile(`(\b\w+\.\w+_path) = ANY\(\$2\)`)
 
-// pullStaleQueuedRepairDue makes queued repair jobs whose last attempt is
-// over an hour old due immediately, with a fresh attempt budget.
+// pullStaleQueuedRepairDue makes queued repair jobs parked in a long
+// retry backoff (attempts spent, next attempt over an hour out) due
+// immediately, with a fresh attempt budget.
 func (r *ImageCacheJobRepository) pullStaleQueuedRepairDue(ctx context.Context, inputs []EnqueueImageCacheJobInput) error {
 	if len(inputs) == 0 {
 		return nil
@@ -2224,7 +2226,8 @@ func (r *ImageCacheJobRepository) pullStaleQueuedRepairDue(ctx context.Context, 
 		  AND j.image_type = k.image_type
 		  AND j.target_language = k.target_language
 		  AND j.status = 'queued'
-		  AND j.updated_at < NOW() - interval '1 hour'`, targetTypes, contentIDs, imageTypes, languages)
+		  AND j.attempt_count > 0
+		  AND j.next_attempt_at > NOW() + interval '1 hour'`, targetTypes, contentIDs, imageTypes, languages)
 	return err
 }
 
