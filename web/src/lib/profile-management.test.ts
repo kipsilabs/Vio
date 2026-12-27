@@ -83,7 +83,7 @@ describe("profile-management", () => {
       clearKidsPreset(
         createProfileDraft(
           makeProfile({
-            avatar: avatarPresetRef("dicebear:identicon:swift-fox"),
+            avatar: avatarPresetRef("farm-1"),
             is_child: true,
             max_content_rating: "PG",
             library_restrictions_enabled: true,
@@ -93,7 +93,7 @@ describe("profile-management", () => {
         ),
       ),
     ).toMatchObject({
-      avatarPreset: "dicebear:identicon:swift-fox",
+      avatarPreset: "farm-1",
       isChild: false,
       maxContentRating: "",
       maxPlaybackQuality: "any",

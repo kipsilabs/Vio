@@ -24,6 +24,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useViewTransition", () => ({ useViewTransitionNavigate: () => vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({ useOptionalAuth: () => null }));
+vi.mock("@/components/watchtogether/usePartyUpgrades", () => ({
+  usePartyUpgrades: () => false,
+}));
 vi.mock("@/hooks/queries/settingValues", () => ({
   useSettingValue: () => ({
     value: "host_only",

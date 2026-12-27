@@ -9,22 +9,20 @@ import OAuthComplete from "./OAuthComplete";
 
 const request = vi.hoisted(() => vi.fn());
 const completeLogin = vi.hoisted(() => vi.fn());
-const tokens = vi.hoisted(() => ({ access: vi.fn(), refresh: vi.fn() }));
+const sessionFromTokenPair = vi.hoisted(() =>
+  vi.fn((pair: { access_token: string; refresh_token: string; expires_in: number }) => ({
+    access_token: pair.access_token,
+    refresh_token: pair.refresh_token,
+    expires_in: pair.expires_in,
+    user: { id: "1", username: "alice" },
+  })),
+);
 
 vi.mock("@/api/v2/request", async () => ({
   ...(await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request")),
   v2: request,
 }));
-vi.mock("@/api/client", () => ({
-  setAccessToken: tokens.access,
-  setRefreshToken: tokens.refresh,
-}));
-vi.mock("@/api/v2/account", () => ({
-  userFromAccount: (account: { id: string; username: string }) => ({
-    id: account.id,
-    username: account.username,
-  }),
-}));
+vi.mock("@/api/v2/account", () => ({ sessionFromTokenPair }));
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ completeLogin }) }));
 
 const COMPLETION = {
@@ -57,8 +55,13 @@ afterEach(() => {
   cleanup();
   request.mockReset();
   completeLogin.mockReset();
-  tokens.access.mockReset();
-  tokens.refresh.mockReset();
+  sessionFromTokenPair.mockReset();
+  sessionFromTokenPair.mockImplementation((pair) => ({
+    access_token: pair.access_token,
+    refresh_token: pair.refresh_token,
+    expires_in: pair.expires_in,
+    user: { id: "1", username: "alice" },
+  }));
   window.history.replaceState(null, "", "/");
 });
 
@@ -97,12 +100,11 @@ it("sends a refused code back to the login page, which does not restart the prov
   mount();
   await landedOn("/login?error=oauth_failed&reason=session_expired");
   expect(completeLogin).not.toHaveBeenCalled();
-  expect(tokens.access).toHaveBeenLastCalledWith(null);
 });
 
 it("reports a failure after the code was redeemed as a failed sign-in", async () => {
-  request.mockImplementation(async (operation: string) => {
-    if (operation === "POST /api/v2/auth/oauth/complete") return COMPLETION;
+  request.mockResolvedValue(COMPLETION);
+  sessionFromTokenPair.mockImplementationOnce(() => {
     throw new V2ProblemError("getAccount", {
       type: "https://siloserver.org/docs/api/v2/problems/internal_error",
       title: "Internal error",
@@ -112,7 +114,6 @@ it("reports a failure after the code was redeemed as a failed sign-in", async ()
   mount();
   await landedOn("/login?error=oauth_failed&reason=login_failed");
   expect(completeLogin).not.toHaveBeenCalled();
-  expect(tokens.refresh).toHaveBeenLastCalledWith(null);
 });
 
 it("sends a visit without a code back to the login page", async () => {

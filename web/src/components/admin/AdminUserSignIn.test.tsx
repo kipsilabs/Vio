@@ -183,7 +183,7 @@ describe("AdminUserSignIn identities", () => {
     await user.click(await screen.findByRole("button", { name: "Unlink Company SSO (alice)" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(
-      "alice won't be able to sign in until you set a password or connect a provider again.",
+      "alice won’t be able to sign in until you set a password or connect a provider again.",
     );
     await user.click(within(dialog).getByRole("button", { name: "Unlink" }));
     await waitFor(() =>

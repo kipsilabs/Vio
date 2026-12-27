@@ -2411,6 +2411,9 @@ export function usePlaybackSession(
       if (forceRelink) {
         body.force_relink = true;
       }
+      if (partyPreparation) {
+        body.watch_party_preparation = partyPreparation;
+      }
 
       return await startPlaybackV2(config, body);
       // carriedAudioTrackID is a per-call argument, not render-scope state, so
@@ -2418,6 +2421,7 @@ export function usePlaybackSession(
     },
     [
       allowAlternateVersions,
+      partyPreparation,
       clientCapabilities,
       clientPlaybackContext,
       config,

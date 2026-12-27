@@ -416,12 +416,17 @@ func (n *Node) SignTarget() nodeauth.Target {
 
 // Keyring returns the signing keyring for calls to stream nodes: each node's
 // own key, by its kind and URL.
-func (r *KeyRegistry) Keyring() nodeauth.Keyring {
-	return registryKeyring{registry: r}
+func (r *KeyRegistry) Keyring(sharedSecrets ...func() string) nodeauth.Keyring {
+	var sharedSecret func() string
+	if len(sharedSecrets) > 0 {
+		sharedSecret = sharedSecrets[0]
+	}
+	return registryKeyring{registry: r, sharedSecret: sharedSecret}
 }
 
 type registryKeyring struct {
-	registry *KeyRegistry
+	registry     *KeyRegistry
+	sharedSecret func() string
 }
 
 // KeyFor implements nodeauth.Keyring. A target gets only the key of the node
@@ -444,10 +449,13 @@ func (k registryKeyring) KeyFor(target nodeauth.Target, nodeURL string) (string,
 		switch {
 		case cred == nil:
 			return "", nodeauth.ErrUnknownNode
-		case cred.key == "":
-			return "", nodeauth.ErrNoNodeKey
+		case cred.key != "":
+			return cred.key, nil
 		}
-		return cred.key, nil
+		if k.sharedSecret == nil {
+			return "", nodeauth.ErrNoSecret
+		}
+		return k.sharedSecret(), nil
 	}
 	return "", errors.New("node auth: unsupported signing target")
 }
