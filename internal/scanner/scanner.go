@@ -1060,7 +1060,7 @@ func (s *Scanner) scanPaths(
 
 	// protectedRoots was resolved above, before any reconciliation ran.
 	existingPresence := scanPresenceOf(existingFiles)
-	s.markMissingExcludingProtected(ctx, folder.ID, existingPresence, seenPaths, protectedRoots, result)
+	s.markMissingExcludingProtected(ctx, folder.ID, existingPresence, seenPaths, protectedRoots, time.Time{}, result)
 
 	// Reconcile only the content this subtree's files link to, now or before
 	// processing. Present-state repair above was scoped the same way.
@@ -1904,7 +1904,7 @@ func (s *Scanner) applyScopedScan(
 	}
 	// unseenExisting is already the cataloged files the walk did not see, so
 	// there is no seen set left to check them against.
-	s.markMissingExcludingProtected(ctx, folder.ID, scope.unseenExisting, nil, protectedRoots, scope.result)
+	s.markMissingExcludingProtected(ctx, folder.ID, scope.unseenExisting, nil, protectedRoots, time.Time{}, scope.result)
 
 	staleFileIDs := collectStaleRemovedPathFileIDs(scope.unseenExisting, nil, scope.reconcileRoots)
 	if forceDeleteAll && scope.walkedFiles == 0 {
@@ -1962,6 +1962,7 @@ func (s *Scanner) markMissingExcludingProtected(
 	existingFiles []scanPresence,
 	seenPaths map[string]bool,
 	protectedRoots []string,
+	inventoryAt time.Time,
 	result *ScanResult,
 ) {
 	now := time.Now().UTC()
@@ -4620,4 +4621,20 @@ func (s *Scanner) markerPrefixEmpty(ctx context.Context) bool {
 	c.checkedAt = startedAt
 	c.empty = err == nil && len(objects) == 0
 	return c.empty
+}
+
+// collectStaleRemovedPathFileIDs returns the IDs of cataloged files the walk
+// did not see and that no protected root covers.
+func collectStaleRemovedPathFileIDs(existingFiles []scanPresence, seenPaths map[string]bool, roots []string) []int {
+	ids := make([]int, 0)
+	for _, existing := range existingFiles {
+		if seenPaths[existing.FilePath] {
+			continue
+		}
+		if pathWithinAnyRoot(existing.FilePath, roots) {
+			continue
+		}
+		ids = append(ids, existing.ID)
+	}
+	return ids
 }
