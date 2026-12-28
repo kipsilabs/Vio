@@ -27,7 +27,7 @@ func TestRenderLayoutEscapesAndPlacesContent(t *testing.T) {
 	if !strings.Contains(out, `<span id="footer-marker">fine print</span>`) {
 		t.Fatalf("footer HTML not passed through:\n%s", out)
 	}
-	if !strings.Contains(out, `src="cid:silo-logo"`) || !strings.Contains(out, `alt="`+branding.DefaultServerName+`"`) {
+	if !strings.Contains(out, `src="cid:vio-logo"`) || !strings.Contains(out, `alt="`+branding.DefaultServerName+`"`) {
 		t.Fatalf("default logo missing:\n%s", out)
 	}
 }

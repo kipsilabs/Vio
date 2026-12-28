@@ -137,15 +137,23 @@ func Value(side *string) string {
 	return *side
 }
 
-// AssertNoSecrets fails when any secret appears in the row. It searches the
-// whole row, so each secret must be a value nothing else in the row can hold
-// by chance: a short digit string such as a PIN turns up in the node id,
-// timestamps, and ids now and then.
+// AssertNoSecrets fails when any secret appears in the row's recorded
+// changes, which is where an emitter would leak a value. It deliberately
+// does not search the whole row: metadata such as the node id, timestamps,
+// and numeric ids can hold a short digit secret (a PIN) by chance, which
+// made this assertion flake whenever the wall clock spelled the PIN.
 func (r Row) AssertNoSecrets(t *testing.T, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {
-		if secret != "" && strings.Contains(r.Raw, secret) {
-			t.Fatalf("row %d contains secret %q: %s", r.ID, secret, r.Raw)
+		if secret == "" {
+			continue
+		}
+		for _, change := range r.Changes {
+			for _, side := range []*string{change.Before, change.After} {
+				if side != nil && strings.Contains(*side, secret) {
+					t.Fatalf("row %d contains secret %q: %s", r.ID, secret, r.Raw)
+				}
+			}
 		}
 	}
 }

@@ -174,17 +174,22 @@ export function QualityMenu({
     [versions],
   );
   const effectiveCriteria = userCriteria.length > 0 ? userCriteria : serverRanking.criteria;
-  const orderedVersions = useMemo(
-    () =>
-      removeFailedVersions(
-        sortVersionsByCriteria(
-          versions ?? [],
-          effectiveCriteria,
-          (version) => version.sortable ?? {},
-        ),
+  const orderedVersions = useMemo(() => {
+    // With no viewer override, keep the incoming (server/watch) order: the
+    // server criteria describe how that order was produced, and re-sorting
+    // here would lose the confirmed/language/source tiers the client never
+    // receives, leaving score/resolution/size to decide instead.
+    if (userCriteria.length === 0) {
+      return removeFailedVersions([...(versions ?? [])]);
+    }
+    return removeFailedVersions(
+      sortVersionsByCriteria(
+        versions ?? [],
+        effectiveCriteria,
+        (version) => version.sortable ?? {},
       ),
-    [versions, effectiveCriteria],
-  );
+    );
+  }, [versions, effectiveCriteria, userCriteria]);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // The same cheap, provider-free playability pass the item page runs: the

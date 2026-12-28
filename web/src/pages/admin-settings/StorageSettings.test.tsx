@@ -1445,4 +1445,29 @@ describe("StorageSettings", () => {
       );
     });
   });
+
+  it.each([
+    ["not_writable", /Silo can’t write to the new folder/],
+    ["from_a_newer_server", /Target storage could not be verified/],
+  ])("explains a failed migration with reason %s", (failure_reason, text) => {
+    taskJobsMock.mockReturnValue({
+      data: [
+        {
+          id: "failed-transition",
+          status: "failed",
+          result_payload: {
+            phase: "failed",
+            failure_category: "target_check_failed",
+            failure_reason,
+          },
+        },
+      ],
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    stageForm({});
+    render(<StorageSettings />);
+
+    expect(screen.getByText(text)).toBeVisible();
+  });
 });

@@ -390,7 +390,9 @@ export interface UpdateItemMetadataRequest {
   tvdb_id?: string;
   season_number?: number;
   episode_number?: number;
-  locked_fields?: number[];
+  /** Locks to add and to remove. The server keeps every other lock. */
+  lock_fields?: number[];
+  unlock_fields?: number[];
 }
 
 const itemMetadataWriteKey = (contentId: string) => ["items", "metadata-write", contentId] as const;
@@ -443,6 +445,17 @@ function startedFor(contentId: string) {
 // Whether an image apply or upload for the item is still running.
 export function useItemImageWritePending(contentId: string) {
   return useIsMutating({ mutationKey: itemImageWriteKey, predicate: startedFor(contentId) }) > 0;
+}
+
+// Whether a write to the item's lock list is still running: a metadata save
+// changes the locks it names, an image apply or upload adds its slot's lock,
+// and a Reset to Provider clears the list. A lock toggle waits for all three,
+// so it flips the lock the finished write left.
+export function useItemLockListWritePending(contentId: string) {
+  const metadataWriting = useItemMetadataSavePending(contentId);
+  const imageWriting = useItemImageWritePending(contentId);
+  const resetting = useItemMetadataResetPending(contentId);
+  return metadataWriting || imageWriting || resetting;
 }
 
 // Whether a Reset to Provider for the item is still running, until the item

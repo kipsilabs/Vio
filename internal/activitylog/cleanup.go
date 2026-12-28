@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/partman"
 )
 
 const (
@@ -24,9 +26,10 @@ type SettingsStore interface {
 
 type PartitionManager interface {
 	EnsureFuturePartitions(ctx context.Context) error
+	EnsureIndexes(ctx context.Context, names ...string) error
 	DropExpiredPartitions(ctx context.Context, cutoff time.Time) ([]string, error)
 	DeleteExpiredRowsFromDefault(ctx context.Context, cutoff time.Time) (int64, error)
-	EnsureIndexes(ctx context.Context, names ...string) error
+	ReplaceIndexes(ctx context.Context, indexes []partman.IndexReplacement) error
 }
 
 // SeedDefaults writes default activity log settings if not already set.

@@ -144,6 +144,10 @@
 ./internal/catalog TestClearMatchTextDB
 # A refresh fetched under an identity a correction replaced writes no localization.
 ./internal/catalog TestUpsertForIdentitySkipsAReplacedIdentityDB
+# An unchanged refresh still matches provider IDs and can enqueue image work.
+./internal/catalog TestItemLocalizationRefreshIdentityDB
+# A short model's padded embedding stays exact without storing its zero tail in full.
+./internal/recommendations TestPaddedEmbeddingStoragePostgres
 
 # Sidecar artwork saved on an unmatched item does not overwrite a match or an
 # artwork change that committed after the read.
@@ -1101,6 +1105,7 @@
 # returns its row.
 ./internal/api/handlers TestPluginListsKeepWorkingWithAnUnreadableArchiveDB
 ./internal/api/handlers TestPluginSettingsSkipLegacyRouteDB
+./internal/api/handlers TestPluginSettingsResolveLegacyInstallPathDB
 
 # A refused automatic plugin update stays on its installation until it is
 # cleared or the installed version changes.
@@ -2066,3 +2071,20 @@
 # A private recap must exclude removed, restricted and other profiles’ viewing.
 ./internal/api/handlers TestWrappedLateStopDB
 ./internal/api/handlers TestWrappedProfileHistoryDB
+
+# A failed storage migration logs its error without credentials and keeps the
+# reason the admin sees.
+./internal/adminjob TestFailedStorageTransitionLogsErrorAndKeepsReasonDB
+
+# Deleting an access group must not leave an invitation that creates its
+# account in the default group, which can allow more than the invited one.
+./internal/invitations TestAccessGroupDeleteKeepsLiveInvitationGroupDB
+./internal/invitations TestAccessGroupDeleteRevokesExpiredInvitationDB
+./internal/invitations TestAccessGroupDeleteWaitsForResendDB
+# Creating an invitation while its library is deleted must not deadlock with a
+# group change.
+./internal/invitations TestInvitationCreateWaitsForLibraryBeforeGroupDB
+
+# A lock one editor sets disappears when another changes a different lock at the
+# same moment, so a refresh overwrites the field.
+./internal/catalog TestLockChangesKeepConcurrentLocksDB

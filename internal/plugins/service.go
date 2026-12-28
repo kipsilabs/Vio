@@ -1558,6 +1558,19 @@ func (s *Service) ensureLoadedInstallation(
 	return s.archiveCache.Ensure(ctx, installation)
 }
 
+// ResolvedInstallPath returns where this host keeps the installation's
+// files, resolving a stored legacy InstallPath into the configured cache
+// root when one is set. Without a cache it is the stored path.
+func (s *Service) ResolvedInstallPath(installation *Installation) (string, error) {
+	if s == nil || s.archiveCache == nil {
+		if installation == nil {
+			return "", errors.New("plugin installation is required")
+		}
+		return installation.InstallPath, nil
+	}
+	return s.archiveCache.ResolvedInstallPath(installation)
+}
+
 // ReadInstalledManifest reads the manifest for the supplied installation row.
 // It can reuse a binary verification, so only callers that never execute the
 // binary may use it.

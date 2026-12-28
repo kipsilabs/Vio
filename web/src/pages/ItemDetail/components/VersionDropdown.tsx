@@ -174,17 +174,6 @@ function VersionDropdown({
     [activeVersions, watch],
   );
   const effectiveCriteria = userCriteria.length > 0 ? userCriteria : serverRanking.criteria;
-  const orderedVersions = useMemo(() => {
-    // An explicit empty ranking means the server already supplied the order.
-    // Restore it from watch detail after the catalog/edition fallback sorting.
-    if (effectiveCriteria.length === 0 && serverRanking.fromPayload && watch?.versions) {
-      const positions = new Map(watch.versions.map((version, index) => [version.file_id, index]));
-      return [...activeVersions].sort(
-        (a, b) => (positions.get(a.file_id) ?? Infinity) - (positions.get(b.file_id) ?? Infinity),
-      );
-    }
-    return sortVersionsByCriteria(activeVersions, effectiveCriteria, versionSortableFromFile);
-  }, [activeVersions, effectiveCriteria, serverRanking.fromPayload, watch]);
   const watchVersionByFileId = useMemo(() => {
     const versions = new Map<number, FileVersion>();
     for (const version of watch?.versions ?? []) {
@@ -192,15 +181,16 @@ function VersionDropdown({
     }
     return versions;
   }, [watch]);
-  const renderedVersions = useMemo(
+  // The catalog item detail lacks the custom-format score and matched
+  // formats and may omit the track inventories; all live on the watch
+  // detail. Merge per field, falling back to the watch row's tracks, so
+  // the rows show the score, the Radarr-style release line, and the
+  // language badges the in-player menu shows. The merge runs BEFORE
+  // ordering so explicit viewer criteria can sort by the score too.
+  const mergedVersions = useMemo(
     () =>
-      orderedVersions.map((version) => {
+      activeVersions.map((version) => {
         const watchVersion = watchVersionByFileId.get(version.file_id);
-        // The catalog item detail lacks the custom-format score and matched
-        // formats and may omit the track inventories; all live on the watch
-        // detail. Merge per field, falling back to the watch row's tracks, so
-        // the rows show the score, the Radarr-style release line, and the
-        // language badges the in-player menu shows.
         const score = watchVersion?.format_score;
         const matchedFormats = watchVersion?.matched_formats;
         const needsScore = score != null && version.format_score == null;
@@ -219,8 +209,23 @@ function VersionDropdown({
           ...(needsSubtitle ? { subtitle_tracks: watchVersion?.subtitle_tracks } : {}),
         };
       }),
-    [orderedVersions, watchVersionByFileId],
+    [activeVersions, watchVersionByFileId],
   );
+  const orderedVersions = useMemo(() => {
+    // With no viewer override, the server's watch order is the ranking. The
+    // criteria payload only describes that order: re-sorting client-side
+    // would drop the confirmed/language/source tiers (internal signals the
+    // payload never carries), leaving resolution/size to decide instead.
+    // Restore the watch order whenever the viewer has not chosen their own.
+    if (userCriteria.length === 0 && serverRanking.fromPayload && watch?.versions) {
+      const positions = new Map(watch.versions.map((version, index) => [version.file_id, index]));
+      return [...mergedVersions].sort(
+        (a, b) => (positions.get(a.file_id) ?? Infinity) - (positions.get(b.file_id) ?? Infinity),
+      );
+    }
+    return sortVersionsByCriteria(mergedVersions, effectiveCriteria, versionSortableFromFile);
+  }, [mergedVersions, effectiveCriteria, userCriteria, serverRanking.fromPayload, watch]);
+  const renderedVersions = orderedVersions;
 
   // The trigger's label must match the selected row. `activeVersion` is resolved
   // from the un-enriched item-detail list, so look it up in the watch-merged

@@ -25,7 +25,7 @@ import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import AppSidebar from "@/components/AppSidebar";
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
-import { SiloBrand } from "@/components/SiloBrand";
+import { VioBrand } from "@/components/VioBrand";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import { buildQueryCatalogHref, parseCatalogSearchParams } from "@/pages/catalogSearchParams";
@@ -474,7 +474,7 @@ export default function Layout({ children }: LayoutProps) {
                 </button>
               </SheetTrigger>
               <ViewTransitionLink to="/" className="flex items-center gap-2.5">
-                <SiloBrand className="h-10 w-[94px]" />
+                <VioBrand className="h-10 w-[94px]" />
               </ViewTransitionLink>
             </div>
             <div className="flex items-center gap-2">

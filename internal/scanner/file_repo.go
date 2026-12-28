@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -506,7 +507,10 @@ func scanMediaFile(row pgx.Row) (*models.MediaFile, error) {
 		f.AudioTracks = []models.AudioTrack{}
 	}
 
-	// Deserialize JSONB fields.
+	// Deserialize JSONB fields. Unmarshal reuses slice elements, so start
+	// fresh: omitted subtitle fields cannot inherit a previous file's
+	// flags or stream index.
+	f.SubtitleTracks, f.ExternalSubtitles = nil, nil
 	if len(subtitleTracksJSON) > 0 {
 		if err := json.Unmarshal(subtitleTracksJSON, &f.SubtitleTracks); err != nil {
 			return nil, fmt.Errorf("unmarshaling subtitle_tracks: %w", err)
@@ -1008,9 +1012,19 @@ func stringPtrValue(value *string) string {
 	return *value
 }
 
-// serializeJSONB marshals a value to JSON bytes, returning nil for empty slices.
+// serializeJSONB stores nil slices as SQL NULL and empty slices as [].
 func serializeJSONB(v any) ([]byte, error) {
-	data, err := json.Marshal(v)
+	var data []byte
+	var err error
+	switch v.(type) {
+	case []models.SubtitleTrack, []models.ExternalSubtitle:
+		// Missing subtitle fields decode to their zero values. Keep the
+		// model tags intact for playback fixtures and preserve explicit
+		// false values on video tracks, where absence means unchecked.
+		data, err = jsonv2.Marshal(v, json.DefaultOptionsV1(), jsonv2.OmitZeroStructFields(true))
+	default:
+		data, err = json.Marshal(v)
+	}
 	if err != nil {
 		return nil, err
 	}

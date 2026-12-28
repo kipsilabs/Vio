@@ -50,8 +50,8 @@ func TestSortValueForAttributes(t *testing.T) {
 		{"source unknown", sortAttributeSource, stream.StreamCandidate{SourceType: "cam"}, QualityProfile{}, 4, true},
 		{"confirmed true", sortAttributeConfirmed, stream.StreamCandidate{SourceConfirmed: true}, QualityProfile{}, 0, true},
 		{"confirmed false", sortAttributeConfirmed, stream.StreamCandidate{SourceConfirmed: false}, QualityProfile{}, 1, true},
-		{"language exact", sortAttributeLanguage, stream.StreamCandidate{AudioLanguages: []string{"pt-BR"}}, QualityProfile{Language: "pt-BR"}, 0, true},
-		{"language multi", sortAttributeLanguage, stream.StreamCandidate{IsMultiAudio: true}, QualityProfile{Language: "pt-BR"}, 3, true},
+		{"language exact", sortAttributeLanguage, stream.StreamCandidate{AudioLanguages: []string{"pt-BR"}}, QualityProfile{Language: "pt-BR"}, 3, true},
+		{"language multi", sortAttributeLanguage, stream.StreamCandidate{IsMultiAudio: true}, QualityProfile{Language: "pt-BR"}, 7, true},
 		{"language no match", sortAttributeLanguage, stream.StreamCandidate{AudioLanguages: []string{"eng"}}, QualityProfile{Language: "pt-BR"}, 0, false},
 		{"language no preference", sortAttributeLanguage, stream.StreamCandidate{AudioLanguages: []string{"eng"}}, QualityProfile{}, 0, false},
 	}

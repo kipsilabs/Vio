@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
 import InvitationsTab from "./InvitationsTab";
@@ -13,9 +13,10 @@ const mocks = vi.hoisted(() => ({
   profile: true,
   emailDelivery: true,
   listError: false,
-  rows: true,
+  rows: true as boolean | object[],
   linkRow: false,
   publicURL: "https://media.example.test" as string | undefined,
+  groups: undefined as object[] | undefined,
 }));
 // The claim link box renders its URL folder by folder, so match its whole text.
 function claimLinkText(url: string) {
@@ -55,7 +56,19 @@ vi.mock("@/hooks/queries/admin/invitations", () => ({
     },
   }),
   useAdminInvitations: () => ({
-    data: { pages: [{ items: mocks.rows ? (mocks.linkRow ? [linkRow, row] : [row]) : [] }] },
+    data: {
+      pages: [
+        {
+          items: Array.isArray(mocks.rows)
+            ? mocks.rows
+            : mocks.rows
+              ? mocks.linkRow
+                ? [linkRow, row]
+                : [row]
+              : [],
+        },
+      ],
+    },
     isError: mocks.listError,
     error: new Error("Cursor expired"),
     restart: mocks.restart,
@@ -71,7 +84,9 @@ vi.mock("@/hooks/queries/admin/settings", () => ({
     data: mocks.publicURL === undefined ? undefined : { "server.public_url": mocks.publicURL },
   }),
 }));
-vi.mock("@/hooks/queries/admin/accessGroups", () => ({ useAccessGroups: () => ({ data: [] }) }));
+vi.mock("@/hooks/queries/admin/accessGroups", () => ({
+  useAccessGroups: () => ({ data: mocks.groups }),
+}));
 vi.mock("@/hooks/queries/admin/libraries", () => ({ useAdminLibraries: () => ({ data: [] }) }));
 // The viewer is the server Owner, who may invite an admin.
 vi.mock("@/hooks/queries/admin/users", () => ({ useViewerIsOwner: () => true }));
@@ -92,6 +107,7 @@ beforeEach(() => {
   mocks.linkRow = false;
   mocks.publicURL = "https://media.example.test";
   mocks.restart.mockResolvedValue(undefined);
+  mocks.groups = [];
   localStorage.clear();
   sessionStorage.clear();
   setAccessToken("account");
@@ -303,4 +319,32 @@ it("emails a new link only when asked and email is configured", async () => {
       expect.objectContaining({ id: "8", delivery: "link" }),
     ),
   );
+});
+it("names an invitation's access group and calls it default only when that is known", () => {
+  mocks.groups = [
+    { id: 1, name: "Everyone", is_default: true },
+    { id: 2, name: "Guests", is_default: false },
+  ];
+  mocks.rows = [
+    { ...row, id: "1", email: "named@example.invalid", access_group_id: "2" },
+    { ...row, id: "2", email: "none@example.invalid" },
+    { ...row, id: "3", email: "unlisted@example.invalid", access_group_id: "9" },
+    { ...row, id: "4", email: "admin@example.invalid", role: "admin" },
+    // Deleting the group of a used invitation clears it.
+    { ...row, id: "5", email: "used@example.invalid", status: "accepted" },
+  ];
+  const view = render(<InvitationsTab />, { wrapper: MemoryRouter });
+  const column = screen
+    .getAllByRole("columnheader")
+    .findIndex((header) => header.textContent === "Access group");
+  const groups = () =>
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((line) => within(line).getAllByRole("cell")[column]?.textContent);
+  expect(groups()).toEqual(["Guests", "Everyone (default)", "Unknown group", "—", "—"]);
+  // A failed load leaves no list to read a name from.
+  mocks.groups = undefined;
+  view.rerender(<InvitationsTab />);
+  expect(groups()).toEqual(["Unknown group", "—", "Unknown group", "—", "—"]);
 });

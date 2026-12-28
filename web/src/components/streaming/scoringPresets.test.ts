@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  VIO_RECOMMENDED_FORMATS,
   formatSortCriteriaSummary,
   formatSortCriterion,
   MAX_SORT_CRITERIA,
@@ -48,6 +49,32 @@ describe("sort criteria enums", () => {
 
   it("does not offer more than the cap in one profile", () => {
     expect(SORT_ATTRIBUTES.length).toBeLessThanOrEqual(MAX_SORT_CRITERIA);
+  });
+});
+
+describe("French formats in the Vio recommended preset", () => {
+  const byId = (id: string) => VIO_RECOMMENDED_FORMATS.find((f) => f.id === id);
+
+  it("prioritizes French MULTI audio over French audio over French subtitles", () => {
+    const multi = byId("french_multi_audio");
+    const audio = byId("french_audio");
+    const subs = byId("french_subtitles");
+    expect(multi).toBeTruthy();
+    expect(audio).toBeTruthy();
+    expect(subs).toBeTruthy();
+    expect(multi!.score).toBeGreaterThan(audio!.score);
+    expect(audio!.score).toBeGreaterThan(subs!.score);
+    expect(subs!.score).toBeGreaterThan(0);
+  });
+
+  it("matches the customary French release markers", () => {
+    // The backend compiles format regexes case-insensitively.
+    const re = (id: string) => new RegExp(byId(id)!.pattern, "i");
+    expect(re("french_audio").test("Movie.2024.VF.1080p.WEB-DL")).toBe(true);
+    expect(re("french_audio").test("Movie.2024.TRUEFRENCH.2160p")).toBe(true);
+    expect(re("french_subtitles").test("Movie.2024.VOSTFR.1080p")).toBe(true);
+    expect(re("french_multi_audio").test("Movie.2024.MULTI.VFF.1080p")).toBe(true);
+    expect(re("french_multi_audio").test("Movie.2024.MULTI.1080p")).toBe(false);
   });
 });
 

@@ -195,7 +195,7 @@ func TestOnDemandSubtitleRenditionsWriteNoCues(t *testing.T) {
 	}{
 		{"transcode", "h264", nil},
 		// A copy still records the first video packet its cues' clock needs.
-		{"copy remux", "copy", []string{"-y", "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-avoid_negative_ts", "disabled",
+		{"copy remux", "copy", []string{"-y", "-map", "0:V:0", "-c:v", "copy", "-frames:v", "1", "-avoid_negative_ts", "disabled",
 			"-flush_packets", "1", "-f", "framecrc", "subtitles_2_video.crc"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

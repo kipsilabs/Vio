@@ -212,17 +212,17 @@ func TestCandidateLanguageMatchRank(t *testing.T) {
 	candMulti := StreamCandidate{IsMultiAudio: true}
 	candOther := StreamCandidate{AudioLanguages: []string{"ENG"}}
 
-	if rank := CandidateLanguageMatchRank(candExact, "pt-BR"); rank != 0 {
-		t.Fatalf("exact match rank = %d, want 0", rank)
+	if rank := CandidateLanguageMatchRank(candExact, "pt-BR"); rank != 3 {
+		t.Fatalf("exact match rank = %d, want 3", rank)
 	}
-	if rank := CandidateLanguageMatchRank(candBase, "pt-BR"); rank != 1 {
-		t.Fatalf("base match rank = %d, want 1", rank)
+	if rank := CandidateLanguageMatchRank(candBase, "pt-BR"); rank != 4 {
+		t.Fatalf("base match rank = %d, want 4", rank)
 	}
-	if rank := CandidateLanguageMatchRank(candVariant, "pt-BR"); rank != 2 {
-		t.Fatalf("variant match rank = %d, want 2", rank)
+	if rank := CandidateLanguageMatchRank(candVariant, "pt-BR"); rank != 5 {
+		t.Fatalf("variant match rank = %d, want 5", rank)
 	}
-	if rank := CandidateLanguageMatchRank(candMulti, "pt-BR"); rank != 3 {
-		t.Fatalf("multi match rank = %d, want 3", rank)
+	if rank := CandidateLanguageMatchRank(candMulti, "pt-BR"); rank != 7 {
+		t.Fatalf("multi match rank = %d, want 7", rank)
 	}
 	if rank := CandidateLanguageMatchRank(candOther, "pt-BR"); rank != -1 {
 		t.Fatalf("other match rank = %d, want -1", rank)
@@ -492,27 +492,28 @@ func TestParseStreamDetailsHybridDVAndHDR(t *testing.T) {
 }
 
 // TestCandidateLanguageMatchRankPrecedence pins the full chain the issue
-// scopes: exact (0) beats bare (1) beats regional variant (2) beats MULTi
-// flag (3), through both ranking and final selection. A French preference
-// must order an exact fr-CA candidate ahead of a bare fr one, ahead of a
-// fr-BE variant, ahead of a MULTi-flagged release with no French evidence.
+// scopes: single-audio exact (3) beats bare (4) beats regional variant (5)
+// beats MULTi flag (7), through both ranking and final selection. A French
+// preference must order an exact fr-CA candidate ahead of a bare fr one,
+// ahead of a fr-BE variant, ahead of a MULTi-flagged release with no French
+// evidence.
 func TestCandidateLanguageMatchRankPrecedence(t *testing.T) {
 	preferred := "fr-CA"
 	exact := StreamCandidate{AudioLanguages: []string{"FR-CA"}}
 	bare := StreamCandidate{AudioLanguages: []string{"FRA"}}
 	variant := StreamCandidate{AudioLanguages: []string{"FR-BE"}}
 	multi := StreamCandidate{IsMultiAudio: true}
-	if got := CandidateLanguageMatchRank(exact, preferred); got != 0 {
-		t.Fatalf("exact rank = %d, want 0", got)
+	if got := CandidateLanguageMatchRank(exact, preferred); got != 3 {
+		t.Fatalf("exact rank = %d, want 3", got)
 	}
-	if got := CandidateLanguageMatchRank(bare, preferred); got != 1 {
-		t.Fatalf("bare rank = %d, want 1", got)
+	if got := CandidateLanguageMatchRank(bare, preferred); got != 4 {
+		t.Fatalf("bare rank = %d, want 4", got)
 	}
-	if got := CandidateLanguageMatchRank(variant, preferred); got != 2 {
-		t.Fatalf("variant rank = %d, want 2", got)
+	if got := CandidateLanguageMatchRank(variant, preferred); got != 5 {
+		t.Fatalf("variant rank = %d, want 5", got)
 	}
-	if got := CandidateLanguageMatchRank(multi, preferred); got != 3 {
-		t.Fatalf("multi rank = %d, want 3", got)
+	if got := CandidateLanguageMatchRank(multi, preferred); got != 7 {
+		t.Fatalf("multi rank = %d, want 7", got)
 	}
 	if got := CandidateLanguageMatchRank(StreamCandidate{AudioLanguages: []string{"ENG"}}, preferred); got != -1 {
 		t.Fatalf("unrelated rank = %d, want -1", got)
@@ -521,38 +522,117 @@ func TestCandidateLanguageMatchRankPrecedence(t *testing.T) {
 
 // TestCandidateLanguageMatchRankMultilingualMembership pins MULTi membership
 // through ranking: a candidate whose parsed list carries the preferred
-// language ranks by that language (exact here: canonical FRE coincides with
-// bare fr), not by the MULTi fallback (3). The flag alone only ranks when no
-// list entry matches.
+// language ranks by that language in the MULTi tier (exact here: canonical
+// FRE coincides with bare fr), ahead of a single-audio match. The flag alone only ranks
+// when no list entry matches.
 func TestCandidateLanguageMatchRankMultilingualMembership(t *testing.T) {
 	member := StreamCandidate{AudioLanguages: []string{"ENG", "FRE"}, IsMultiAudio: true}
 	if got := CandidateLanguageMatchRank(member, "fr"); got != 0 {
-		t.Fatalf("member rank = %d, want 0 (canonical membership, not the MULTI fallback)", got)
+		t.Fatalf("member rank = %d, want 0 (MULTi membership, canonical FRE coincides with fr)", got)
 	}
 	if !CandidateHasLanguage(member, "fr") {
 		t.Fatal("member with French in its list reports no French")
 	}
 	flagOnly := StreamCandidate{IsMultiAudio: true}
-	if got := CandidateLanguageMatchRank(flagOnly, "fr"); got != 3 {
-		t.Fatalf("flag-only rank = %d, want 3", got)
+	if got := CandidateLanguageMatchRank(flagOnly, "fr"); got != 7 {
+		t.Fatalf("flag-only rank = %d, want 7", got)
 	}
 }
 
 // TestCandidateLanguageMatchRankAliases proves aliasing never promotes: the
-// regional FR-CA folds to the same base as fr, so it ranks exact (0) against
-// fr-CA and variant (2) against bare fr, while ES-419 beside SPA counts once
+// regional FR-CA folds to the same base as fr, so it ranks exact (3) against
+// fr-CA and variant (5) against bare fr, while ES-419 beside SPA counts once
 // downstream (see TestCandidateHasDistinctAudioLanguages).
 func TestCandidateLanguageMatchRankAliases(t *testing.T) {
 	bare := StreamCandidate{AudioLanguages: []string{"FRA"}}
-	if got := CandidateLanguageMatchRank(bare, "fr"); got != 0 {
-		t.Fatalf("bare FRA vs bare fr rank = %d, want 0 (canonical forms coincide)", got)
+	if got := CandidateLanguageMatchRank(bare, "fr"); got != 3 {
+		t.Fatalf("bare FRA vs bare fr rank = %d, want 3 (canonical forms coincide, single-audio exact tier)", got)
 	}
 	regional := StreamCandidate{AudioLanguages: []string{"FR-CA"}}
-	if got := CandidateLanguageMatchRank(regional, "fr-CA"); got != 0 {
-		t.Fatalf("regional exact rank = %d, want 0", got)
+	if got := CandidateLanguageMatchRank(regional, "fr-CA"); got != 3 {
+		t.Fatalf("regional exact rank = %d, want 3", got)
 	}
-	if got := CandidateLanguageMatchRank(regional, "fr"); got != 2 {
-		t.Fatalf("regional vs bare rank = %d, want 2 (variant, never bare)", got)
+	if got := CandidateLanguageMatchRank(regional, "fr"); got != 5 {
+		t.Fatalf("regional vs bare rank = %d, want 5 (variant, never bare)", got)
+	}
+}
+
+// TestParseStreamDetailsFrenchMarkers pins the French release-name markers:
+// VF-family/TRUEFRENCH titles advertise French audio even without an fr
+// token, VOSTFR-family titles advertise French subtitles (and no French
+// audio), and a plain original-audio title gains neither.
+func TestParseStreamDetailsFrenchMarkers(t *testing.T) {
+	parse := func(name string) StreamCandidate {
+		s := StreamCandidate{Name: name}
+		ParseStreamDetails(&s)
+		return s
+	}
+	has := func(langs []string, want string) bool {
+		for _, l := range langs {
+			if l == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	vf := parse("Movie.2024.VF.1080p.WEB-DL.H.264")
+	if !has(vf.AudioLanguages, "FRE") {
+		t.Fatalf("VF title AudioLanguages = %v, want FRE", vf.AudioLanguages)
+	}
+	trueFrench := parse("Movie.2024.TRUEFRENCH.DDP5.1.2160p.WEB.H.265")
+	if !has(trueFrench.AudioLanguages, "FRE") {
+		t.Fatalf("TRUEFRENCH title AudioLanguages = %v, want FRE", trueFrench.AudioLanguages)
+	}
+	multiVF := parse("Movie.2024.MULTI.VFF.1080p.BluRay.H.264")
+	if !multiVF.IsMultiAudio || !has(multiVF.AudioLanguages, "FRE") {
+		t.Fatalf("MULTI.VFF: IsMultiAudio=%v AudioLanguages=%v, want multi with FRE", multiVF.IsMultiAudio, multiVF.AudioLanguages)
+	}
+	vostfr := parse("Movie.2024.VOSTFR.1080p.WEB-DL.H.264")
+	if !has(vostfr.SubtitleLanguages, "FRE") {
+		t.Fatalf("VOSTFR title SubtitleLanguages = %v, want FRE", vostfr.SubtitleLanguages)
+	}
+	if has(vostfr.AudioLanguages, "FRE") {
+		t.Fatalf("VOSTFR title AudioLanguages = %v, must not claim French audio", vostfr.AudioLanguages)
+	}
+	original := parse("Movie.2024.1080p.WEB-DL.H.264")
+	if has(original.AudioLanguages, "FRE") || has(original.SubtitleLanguages, "FRE") {
+		t.Fatalf("original-audio title gained French: audio=%v subs=%v", original.AudioLanguages, original.SubtitleLanguages)
+	}
+}
+
+// TestCandidateLanguageMatchRankFrenchTiers pins the French preference
+// chain: MULTi with French audio beats French audio alone, which beats
+// French subtitles alone, which beats MULTi without French evidence, which
+// beats unrelated original audio.
+func TestCandidateLanguageMatchRankFrenchTiers(t *testing.T) {
+	multiFrench := StreamCandidate{AudioLanguages: []string{"ENG", "FRE"}, IsMultiAudio: true}
+	frenchAudio := StreamCandidate{AudioLanguages: []string{"FRE"}}
+	frenchSubs := StreamCandidate{AudioLanguages: []string{"ENG"}, SubtitleLanguages: []string{"FRE"}}
+	multiOnly := StreamCandidate{IsMultiAudio: true}
+	original := StreamCandidate{AudioLanguages: []string{"ENG"}}
+
+	ranks := []struct {
+		name string
+		rank int
+	}{
+		{"MULTi French audio", CandidateLanguageMatchRank(multiFrench, "fr")},
+		{"French audio", CandidateLanguageMatchRank(frenchAudio, "fr")},
+		{"French subtitles", CandidateLanguageMatchRank(frenchSubs, "fr")},
+		{"MULTi audio", CandidateLanguageMatchRank(multiOnly, "fr")},
+		{"original audio", CandidateLanguageMatchRank(original, "fr")},
+	}
+	for i := 1; i < len(ranks)-1; i++ {
+		prev, cur := ranks[i-1], ranks[i]
+		if prev.rank < 0 || cur.rank < 0 || prev.rank >= cur.rank {
+			t.Fatalf("tier order broken: %s rank %d must be < %s rank %d", prev.name, prev.rank, cur.name, cur.rank)
+		}
+	}
+	if got := ranks[len(ranks)-1].rank; got != -1 {
+		t.Fatalf("original audio rank = %d, want -1 (no match)", got)
+	}
+	if !CandidateHasLanguage(frenchSubs, "fr") {
+		t.Fatal("VOSTFR candidate must satisfy a French language profile")
 	}
 }
 

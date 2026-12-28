@@ -49,7 +49,7 @@ function reel(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: num
 
 export async function loadCardMark() {
   const mark = new Image();
-  mark.src = "/silo-mark.svg";
+  mark.src = "/vio-icon-1024.png";
   // Save and Share both need the PNG, even if the logo request never finishes.
   let timer: number | undefined;
   try {

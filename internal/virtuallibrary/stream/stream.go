@@ -69,6 +69,18 @@ var (
 var subtitlePattern = regexp.MustCompile(`(?i)\b(?:srt|ass|ssa|sub|vtt|pgs|sup|subtitle[s]?|forced|hi)\b`)
 var subtitleLanguagePattern = regexp.MustCompile(`(?i)\b(?:eng|en|fra|fre|fr|deu|ger|de|ita|es|spa|jpn|kor|zho|chi|por|rus|ara)\b`)
 
+// frenchAudioMarkerPattern matches French-dubbed release markers that the
+// bare/full-name language passes cannot see: VF family (VF, VFF, VFI, VFB,
+// VFQ, numbered VF2…), TRUEFRENCH, and VOF/VOQ (original French audio).
+// Tokens such as VOSTFR never match: the VF alternation needs a word
+// boundary before "vf", which the "t" in VOSTFR blocks.
+var frenchAudioMarkerPattern = regexp.MustCompile(`(?i)\b(?:truefrench|vof|voq|vq|vf[bcfiq]?2?)\b`)
+
+// frenchSubMarkerPattern matches French-subtitle release markers (VOSTFR
+// family): original audio advertised with French subtitles. A hit lands in
+// SubtitleLanguages only, never in AudioLanguages.
+var frenchSubMarkerPattern = regexp.MustCompile(`(?i)\b(?:vostfr|vost|subfrench|sub[ ._-]?fr)\b`)
+
 type StreamCandidate struct {
 	URL         string
 	Name        string
@@ -404,7 +416,7 @@ func canonicalAudioLanguage(token string) string {
 	switch lower {
 	case "eng", "en", "english":
 		return "ENG"
-	case "fre", "fra", "fr", "french":
+	case "fre", "fra", "fr", "french", "francais", "français":
 		return "FRE"
 	case "ger", "deu", "de", "german", "deutsch":
 		return "DEU"
@@ -628,6 +640,20 @@ func ParseStreamMetadata(s *StreamCandidate) {
 		s.IsMultiAudio = true
 	}
 
+	// French release markers the token passes miss: VF-family dubs and
+	// TRUEFRENCH advertise a French audio track without any fr/french token
+	// the passes above recognize, and VOSTFR-family markers advertise French
+	// subtitles. Recording them in the same canonical lists lets language
+	// ranks and profile gates see French releases by their customary names
+	// (VF, VOSTFR) instead of only by ISO codes.
+	if frenchAudioMarkerPattern.MatchString(text) && !seen["FRE"] {
+		seen["FRE"] = true
+		s.AudioLanguages = append(s.AudioLanguages, canonicalAudioLanguage("fra"))
+	}
+	if frenchSubMarkerPattern.MatchString(text) {
+		s.SubtitleLanguages = DedupeLanguageAliases(append(s.SubtitleLanguages, canonicalAudioLanguage("fra")))
+	}
+
 	// Subtitle languages: only parse when the release text actually carries a
 	// subtitle marker (an extension, the "subtitles" word, or a forced/HI
 	// qualifier). A bare language token that only appears in the audio context
@@ -839,12 +865,16 @@ func AudioChannelsScore(ch string) int {
 }
 
 // CandidateLanguageMatchRank ranks how well a candidate matches the preferred
-// language tag using upstream lang package semantics:
+// language tag. Audio tiers keep the upstream lang package order (exact
+// before bare before regional variant) and MULTi membership lifts a match
+// above a single-audio match, so the full chain is:
 //
-//	0: exact BCP-47 / regional tag match (e.g. pt-BR == pt-BR)
-//	1: bare language tag match (e.g. pt matches pt-BR)
-//	2: regional variant match (e.g. pt-PT matches pt-BR)
-//	3: candidate is MULTi audio (advertises multiple languages)
+//	0-2: preferred audio in a MULTi release (exact / bare / variant), e.g. a
+//	     MULTi release carrying French audio ranks ahead of a VF-only one
+//	3-5: preferred audio, single-audio release (exact / bare / variant)
+//	6: preferred language in subtitles only (e.g. VOSTFR: original audio
+//	   with French subtitles)
+//	7: MULTi audio with no evidence of the preferred language
 //
 // -1: no match
 func CandidateLanguageMatchRank(candidate StreamCandidate, preferred string) int {
@@ -858,15 +888,22 @@ func CandidateLanguageMatchRank(candidate StreamCandidate, preferred string) int
 		if rank >= 0 && (bestRank == -1 || rank < bestRank) {
 			bestRank = rank
 		}
-		if bestRank == 0 {
-			return 0
+	}
+	isMulti := candidate.IsMultiAudio || candidate.IsDualAudio ||
+		CandidateHasDistinctAudioLanguages(candidate, 2)
+	if bestRank >= 0 {
+		if isMulti {
+			return bestRank
+		}
+		return bestRank + 3
+	}
+	for _, code := range candidate.SubtitleLanguages {
+		if candidateLangMatchRank(code, preferred) >= 0 {
+			return 6
 		}
 	}
-	if bestRank >= 0 {
-		return bestRank
-	}
-	if candidate.IsMultiAudio || candidate.IsDualAudio {
-		return 3
+	if isMulti {
+		return 7
 	}
 	return -1
 }
