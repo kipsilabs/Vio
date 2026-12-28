@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/naming"
 )
 
 // errScanIdentityChanged reports a scanStateFile whose identity changed
@@ -458,3 +460,118 @@ WHERE g.media_folder_id = $1 AND g.group_key_version = c.group_key_version
 	AND g.content_group_key = c.content_group_key
 	AND (NOT c.present OR c.groups = 1)
 	AND (g.sample_file_path, g.sample_observed_root_path) <> (c.file_path, c.observed_root_path)`
+
+type snapshotFieldSource struct {
+	file string
+	rank int
+}
+
+func (s *snapshotFieldSource) prefer(file string, forced, sample, departure bool) bool {
+	rank := 0
+	if forced {
+		rank += 2
+	}
+	if sample {
+		rank++
+	}
+	// Without a stored sample, keep the incoming file unless it left.
+	if rank == 0 && !departure {
+		return false
+	}
+	if s.file != "" && (rank < s.rank || (rank == s.rank && file >= s.file)) {
+		return false
+	}
+	s.file, s.rank = file, rank
+	return true
+}
+
+func reconcileGroupIDs(rows pgx.Rows, group *models.ScannedMediaGroup, libraryPaths []string) error {
+	var tmdb, imdb, tvdb providerSupport
+	var override models.MediaGroupOverride
+	var titleSource, yearSource, typeSource snapshotFieldSource
+	departure := group.SampleFilePath == ""
+	for rows.Next() {
+		var stored, forced naming.FolderIDHints
+		var file, root, title, kind, confidence string
+		var year int
+		var manual, sample, forcedTitle, forcedYear, forcedType bool
+		if err := rows.Scan(&stored.TmdbID, &stored.ImdbID, &stored.TvdbID, &file, &root, &manual, &sample,
+			&title, &year, &kind, &confidence, &forcedTitle, &forcedYear, &forcedType,
+			&forced.TmdbID, &forced.ImdbID, &forced.TvdbID,
+			&override.ContentGroupKey, &override.ForcedType, &override.ForcedTitle, &override.ForcedYear,
+			&override.ForcedTmdbID, &override.ForcedImdbID, &override.ForcedTvdbID); err != nil {
+			return err
+		}
+		if file == "" {
+			group.TmdbID, group.ImdbID, group.TvdbID = stored.TmdbID, stored.ImdbID, stored.TvdbID
+			continue
+		}
+		if manual {
+			group.OverrideSource = overrideSourceManual
+		}
+		if titleSource.prefer(file, forcedTitle, sample, departure) {
+			group.BaseTitle = title
+		}
+		if yearSource.prefer(file, forcedYear, sample, departure) {
+			group.BaseYear = year
+		}
+		if typeSource.prefer(file, forcedType, sample, departure) {
+			group.InferredType, group.TypeConfidence = kind, confidence
+		}
+		// A configured library directory is never an identity anchor.
+		for _, path := range libraryPaths {
+			if root == filepath.Clean(path) {
+				root = ""
+				break
+			}
+		}
+		ids := naming.GroupProviderIDs(file, root, "")
+		if manual {
+			ids = naming.CorrectedProviderIDs(kind, ids, forced)
+		}
+		group.TmdbID = tmdb.observe(stored.TmdbID, ids.TmdbID, forced.TmdbID)
+		group.ImdbID = imdb.observe(stored.ImdbID, ids.ImdbID, forced.ImdbID)
+		group.TvdbID = tvdb.observe(stored.TvdbID, ids.TvdbID, forced.TvdbID)
+	}
+	// As in a directory scan, a group correction replaces only the fields it sets.
+	if override.ContentGroupKey != "" {
+		*group = applyGroupOverrideToSnapshot(*group, override)
+	}
+	return rows.Err()
+}
+
+// Keep a supported tag. If its source left, only adopt a replacement
+// when the remaining versions that name this provider agree.
+type providerSupport struct {
+	id       string
+	conflict bool
+	forced   bool
+}
+
+func (s *providerSupport) observe(stored, id, forced string) string {
+	if forced = strings.TrimSpace(forced); forced != "" {
+		if !s.forced {
+			*s = providerSupport{forced: true}
+		}
+		id = forced
+	} else if s.forced {
+		id = ""
+	}
+	switch {
+	case id == "":
+	case id == stored:
+		s.id, s.conflict = stored, false
+	case s.id == "":
+		s.id = id
+	case s.id != stored && s.id != id:
+		s.conflict = true
+	}
+	if s.conflict {
+		return ""
+	}
+	return s.id
+}
+
+// A sibling correction can commit after another scan split this location.
+// Use the files now on record, never the incomplete directory tally. Run it
+// after the missing pass, so a version deleted from disk no longer counts.

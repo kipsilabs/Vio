@@ -5063,6 +5063,7 @@ export function VideoPlayer({
     playsOriginalFile,
     plannedBitrateKbps,
     plannedDynamicRange,
+    planRevision,
     rememberPendingSeek,
     releasePendingSeek,
     setPlayerError,
