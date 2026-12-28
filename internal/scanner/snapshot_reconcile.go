@@ -324,6 +324,20 @@ func (tb snapshotTable[T]) deleteOutsideRoots(ctx context.Context, pool *pgxpool
 	return nil
 }
 
+// loadedPathsCurrentSQL holds when the folder's committed library paths
+// still equal the set a scan loaded when it started: an edit that replaced
+// the paths while the scan ran makes them differ, and the delete then
+// removes nothing.
+const loadedPathsCurrentSQL = `(SELECT array_agg(p.path ORDER BY p.path COLLATE "C") FROM media_folder_paths p WHERE p.media_folder_id = $1) = $2::text[]`
+
+// loadedPathsArg returns the $2 of loadedPathsCurrentSQL. The committed side
+// sorts bytewise (COLLATE "C"), which is sort.Strings' order.
+func loadedPathsArg(loadedPaths []string) []string {
+	sorted := append([]string{}, loadedPaths...)
+	sort.Strings(sorted)
+	return sorted
+}
+
 // sendSnapshotBatch sends batch, reads every statement's result and closes it;
 // an error from any statement fails the call.
 func sendSnapshotBatch(ctx context.Context, pool *pgxpool.Pool, batch *pgx.Batch) error {
