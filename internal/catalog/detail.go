@@ -36,6 +36,12 @@ const (
 	EpisodeReleaseReleased = "released"
 )
 
+// renumberingEpisodeOrder matches a series_episode_orders row (alias o) whose
+// seasons need not be TMDB's: another order than the provider's default,
+// another layout than its seasons, or another provider than TMDB. A row that
+// only sets file_order changes file matching, not the seasons.
+const renumberingEpisodeOrder = `(o.order_id <> '' OR o.layout <> 'seasons' OR (o.provider <> '' AND o.provider <> 'tmdb'))`
+
 func ReleaseStateForAirDate(airDate string) string {
 	day, err := time.Parse("2006-01-02", strings.TrimSpace(airDate))
 	if err != nil {
