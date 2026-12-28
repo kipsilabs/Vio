@@ -196,7 +196,8 @@ func newGooseProvider(sqlDB *sql.DB, migrationFS fs.FS, locker lock.SessionLocke
 		// expressed in SQL without duplicating those rules. The invalid index rebuild, the
 		// push attempt key scope and the snapshot scope path indexes decide per index
 		// whether to drop and build it concurrently, which SQL cannot do outside a
-		// transaction.
+		// transaction. Concurrent index migrations check which builds a previous run
+		// finished before issuing CREATE or DROP INDEX CONCURRENTLY outside a transaction.
 		goose.WithGoMigrations(goMigs...),
 	)
 	if err != nil {
@@ -219,7 +220,9 @@ func goMigrations() []*goose.Migration {
 		isbn13BackfillMigration(),
 		snapshotScopePathIndexesMigration(),
 		mediaIndexTrimMigration(),
+		episodeAirDateIndexMigration(),
 		mediaItemCountIndexMigration(),
+		imageCacheTargetIndexMigration(),
 	}
 }
 

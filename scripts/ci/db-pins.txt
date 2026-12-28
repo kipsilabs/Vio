@@ -288,6 +288,8 @@
 # The checks that end the artwork ladder backfill look up each left-out image's
 # job, and under the lock each written title's manifests, through an index.
 ./internal/metadata TestLadderBackfillChecksUseIndexesDB
+# A generic plan can still look up an ID after cleanup retires the full log indexes.
+./internal/opslog TestListUsesPartialIndexesWithGenericPlansDB
 
 ./internal/trickplay TestStaleReconcileCannotDowngradeConcurrentUpgradeDB
 ./internal/api/handlers TestLibraryExplicitTrickplayUpdateAlwaysReconcilesPostgres
