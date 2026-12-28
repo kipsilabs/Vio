@@ -54,7 +54,7 @@ type scopeRun struct {
 	newCount, updatedCount, unchangedCount, noVideoCount, retiredCount, errorCount, processedCount atomic.Int64
 
 	// failedPaths collects destinations whose processing failed this scope
-	// (for example a cancelled relink candidate lookup): sweeps protect
+	// (for example a canceled relink candidate lookup): sweeps protect
 	// these subtrees so a held move source is not swept as abandoned.
 	mu          sync.Mutex
 	failedPaths []string
