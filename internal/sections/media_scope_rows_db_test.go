@@ -148,6 +148,14 @@ func TestEpisodeScopeRowReadsPastOneCursorPagePostgres(t *testing.T) {
 	distinct := slices.Compact(sortedContentIDs(row.Items))
 	if len(row.Items) != 201 || len(distinct) != 201 || row.TotalCount <= 201 {
 		t.Fatalf("row = %d distinct of %d items, total %d; want 201 distinct episodes and more beyond", len(distinct), len(row.Items), row.TotalCount)
+	}
+}
+
+const scopeMembershipSQL = `INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at) VALUES ($1, $2, NOW())`
+
+// mediaScopeTestPool connects to the test database and returns a unique
+// content ID prefix; seeded titles and episodes under it are removed after
+// the test.
 func TestHomeRankingsCountCompletedPlaysPostgres(t *testing.T) {
 	ctx := t.Context()
 	pool, prefix := mediaScopeTestPool(t)

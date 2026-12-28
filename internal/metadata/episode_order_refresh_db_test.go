@@ -827,10 +827,6 @@ func checkSeasonRefreshListing(t *testing.T, pool *pgxpool.Pool, f *identifyLock
 // nothing, and TMDB's S1E2 stays listed rather than vanish with TVDB's season
 // 2 never fetched. The rows TVDB lists are still listed again.
 func TestDefaultOrderListingNeedsTheProvidersSeasonsDB(t *testing.T) {
-// A scheduled refresh of the whole series must move a fileless episode on the
-// calendar when its provider reschedules it. A fallback provider may number
-// the series differently, so its date during an outage cannot move the episode.
-func TestScheduledSeriesRefreshUpdatesEpisodeAirDatesDB(t *testing.T) {
 	pool := chainBuiltinTestPool(t)
 	f := newIdentifyLockFixture(pool)
 	ctx := t.Context()
@@ -892,6 +888,25 @@ func TestScheduledSeriesRefreshUpdatesEpisodeAirDatesDB(t *testing.T) {
 		if unlisted {
 			t.Errorf("%s is unlisted, want it listed while TVDB's seasons are unknown", row.label)
 		}
+	}
+}
+
+// A refresh of one episode queues one of its season when the provider that
+// numbers the series lists an episode Silo has no row for, so the next ones to
+// air reach the calendar before their files do. The file of an episode stored
+// that way queues the season too. Another provider's numbers, an outage and a
+// Reset to Provider queue nothing.
+//
+// A scheduled refresh of the whole series must move a fileless episode on the
+// calendar when its provider reschedules it. A fallback provider may number
+// the series differently, so its date during an outage cannot move the episode.
+//
+//nolint:funlen // One end-to-end refresh scenario covers queueing, outage, reset, file arrival, and settle.
+func TestScheduledSeriesRefreshUpdatesEpisodeAirDatesDB(t *testing.T) {
+	pool := chainBuiltinTestPool(t)
+	f := newIdentifyLockFixture(pool)
+	ctx := t.Context()
+	fx := seedDefaultOrderAnimeSeries(t, pool, f)
 	episodes := []EpisodeResult{
 		{SeasonNumber: 1, EpisodeNumber: 4, Title: "Return", AirDate: "2099-01-05", ProviderIDs: map[string]string{"tvdb": "t4" + fx.tvdbID}},
 		{SeasonNumber: 1, EpisodeNumber: 5, Title: "Reunion", AirDate: "2099-01-19", ProviderIDs: map[string]string{"tvdb": "t5" + fx.tvdbID}},

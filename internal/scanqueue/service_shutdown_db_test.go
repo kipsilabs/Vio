@@ -605,6 +605,30 @@ func TestExplicitFileRequestJoinsActiveRunAsFollowUpDB(t *testing.T) {
 		t.Fatalf("admin request on accepted run: created=%v err=%v run=%#v", created, err, joined)
 	}
 	run, err = repo.Start(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	if again, _, err := repo.Create(ctx, automatic); err != nil || again.FollowupTrigger != "path" {
+		t.Fatalf("automatic request replaced the owed admin follow-up: err=%v run=%#v", err, again)
+	}
+	_, followUp, err := repo.CompleteWithFollowUp(ctx, run.ID, run.StartedAt, nil)
+	if err != nil || followUp == nil || followUp.Trigger != "path" || followUp.Mode != ModeFile || followUp.Path != automatic.Path {
+		t.Fatalf("complete run: err=%v follow-up=%#v", err, followUp)
+	}
+
+	// The admin run may already have scanned the file when another admin
+	// request arrives, so that request replaces an automatic follow-up.
+	if _, err := repo.Start(ctx, followUp.ID); err != nil {
+		t.Fatalf("start admin run: %v", err)
+	}
+	if owed, _, err := repo.Create(ctx, automatic); err != nil || owed.FollowupTrigger != "realtime_monitor" {
+		t.Fatalf("automatic request on running admin run: err=%v run=%#v", err, owed)
+	}
+	if owed, _, err := repo.Create(ctx, explicit); err != nil || owed.FollowupTrigger != "path" {
+		t.Fatalf("admin request on running admin run: err=%v run=%#v", err, owed)
+	}
+}
+
 // Another request can claim the scope again after its run ends, and that run
 // can end before this request joins it too. The request must still be queued.
 func TestCreateOutlastsRepeatedlyEndingRunsDB(t *testing.T) {
