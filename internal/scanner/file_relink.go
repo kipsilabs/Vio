@@ -53,19 +53,15 @@ func (s *Scanner) relinkMovedFile(
 	assignment fileRootAssignment,
 	groupAssignment fileGroupAssignment,
 	loadExternalSubs func() []ExternalSubtitleInfo,
-) bool {
+) (bool, error) {
 	if fileHash == "" {
-		return false
+		return false, nil
 	}
 	relinked, err := s.tryRelinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, fileHash, assignment, groupAssignment, loadExternalSubs, nil)
 	if err != nil {
-		slog.WarnContext(ctx, "scanner: could not check whether a new file was moved", "component", "scanner",
-			"folder_id", folder.ID,
-			"path", filePath,
-			"error", err,
-		)
+		return false, fmt.Errorf("checking whether %s was moved: %w", filePath, err)
 	}
-	return relinked
+	return relinked, nil
 }
 
 // reclaimStandIn handles a file that appeared at a path held by a retitle's
@@ -102,7 +98,7 @@ func (s *Scanner) reclaimStandIn(
 		// The missing row this scan read is gone, perhaps a stand-in the
 		// trash sweep took as its file came back; the path is free, so the
 		// file looks for its row as any new file does.
-		return s.relinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, s.gatherHints(filePath).FileHash, assignment, groupAssignment, loadExternalSubs), nil
+		return s.relinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, s.gatherHints(filePath).FileHash, assignment, groupAssignment, loadExternalSubs)
 	case standInFor <= 0 || fileSize != standIn.FileSize:
 		// No stand-in, or not the bytes the stand-in's row recorded.
 		return false, nil

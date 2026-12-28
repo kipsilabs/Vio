@@ -52,6 +52,12 @@ type scopeRun struct {
 	subtitleCache  *externalSubtitleDirCache
 
 	newCount, updatedCount, unchangedCount, noVideoCount, retiredCount, errorCount, processedCount atomic.Int64
+
+	// failedPaths collects destinations whose processing failed this scope
+	// (for example a cancelled relink candidate lookup): sweeps protect
+	// these subtrees so a held move source is not swept as abandoned.
+	mu          sync.Mutex
+	failedPaths []string
 }
 
 // newScopeRun loads the scope's overrides and starts its inference.
@@ -192,6 +198,9 @@ func (s *Scanner) processScanJob(ctx context.Context, run *scopeRun, job scanJob
 	if processErr != nil {
 		slog.ErrorContext(ctx, "scanner: file processing failed", "component", "scanner", "path", path, "error", processErr)
 		run.errorCount.Add(1)
+		run.mu.Lock()
+		run.failedPaths = append(run.failedPaths, path)
+		run.mu.Unlock()
 		return
 	}
 	switch action {

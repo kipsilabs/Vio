@@ -5613,7 +5613,7 @@ func (r *FileRepository) markMissing(ctx context.Context, folderID, id int, file
 // catalog state must survive until the root is reachable again. Passing no
 // protected roots preserves the historical folder-wide sweep exactly.
 // Returns the number of rows deleted.
-func (r *FileRepository) DeleteMissingByFolder(ctx context.Context, folderID int, gracePeriod time.Duration, protectedRoots []string) (int, error) {
+func (r *FileRepository) DeleteMissingByFolder(ctx context.Context, folderID int, gracePeriod time.Duration, protectedRoots []string, inventoryAt time.Time) (int, error) {
 	cutoff := time.Now().UTC().Add(-gracePeriod)
 	// Virtual plugin-backed files are not present on the local filesystem by
 	// design. They must never be treated as missing physical files by scanner
@@ -5623,6 +5623,7 @@ func (r *FileRepository) DeleteMissingByFolder(ctx context.Context, folderID int
 		WHERE mf.media_folder_id = $1
 		  AND mf.missing_since IS NOT NULL
 		  AND mf.missing_since < $2
+		  AND NOT (mf.identity_json ? 'pending_departure')
 		  AND (mf.container IS NULL OR mf.container <> 'virtual')
 		  AND mf.file_path NOT LIKE 'virtual://%'
 		  AND NOT EXISTS (
@@ -5631,6 +5632,14 @@ func (r *FileRepository) DeleteMissingByFolder(ctx context.Context, folderID int
 			  AND NOT EXISTS (SELECT 1 FROM media_item_libraries mil WHERE mil.content_id = mi.content_id)
 		  )`
 	args := []any{folderID, cutoff}
+	// Only a complete walk can abandon a pending move. A partial scan
+	// can sweep the whole library without ever seeing the destination.
+	if inventoryAt.IsZero() || len(protectedRoots) != 0 {
+		query += " AND NOT (mf.identity_json ? 'pending_move')"
+	} else {
+		query += " AND (NOT (mf.identity_json ? 'pending_move') OR mf.updated_at < $3)"
+		args = append(args, inventoryAt)
+	}
 	if clauses, clauseArgs := rootCoverageClauses(protectedRoots, len(args)+1); len(clauses) > 0 {
 		query += " AND NOT (" + strings.Join(clauses, " OR ") + ")"
 		args = append(args, clauseArgs...)

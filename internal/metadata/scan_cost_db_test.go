@@ -1270,7 +1270,7 @@ func scanCostLibraryBudget(kind string) scanCostBudget {
 				"skipped_media_roots": {upd: 4},
 			},
 			// other includes the removed-path sweep: three batches of two statements (folder lock, delete).
-			statements:  map[string]int64{"finalize": 4, "match": 14, "other": 97},
+			statements:  map[string]int64{"finalize": 4, "match": 14, "other": 99},
 			folderReads: 6,
 		}
 	}
@@ -1282,7 +1282,7 @@ func scanCostLibraryBudget(kind string) scanCostBudget {
 			"skipped_media_roots": {upd: 1},
 		},
 		// other includes the removed-path sweep: three batches of two statements (folder lock, delete).
-		statements:  map[string]int64{"finalize": 4, "match": 14, "other": 94},
+		statements:  map[string]int64{"finalize": 4, "match": 14, "other": 96},
 		folderReads: 6,
 	}
 }

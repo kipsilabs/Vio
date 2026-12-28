@@ -1079,7 +1079,7 @@ func (s *Scanner) scanPaths(
 	// A subtree's saved file IDs can already belong to another library.
 	if s.emptyTrashAfterScan {
 		s.finishDepartures(ctx, folder, departureCleanup{sweep: true})
-		trashed, err := s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots)
+		trashed, err := s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots, time.Time{})
 		if err != nil {
 			return nil, fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err)
 		}
@@ -1177,6 +1177,10 @@ type scopedScan struct {
 	// reconciliation — and their presence also suppresses snapshot/group
 	// pruning, which would otherwise prune against a partial inventory.
 	walkFailures []string
+	// failedMovePaths are destinations whose processing failed this scope;
+	// their subtrees join the protected roots so held move sources survive
+	// this scan's sweeps.
+	failedMovePaths []string
 }
 
 func (s *Scanner) scanFolderByRoots(
@@ -1321,6 +1325,7 @@ func (s *Scanner) scanFolderByRoots(
 			for _, protectedRoot := range freshSuspect {
 				reprobedSuspect = appendUniquePath(reprobedSuspect, protectedRoot)
 			}
+			scopeProtected = append(scopeProtected, scope.failedMovePaths...)
 			if slices.Contains(freshUnreachable, root) {
 				// Skip reconciliation, but keep retirements already committed
 				// during file processing in the scan totals.
@@ -1455,6 +1460,7 @@ func (s *Scanner) scanFolderByRoots(
 		// forceDeleteAll only ever fires for confirmed cleanup, and even then
 		// rows under a probe-dead root must survive: an outage is not a
 		// confirmation to erase that root's catalog.
+		protectedScanRoots = append(protectedScanRoots, pending.failedMovePaths...)
 		if err := s.applyScopedScan(ctx, folder, pending, allowEmptyCleanup, protectedScanRoots, inventoryAt); err != nil {
 			return nil, err
 		}
@@ -1488,7 +1494,7 @@ func (s *Scanner) scanFolderByRoots(
 	result.MembershipsRemoved = removedMemberships
 	result.ItemsDeleted = deletedItems
 	if s.emptyTrashAfterScan {
-		trashed, err := s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots)
+		trashed, err := s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots, inventoryAt)
 		if err != nil {
 			return nil, fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err)
 		}
@@ -1844,15 +1850,16 @@ func (s *Scanner) scanScope(
 	}
 
 	return &scopedScan{
-		walkRoots:      append([]string(nil), walkRoots...),
-		reconcileRoots: append([]string(nil), reconcileRoots...),
-		existingCount:  existingCount,
-		unseenExisting: unseenExisting,
-		walkedFiles:    run.totalFiles,
-		rootInference:  rootInference,
-		groupInference: groupInference,
-		result:         result,
-		walkFailures:   walkFailures,
+		walkRoots:       append([]string(nil), walkRoots...),
+		reconcileRoots:  append([]string(nil), reconcileRoots...),
+		existingCount:   existingCount,
+		unseenExisting:  unseenExisting,
+		walkedFiles:     run.totalFiles,
+		rootInference:   rootInference,
+		groupInference:  groupInference,
+		result:          result,
+		walkFailures:    walkFailures,
+		failedMovePaths: append([]string(nil), run.failedPaths...),
 	}, nil
 }
 
@@ -2623,7 +2630,7 @@ func (s *Scanner) sweepMissingWithProtectedRoots(ctx context.Context, folder *mo
 		return 0, 0, 0, fmt.Errorf("reconciling library membership for folder %d: %w", folder.ID, err)
 	}
 	if s.emptyTrashAfterScan {
-		trashed, err = s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots)
+		trashed, err = s.fileRepo.DeleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots, time.Time{})
 		if err != nil {
 			return 0, removedMemberships, deletedItems, &TrashError{
 				Err:                fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err),
@@ -3433,7 +3440,11 @@ func (s *Scanner) processFile(
 	hints := s.gatherHints(filePath)
 	fileHash := hints.FileHash
 
-	if s.relinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, fileHash, assignment, groupAssignment, loadExternalSubs) {
+	relinked, relinkErr := s.relinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, fileHash, assignment, groupAssignment, loadExternalSubs)
+	if relinkErr != nil {
+		return 0, nil, relinkErr
+	}
+	if relinked {
 		return actionUpdated, []string{"moved"}, nil
 	}
 
