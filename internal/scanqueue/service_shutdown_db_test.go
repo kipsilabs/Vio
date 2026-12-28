@@ -705,25 +705,12 @@ func activeLibraryRun(t *testing.T, repo *Repository, folderID int) *models.Scan
 	t.Helper()
 	runs, err := repo.ListActive(t.Context())
 	if err != nil {
-		t.Fatalf("start run: %v", err)
+		t.Fatalf("list active runs: %v", err)
 	}
-	if again, _, err := repo.Create(ctx, automatic); err != nil || again.FollowupTrigger != "path" {
-		t.Fatalf("automatic request replaced the owed admin follow-up: err=%v run=%#v", err, again)
+	for _, run := range runs {
+		if run.MediaFolderID == folderID && run.Mode == ModeLibrary {
+			return run
+		}
 	}
-	_, followUp, err := repo.CompleteWithFollowUp(ctx, run.ID, run.StartedAt, nil)
-	if err != nil || followUp == nil || followUp.Trigger != "path" || followUp.Mode != ModeFile || followUp.Path != automatic.Path {
-		t.Fatalf("complete run: err=%v follow-up=%#v", err, followUp)
-	}
-
-	// The admin run may already have scanned the file when another admin
-	// request arrives, so that request replaces an automatic follow-up.
-	if _, err := repo.Start(ctx, followUp.ID); err != nil {
-		t.Fatalf("start admin run: %v", err)
-	}
-	if owed, _, err := repo.Create(ctx, automatic); err != nil || owed.FollowupTrigger != "realtime_monitor" {
-		t.Fatalf("automatic request on running admin run: err=%v run=%#v", err, owed)
-	}
-	if owed, _, err := repo.Create(ctx, explicit); err != nil || owed.FollowupTrigger != "path" {
-		t.Fatalf("admin request on running admin run: err=%v run=%#v", err, owed)
-	}
+	return nil
 }

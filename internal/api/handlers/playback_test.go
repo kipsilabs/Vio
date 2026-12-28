@@ -753,7 +753,12 @@ func writePlaybackTestMediaFile(t *testing.T, name string) string {
 }
 
 type recordingMissingMarker struct {
-	ids []int
+	roots []string
+	ids   []int
+}
+
+func (m *recordingMissingMarker) LibraryRoots(context.Context, int) ([]string, error) {
+	return m.roots, nil
 }
 
 func (m *recordingMissingMarker) MarkMissing(_ context.Context, _ int, id int, _ string, _ time.Time) error {

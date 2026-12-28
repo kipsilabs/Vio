@@ -228,8 +228,6 @@ func TestHomeRankingsCountCompletedPlaysPostgres(t *testing.T) {
 	}
 }
 
-const scopeMembershipSQL = `INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at) VALUES ($1, $2, NOW())`
-
 // mediaScopeTestPool connects to the test database and returns a unique
 // content ID prefix; seeded titles and episodes under it are removed after
 // the test.
