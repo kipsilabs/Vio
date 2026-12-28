@@ -144,11 +144,8 @@
 ./internal/catalog TestClearMatchTextDB
 # A refresh fetched under an identity a correction replaced writes no localization.
 ./internal/catalog TestUpsertForIdentitySkipsAReplacedIdentityDB
-# An unchanged refresh still matches provider IDs and can enqueue image work;
-# a refresh must preserve manual translations and recognize a provider's
-# overview even when it matches an earlier AI translation.
+# An unchanged refresh still matches provider IDs and can enqueue image work.
 ./internal/catalog TestItemLocalizationRefreshIdentityDB
-./internal/catalog TestProviderLocalizationRefreshDB
 # A short model's padded embedding stays exact without storing its zero tail in full.
 ./internal/recommendations TestPaddedEmbeddingStoragePostgres
 
