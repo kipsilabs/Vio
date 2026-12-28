@@ -26,6 +26,7 @@ type SettingsStore interface {
 
 type PartitionManager interface {
 	EnsureFuturePartitions(ctx context.Context) error
+	EnsureIndexes(ctx context.Context, names ...string) error
 	DropExpiredPartitions(ctx context.Context, cutoff time.Time) ([]string, error)
 	DeleteExpiredRowsFromDefault(ctx context.Context, cutoff time.Time) (int64, error)
 	ReplaceIndexes(ctx context.Context, indexes []partman.IndexReplacement) error
