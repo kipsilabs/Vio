@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/Silo-Server/silo-server/internal/scanignore"
 )
 
 func writeTestFile(t *testing.T, path string, content string) {
@@ -46,16 +48,6 @@ func assertFilePaths(t *testing.T, got []string, root string, wantRel []string) 
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("files[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
-}
-
-func TestParseGitIgnorePatternsDropsMalformedBrackets(t *testing.T) {
-	t.Parallel()
-
-	for _, content := range []string{"[[:bogus:]].nfo", "[abc", "[[:digit:].nfo", "foo\\"} {
-		if patterns := parseGitIgnorePatterns(content); len(patterns) != 0 {
-			t.Errorf("parseGitIgnorePatterns(%q) = %+v, want no valid pattern", content, patterns)
 		}
 	}
 }
@@ -242,7 +234,15 @@ func TestPodcastShowAudioFilesAppliesInheritedRootPatterns(t *testing.T) {
 	show := filepath.Join(root, "Show")
 	writeTestFile(t, filepath.Join(show, "Episode 01.mp3"), "test")
 	writeTestFile(t, filepath.Join(show, "Episode 02.mp3"), "test")
-	rules := []ignoreRules{{basePath: root, patterns: []string{"Show/Episode 02.mp3"}}}
+	writeTestFile(t, filepath.Join(root, ".ignore"), "Show/Episode 02.mp3\n")
+	rootEntries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, skip, err := scanignore.Directory(nil, root, root, rootEntries)
+	if err != nil || skip {
+		t.Fatalf("root rules: skip = %v, err = %v", skip, err)
+	}
 
 	files, err := listPodcastShowAudioFiles(show, rules)
 	if err != nil {

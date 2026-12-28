@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1334,10 +1335,6 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 			if _, err := tx.Exec(ctx, `UPDATE media_files SET media_folder_id = $1, updated_at = clock_timestamp() WHERE id = $2`, owner, id); err != nil {
 				t.Fatal(err)
 			}
-			at, err := scan.scanInventoryTime(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
 			scope, err := scan.scanScope(ctx, source, source.Paths, source.Paths)
 			if err != nil {
 				t.Fatal(err)
@@ -1348,7 +1345,7 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := scan.applyScopedScan(ctx, source, scope, confirmed, nil, at); err != nil {
+			if err := scan.applyScopedScan(ctx, source, scope, confirmed, nil); err != nil {
 				t.Fatal(err)
 			}
 			var kept bool
@@ -1638,4 +1635,20 @@ func TestFullScanStopsCleanupWhenInventoryLockDropsDB(t *testing.T) {
 	if _, err := scan.fileRepo.GetByPath(ctx, gone); err != nil {
 		t.Fatalf("trash sweep ran without the inventory lock: %v", err)
 	}
+}
+
+func snapshotReconcileFileIDs(t *testing.T, scan *Scanner, folderID int, root string, want int) []int {
+	t.Helper()
+	files, err := scan.fileRepo.GetByFolderAndPathPrefix(t.Context(), folderID, root)
+	if err != nil {
+		t.Fatalf("read files under %s: %v", root, err)
+	}
+	if len(files) != want {
+		t.Fatalf("files under %s = %d, want %d", root, len(files), want)
+	}
+	ids := make([]int, 0, len(files))
+	for _, file := range files {
+		ids = append(ids, file.ID)
+	}
+	return ids
 }

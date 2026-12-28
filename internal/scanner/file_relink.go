@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/contentid"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -557,4 +559,25 @@ func pathMatchIdentityOf(filePath, folderType, libraryRoot string) pathMatchIden
 	slices.Sort(ids)
 	identity.ids = strings.Join(slices.Compact(ids), ",")
 	return identity
+}
+
+// holdMoveSource marks a move's source row pending_move under its row lock so
+// a concurrent write cannot slip between the check and the relink.
+func (r *FileRepository) holdMoveSource(ctx context.Context, folderID int, moved *scanStateFile) error {
+	err := r.pool.QueryRow(ctx, `UPDATE media_files
+		SET identity_json = identity_json || '{"pending_move":true}'::jsonb, updated_at = clock_timestamp()
+		WHERE id = (
+			SELECT id FROM media_files
+			WHERE id = $1 AND file_path = $2 AND identity_json = $3::jsonb
+			  AND group_key_version = $4 AND content_group_key = $5 AND media_folder_id = $6
+			FOR UPDATE
+		) RETURNING identity_json`,
+		moved.ID, moved.FilePath, moved.IdentityJSON, moved.GroupKeyVersion, moved.ContentGroupKey, folderID).Scan(&moved.IdentityJSON)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("move source changed before relinking")
+	}
+	if err != nil {
+		return fmt.Errorf("holding move source: %w", err)
+	}
+	return nil
 }

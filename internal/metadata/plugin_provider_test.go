@@ -449,3 +449,18 @@ func TestClearPreviousMatchClearsEpisodeLabels(t *testing.T) {
 		t.Fatalf("EpisodeLabels = %q after clearing the previous match, want empty", stored.EpisodeLabels)
 	}
 }
+
+type staticPluginClient struct{ pluginMetadataClient }
+
+func (c staticPluginClient) MetadataProviderClient(context.Context, int, string) (pluginMetadataClient, error) {
+	return c.pluginMetadataClient, nil
+}
+
+func newTestPluginProvider(t *testing.T, capabilityID string, client pluginMetadataClient) *PluginProvider {
+	t.Helper()
+	provider, err := NewPluginProviderFromCapability(1, capabilityID, "", nil, false, nil, staticPluginClient{client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider
+}

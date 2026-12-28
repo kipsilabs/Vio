@@ -16,8 +16,9 @@ type languageTitleProvider struct {
 	searches []string // "language:title" per search
 }
 
-func (p *languageTitleProvider) Slug() string { return p.slug }
-func (p *languageTitleProvider) Name() string { return p.slug }
+func (p *languageTitleProvider) Slug() string       { return p.slug }
+func (p *languageTitleProvider) Name() string       { return p.slug }
+func (p *languageTitleProvider) ForTypes() []string { return []string{"movie", "series"} }
 
 func (p *languageTitleProvider) Search(_ context.Context, q SearchQuery) ([]SearchResult, error) {
 	p.searches = append(p.searches, q.Language+":"+q.Title)

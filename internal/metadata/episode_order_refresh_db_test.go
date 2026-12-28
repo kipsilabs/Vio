@@ -966,7 +966,7 @@ func TestScheduledSeriesRefreshUpdatesEpisodeAirDatesDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	episodes[0].AirDate, episodes[1].AirDate = "2099/13/45", "0000-01-01"
-	if _, _, err := f.service.persistSeasonAndEpisodeRows(ctx, series, map[string]string{"tvdb": fx.tvdbID}, "en", "en",
+	if _, err := f.service.persistSeasonAndEpisodeRows(ctx, series, map[string]string{"tvdb": fx.tvdbID}, "en", "en",
 		tvdb.seasons["en"], episodes, MergeReplaceUnlocked); err != nil {
 		t.Fatal(err)
 	}
@@ -1151,7 +1151,7 @@ func TestScopedRefreshKeepsRestoredLibraryDateDB(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				_, _, err := f.service.persistSeasonAndEpisodeRows(ctx, series, map[string]string{"tvdb": fx.tvdbID}, "en", "en",
+				_, err := f.service.persistSeasonAndEpisodeRows(ctx, series, map[string]string{"tvdb": fx.tvdbID}, "en", "en",
 					[]SeasonResult{{SeasonNumber: 1}}, episodes, MergeFillEmpty)
 				done <- err
 			}()

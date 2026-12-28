@@ -56,3 +56,15 @@ func TestFileFilterDistrustsLostMount(t *testing.T) {
 		}
 	}
 }
+
+// The malformed-bracket cases moved here from the scanner package's ignore
+// tests when the ignore engine moved into this package.
+func TestParseGitIgnorePatternsDropsMalformedBrackets(t *testing.T) {
+	t.Parallel()
+
+	for _, content := range []string{"[[:bogus:]].nfo", "[abc", "[[:digit:].nfo", "foo\\"} {
+		if patterns := parseGitIgnorePatterns(content); len(patterns) != 0 {
+			t.Errorf("parseGitIgnorePatterns(%q) = %+v, want no valid pattern", content, patterns)
+		}
+	}
+}

@@ -398,7 +398,7 @@ func TestEbookMoveRejectsChangedRowsDB(t *testing.T) {
 			wantPath, wantUpdatedAt := c.book, old.updatedAt
 			switch change {
 			case "source updated":
-				if err := repo.MarkMissing(ctx, old.id, old.path, time.Now()); err != nil {
+				if err := repo.MarkMissing(ctx, c.folder.ID, old.id, old.path, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 				if err := pool.QueryRow(ctx, `SELECT updated_at FROM media_files WHERE id = $1`, old.id).Scan(&wantUpdatedAt); err != nil {
