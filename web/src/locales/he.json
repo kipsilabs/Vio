@@ -12396,13 +12396,13 @@
   "web.admin.autoscan.sourceDialog.delivery.pollDescription": [
     {
       "type": 0,
-      "value": "‏Silo בודק לפי לוח זמנים. עובד בלי לשנות שום דבר בצד השירות."
+      "value": "\u200fSilo בודק לפי לוח זמנים. עובד בלי לשנות שום דבר בצד השירות."
     }
   ],
   "web.admin.autoscan.sourceDialog.delivery.pollTitle": [
     {
       "type": 0,
-      "value": "‏Silo בודק את השירות"
+      "value": "\u200fSilo בודק את השירות"
     }
   ],
   "web.admin.autoscan.sourceDialog.delivery.webhookDescription": [
@@ -14448,7 +14448,7 @@
   "web.admin.backups.key.explanation": [
     {
       "type": 0,
-      "value": "שחזור גיבוי דורש את SECRET_KEY של השרת הזה. Silo אף פעם לא מציג את המפתח ולא שומר ממנו עותק בשום מקום אחר. אם המפתח קיים רק בקובץ ‎.env של השרת הזה והדיסק כושל, לא יהיה אפשר לשחזר את הגיבויים האלה, ואף אחד לא יוכל להציל אותם."
+      "value": "שחזור גיבוי דורש את SECRET_KEY של השרת הזה. Silo אף פעם לא מציג את המפתח ולא שומר ממנו עותק בשום מקום אחר. אם המפתח קיים רק בקובץ \u200e.env של השרת הזה והדיסק כושל, לא יהיה אפשר לשחזר את הגיבויים האלה, ואף אחד לא יוכל להציל אותם."
     }
   ],
   "web.admin.backups.key.heading": [
@@ -27859,7 +27859,7 @@
   "web.admin.common.connectionCheck.result.meilisearchRedirected": [
     {
       "type": 0,
-      "value": "שרת Meilisearch הפנה את הבדיקה לכתובת אחרת. יש להזין את הכתובת שאליה הוא מפנה, כמו כתובת ה-https://‎ שלו, ולהזין שוב את מפתח ה-API."
+      "value": "שרת Meilisearch הפנה את הבדיקה לכתובת אחרת. יש להזין את הכתובת שאליה הוא מפנה, כמו כתובת ה-https://\u200e שלו, ולהזין שוב את מפתח ה-API."
     }
   ],
   "web.admin.common.connectionCheck.result.redisConnected": [
@@ -29777,7 +29777,7 @@
   "web.admin.common.libraryEditor.advanced.trickplayGenerateDescription": [
     {
       "type": 0,
-      "value": "קבצים נלווים קיימים מסוג ‎.trickplay ו-‎.bif שנמצאים ליד קובצי המדיה משמשים קודם. אפשר לכבות את האפשרות הזו כדי לייבא קבצים נלווים בלבד ולדלג על היצירה עם FFmpeg."
+      "value": "קבצים נלווים קיימים מסוג \u200e.trickplay ו-\u200e.bif שנמצאים ליד קובצי המדיה משמשים קודם. אפשר לכבות את האפשרות הזו כדי לייבא קבצים נלווים בלבד ולדלג על היצירה עם FFmpeg."
     }
   ],
   "web.admin.common.libraryEditor.advanced.trickplayUnavailable": [
@@ -30373,7 +30373,7 @@
   "web.admin.common.libraryEditor.metadata.localMetadataDescription": [
     {
       "type": 0,
-      "value": "קורא קובצי ‎.nfo ותמונות שנשמרו לצד המדיה שלך. רץ ראשון בכל רמה, ולכן הערכים שלו גוברים על ספקים מרוחקים; שדות שננעלו בעריכת פריט גוברים על שניהם."
+      "value": "קורא קובצי \u200e.nfo ותמונות שנשמרו לצד המדיה שלך. רץ ראשון בכל רמה, ולכן הערכים שלו גוברים על ספקים מרוחקים; שדות שננעלו בעריכת פריט גוברים על שניהם."
     }
   ],
   "web.admin.common.libraryEditor.metadata.noProviders": [
@@ -34049,7 +34049,7 @@
   "web.admin.common.taskStatus.skipReason.setup_incomplete": [
     {
       "type": 0,
-      "value": "איתור הסמנים המקוונים מושהה עד להשלמת ההגדרה הראשונית בכתובת ‎/setup."
+      "value": "איתור הסמנים המקוונים מושהה עד להשלמת ההגדרה הראשונית בכתובת \u200e/setup."
     }
   ],
   "web.admin.common.taskStatus.skipped": [
@@ -34875,13 +34875,13 @@
   "web.admin.common.trickplay.source.sidecar_bif": [
     {
       "type": 0,
-      "value": "קובץ נלווה (‎.bif)"
+      "value": "קובץ נלווה (\u200e.bif)"
     }
   ],
   "web.admin.common.trickplay.source.sidecar_trickplay": [
     {
       "type": 0,
-      "value": "קובץ נלווה (‎.trickplay)"
+      "value": "קובץ נלווה (\u200e.trickplay)"
     }
   ],
   "web.admin.common.trickplay.state.off": [
@@ -66298,7 +66298,7 @@
   "web.admin.nodes.form.pathMappings.help": [
     {
       "type": 0,
-      "value": "נדרש רק כשהצומת הזה מעגן את הספרייה בנתיבים שונים מאלה של השרת, למשל Mac שמעגן שיתוף SMB תחת ‎/Volumes. תיקיות שלא מופיעות ברשימה נקראות בנתיב של השרת."
+      "value": "נדרש רק כשהצומת הזה מעגן את הספרייה בנתיבים שונים מאלה של השרת, למשל Mac שמעגן שיתוף SMB תחת \u200e/Volumes. תיקיות שלא מופיעות ברשימה נקראות בנתיב של השרת."
     }
   ],
   "web.admin.nodes.form.pathMappings.incomplete": [
@@ -70315,7 +70315,7 @@
   "web.admin.plugins.repositories.authHintGitlab": [
     {
       "type": 0,
-      "value": "יש להשתמש ב-Project, Group או Personal Access Token של GitLab עם התפקיד Reporter וההרשאה read_api (‏Deploy Tokens לא תומכים ב-Releases API)."
+      "value": "יש להשתמש ב-Project, Group או Personal Access Token של GitLab עם התפקיד Reporter וההרשאה read_api (\u200fDeploy Tokens לא תומכים ב-Releases API)."
     }
   ],
   "web.admin.plugins.repositories.authPasswordLabel": [
@@ -81506,7 +81506,7 @@
   "web.admin.settings.libraryMetadata.ratings.description": [
     {
       "type": 0,
-      "value": "לציוני IMDb ו-TMDB אין מתג: הם מוצגים בפריט בכל פעם שתוסף מטא-נתונים נתמך או קובץ ה-‎.nfo של הפריט מספקים אותם. ספקי מטא-נתונים יכולים להוסיף דירוגים אחרים; אפשר להפעיל דירוג כדי להציג את הציונים שלו בדפי הפריטים בכל האפליקציות. דף פריט מציג עד שלושה דירוגים, בסדר הזה, כך שדירוג מופעל מוצג רק כשיש לפניו פחות משלושה דירוגים. ציוני Rotten Tomatoes מוצגים גם בתגים על הפוסטרים. יש לבדוק את התנאים של דירוג לפני הפעלתו: חלק מהם, כמו Rotten Tomatoes, מגבילים את האופן שבו אחרים רשאים להציג את הציונים שלהם."
+      "value": "לציוני IMDb ו-TMDB אין מתג: הם מוצגים בפריט בכל פעם שתוסף מטא-נתונים נתמך או קובץ ה-\u200e.nfo של הפריט מספקים אותם. ספקי מטא-נתונים יכולים להוסיף דירוגים אחרים; אפשר להפעיל דירוג כדי להציג את הציונים שלו בדפי הפריטים בכל האפליקציות. דף פריט מציג עד שלושה דירוגים, בסדר הזה, כך שדירוג מופעל מוצג רק כשיש לפניו פחות משלושה דירוגים. ציוני Rotten Tomatoes מוצגים גם בתגים על הפוסטרים. יש לבדוק את התנאים של דירוג לפני הפעלתו: חלק מהם, כמו Rotten Tomatoes, מגבילים את האופן שבו אחרים רשאים להציג את הציונים שלהם."
     }
   ],
   "web.admin.settings.libraryMetadata.ratings.empty": [
@@ -84994,7 +84994,7 @@
   "web.admin.settings.notifications.serverChannels.namePlaceholder": [
     {
       "type": 0,
-      "value": "קהילה ‎#new-content"
+      "value": "קהילה \u200e#new-content"
     }
   ],
   "web.admin.settings.notifications.serverChannels.noEvents": [
@@ -92975,13 +92975,13 @@
   "web.admin.settings.search.notifications.setting.androidPushFcm": [
     {
       "type": 0,
-      "value": "התראות Push ל-Android ‏(FCM)"
+      "value": "התראות Push ל-Android \u200f(FCM)"
     }
   ],
   "web.admin.settings.search.notifications.setting.applePushApns": [
     {
       "type": 0,
-      "value": "התראות Push של Apple ‏(APNs)"
+      "value": "התראות Push של Apple \u200f(APNs)"
     }
   ],
   "web.admin.settings.search.notifications.setting.artwork": [
@@ -94763,7 +94763,7 @@
   "web.admin.settings.security.localNetwork.description": [
     {
       "type": 0,
-      "value": "מאפשר לכל חשבון לייבא היסטוריה משרתי Plex, Emby ו-Jellyfin ולהסתנכרן איתם בכתובות של הרשת המקומית, כמו ‎192.168.x.x או localhost. למנהלים זה תמיד מותר."
+      "value": "מאפשר לכל חשבון לייבא היסטוריה משרתי Plex, Emby ו-Jellyfin ולהסתנכרן איתם בכתובות של הרשת המקומית, כמו \u200e192.168.x.x או localhost. למנהלים זה תמיד מותר."
     }
   ],
   "web.admin.settings.security.localNetwork.group": [
@@ -101102,13 +101102,13 @@
   "web.admin.tasks.task.backfill_hdr10_plus.description": [
     {
       "type": 0,
-      "value": "קריאת הפריים הראשון של סרטוני HDR שנסרקו לפני ש-Silo זיהה HDR10+‎, פעם אחת לכל קובץ, כדי שקובצי HDR10+‎ יסומנו HDR10+‎ ולא HDR10."
+      "value": "קריאת הפריים הראשון של סרטוני HDR שנסרקו לפני ש-Silo זיהה HDR10+\u200e, פעם אחת לכל קובץ, כדי שקובצי HDR10+\u200e יסומנו HDR10+\u200e ולא HDR10."
     }
   ],
   "web.admin.tasks.task.backfill_hdr10_plus.name": [
     {
       "type": 0,
-      "value": "זיהוי סרטוני HDR10+‎"
+      "value": "זיהוי סרטוני HDR10+\u200e"
     }
   ],
   "web.admin.tasks.task.backfill_matroska_track_numbers.description": [
@@ -112099,7 +112099,7 @@
   "web.admin.tv.live.activity.copyFound.format": [
     {
       "type": 0,
-      "value": "לא ‎8-bit 4:2:0"
+      "value": "לא \u200e8-bit 4:2:0"
     }
   ],
   "web.admin.tv.live.activity.copyFound.keyframes": [
@@ -112377,7 +112377,7 @@
   "web.admin.tv.live.address.notWeb": [
     {
       "type": 0,
-      "value": "הכתובת חייבת להתחיל ב-http://‎ או ב-https://‎."
+      "value": "הכתובת חייבת להתחיל ב-http://\u200e או ב-https://\u200e."
     }
   ],
   "web.admin.tv.live.address.replace": [
@@ -130125,7 +130125,7 @@
   "web.audiobooks.player.speedTitle": [
     {
       "type": 0,
-      "value": "מהירות הפעלה (shift+‎. / shift+‎,‎)"
+      "value": "מהירות הפעלה (shift+\u200e. / shift+\u200e,\u200e)"
     }
   ],
   "web.audiobooks.player.startFailed": [
@@ -130621,7 +130621,7 @@
   "web.auth.appCode.appleSteps": [
     {
       "type": 0,
-      "value": "במכשיר iPhone,‏ iPad או Mac, יש לבחור באפשרות ”התחברות עם קוד” ב-Silo. אם מדובר באותו מכשיר, יש להדביק את כתובת השרת ואת הקוד."
+      "value": "במכשיר iPhone,\u200f iPad או Mac, יש לבחור באפשרות ”התחברות עם קוד” ב-Silo. אם מדובר באותו מכשיר, יש להדביק את כתובת השרת ואת הקוד."
     }
   ],
   "web.auth.appCode.code": [
@@ -138793,7 +138793,7 @@
   "web.collections.copy.mdblistLinkInvalid": [
     {
       "type": 0,
-      "value": "יש להדביק קישור לרשימה ב-mdblist.com, למשל https://mdblist.com/lists/…‎"
+      "value": "יש להדביק קישור לרשימה ב-mdblist.com, למשל https://mdblist.com/lists/…\u200e"
     }
   ],
   "web.collections.copy.mdblistSearchOffProfile": [
@@ -162078,7 +162078,7 @@
   "web.home.rows.seasonal.listInvalid": [
     {
       "type": 0,
-      "value": "יש להשתמש בקישור לרשימה ציבורית ב-MDBList (https://mdblist.com/lists/…‎)."
+      "value": "יש להשתמש בקישור לרשימה ציבורית ב-MDBList (https://mdblist.com/lists/…\u200e)."
     }
   ],
   "web.home.rows.seasonal.nameMissing": [
@@ -167220,7 +167220,7 @@
   "web.item.split.imdbPlaceholder": [
     {
       "type": 0,
-      "value": "מזהה IMDb (tt…‎)"
+      "value": "מזהה IMDb (tt…\u200e)"
     }
   ],
   "web.item.split.loadingFiles": [
@@ -183139,7 +183139,7 @@
   "web.settings.connectApps.glance.needsPin": [
     {
       "type": 0,
-      "value": "נדרש ‎#PIN"
+      "value": "נדרש \u200e#PIN"
     }
   ],
   "web.settings.connectApps.glance.rename": [
@@ -183465,7 +183465,7 @@
   "web.settings.connectApps.troubleshooting.hashPasswordAnswer": [
     {
       "type": 0,
-      "value": "יש להקליד אותה במלואה ולצרף בכל זאת ‎#PIN. Silo מפצל רק לפי ה-# האחרון."
+      "value": "יש להקליד אותה במלואה ולצרף בכל זאת \u200e#PIN. Silo מפצל רק לפי ה-# האחרון."
     }
   ],
   "web.settings.connectApps.troubleshooting.hashPasswordQuestion": [
@@ -183493,7 +183493,7 @@
     },
     {
       "type": 0,
-      "value": "”, או אם בדיוק לפרופיל אחד אין PIN. הוספה של ‎#ProfileName תמיד עובדת."
+      "value": "”, או אם בדיוק לפרופיל אחד אין PIN. הוספה של \u200e#ProfileName תמיד עובדת."
     }
   ],
   "web.settings.connectApps.troubleshooting.noProfileQuestion": [
@@ -188503,7 +188503,7 @@
   "web.settings.overlays.badge.resolutionHdr.description": [
     {
       "type": 0,
-      "value": "תג אחד שמשלב רזולוציה וטווח דינמי (לדוגמה ”4K DV”, ”4K HDR10+‎”, ”1080p HDR”)"
+      "value": "תג אחד שמשלב רזולוציה וטווח דינמי (לדוגמה ”4K DV”, ”4K HDR10+\u200e”, ”1080p HDR”)"
     }
   ],
   "web.settings.overlays.badge.resolutionHdr.label": [
@@ -191439,7 +191439,7 @@
   "web.settings.subtitleAppearance.brightness.hdrDescription": [
     {
       "type": 0,
-      "value": "בהירות להפעלה ב-HDR10, ב-HDR10+‎ וב-HLG."
+      "value": "בהירות להפעלה ב-HDR10, ב-HDR10+\u200e וב-HLG."
     }
   ],
   "web.settings.subtitleAppearance.brightness.hdrLabel": [
@@ -194461,7 +194461,7 @@
   "web.settings.yourData.import.fileHint": [
     {
       "type": 0,
-      "value": "קובץ ‎.json שנוצר באמצעות ”ייצוא הנתונים שלי”, עד "
+      "value": "קובץ \u200e.json שנוצר באמצעות ”ייצוא הנתונים שלי”, עד "
     },
     {
       "type": 1,
@@ -195307,7 +195307,7 @@
   "web.setup.media.emptyBody": [
     {
       "type": 0,
-      "value": "אם הקבצים שלך נמצאים ישירות בתיקייה הזו, אפשר להשתמש בה כמו שהיא. אם ציפית למצוא כאן תיקיות, יש לבדוק את הנתיב MEDIA_ROOT בקובץ ‎.env."
+      "value": "אם הקבצים שלך נמצאים ישירות בתיקייה הזו, אפשר להשתמש בה כמו שהיא. אם ציפית למצוא כאן תיקיות, יש לבדוק את הנתיב MEDIA_ROOT בקובץ \u200e.env."
     }
   ],
   "web.setup.media.emptyTitle": [
@@ -195377,7 +195377,7 @@
   "web.setup.media.missingBody": [
     {
       "type": 0,
-      "value": "אם Silo רץ ב-Docker, יש להגדיר את MEDIA_ROOT בקובץ ‎.env לתיקייה בשרת שמכילה את המדיה שלך, ואז ליצור מחדש את הקונטיינר. אם המדיה שלך מחוברת במקום אחר, יש לבחור את התיקייה הזו."
+      "value": "אם Silo רץ ב-Docker, יש להגדיר את MEDIA_ROOT בקובץ \u200e.env לתיקייה בשרת שמכילה את המדיה שלך, ואז ליצור מחדש את הקונטיינר. אם המדיה שלך מחוברת במקום אחר, יש לבחור את התיקייה הזו."
     }
   ],
   "web.setup.media.missingTitle": [
@@ -195461,7 +195461,7 @@
   "web.setup.media.unreadableBody": [
     {
       "type": 0,
-      "value": "יש להגדיר את PUID ו-PGID בקובץ ‎.env לחשבון שיכול לקרוא את המדיה שלך, ואז ליצור מחדש את הקונטיינר."
+      "value": "יש להגדיר את PUID ו-PGID בקובץ \u200e.env לחשבון שיכול לקרוא את המדיה שלך, ואז ליצור מחדש את הקונטיינר."
     }
   ],
   "web.setup.media.unreadableTitle": [
@@ -199727,7 +199727,7 @@
     },
     {
       "type": 0,
-      "value": "-bit, לא ‎8-bit"
+      "value": "-bit, לא \u200e8-bit"
     }
   ],
   "web.tv.live.reason.bitDepthUnknown": [
@@ -199765,7 +199765,7 @@
   "web.tv.live.reason.copyUnsafe.format": [
     {
       "type": 0,
-      "value": "העברת ההזרמה הזו ללא שינוי נכשלה בשעה האחרונה: הווידאו שלה אינו ‎8-bit 4:2:0"
+      "value": "העברת ההזרמה הזו ללא שינוי נכשלה בשעה האחרונה: הווידאו שלה אינו \u200e8-bit 4:2:0"
     }
   ],
   "web.tv.live.reason.copyUnsafe.keyframes": [
