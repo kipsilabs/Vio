@@ -218,29 +218,6 @@ function engineOriginalOverrides(
   };
 }
 
-/**
- * Whether an SDR file could play differently between two serialized capability
- * reports. How the display shows HDR and how it scales the page differ between
- * a viewer's displays, and neither changes how the file itself is planned. An
- * HDR version of the title may suit the new display better; the next replan
- * finds it.
- */
-export function mayChangeSDRPlan(before: string, after: string): boolean {
-  const relevant = (report: string) =>
-    JSON.stringify(
-      JSON.parse(report, (key, value) => {
-        if (key === "hdr" || key === "hdr_details" || key === "device_pixel_ratio") {
-          return undefined;
-        }
-        if (key !== "validated_claims") return value;
-        return (value as string[]).filter(
-          (claim) => !claim.startsWith(CLAIM_CLIENT_MANAGED_CODEC_RANGE_PREFIX_V3),
-        );
-      }),
-    );
-  return relevant(before) !== relevant(after);
-}
-
 /** Opt-ins that depend on how the calling player recovers, not on the browser. */
 export interface DeliveryRecoveryV3 {
   /**

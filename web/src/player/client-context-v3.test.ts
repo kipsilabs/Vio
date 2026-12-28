@@ -8,10 +8,8 @@ import {
   buildClientCapabilitiesV3,
   buildClientPlaybackContextV3,
   buildDeliveriesV3,
-  buildClientPlaybackContextV3,
   detectBandwidthEstimateKbpsV3,
   detectHLSSupport,
-  mayChangeSDRPlan,
   type WebCapabilityProbe,
 } from "./client-context-v3";
 import { ENGINE_DV_BL_COMPAT_IDS, engineTransferForPlan } from "./engine/routing";
@@ -285,23 +283,6 @@ describe("browser decode engine capabilities", () => {
       plan.source = { ...plan.source, dynamic_range: "dolby_vision", dv_bl_compat_id: absent };
       expect(engineTransferForPlan(plan)).toBeNull();
     }
-  });
-
-  it("tells a move between displays from a decoder change for an SDR plan", () => {
-    const report = (reported: WebCapabilityProbe, decoder = engine) =>
-      JSON.stringify([
-        buildClientCapabilitiesV3(reported, decoder),
-        buildClientPlaybackContextV3(reported, decoder),
-      ]);
-    const hdrDisplay = {
-      ...probe,
-      hdr: true,
-      hdrDetails: { ...probe.hdrDetails, hdr10: true },
-    };
-    expect(mayChangeSDRPlan(report(probe), report(hdrDisplay))).toBe(false);
-    expect(
-      mayChangeSDRPlan(report(probe), report(probe, { ...engine, videoCodecs: ["h264"] })),
-    ).toBe(true);
   });
 });
 

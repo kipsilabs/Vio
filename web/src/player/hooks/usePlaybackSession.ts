@@ -28,7 +28,6 @@ import {
   buildClientCapabilitiesV3,
   buildClientPlaybackContextV3,
   detectBandwidthEstimateKbpsV3,
-  mayChangeSDRPlan,
 } from "../client-context-v3";
 import { buildRouteEventV3 } from "../route-events-v3";
 import { reportSessionRouteEventV2 } from "../route-events-v2";
@@ -2131,8 +2130,6 @@ export function usePlaybackSession(
   const adoptDecision = useCallback(
     (
       decision: DecisionResponseV3,
-      /** The report this plan was requested with, or null when a seek kept its recipe. */
-      requestCapabilities: string | null,
       initialSubtitleFailure?: PlaybackSessionErrorState | null,
       forceTransportBump?: boolean,
       /**
@@ -2207,11 +2204,6 @@ export function usePlaybackSession(
         (verifiedAnchor.uri ?? null) === (plan.effective_virtual_uri ?? null);
       planAttemptIdRef.current = randomUUID();
       planRef.current = plan;
-      // A plan taken on the playing stream keeps the output that stream opened
-      // with, so it does not count as planned for a newer report.
-      if (!inPlace && requestCapabilities !== null) {
-        planCapabilitiesRef.current = requestCapabilities;
-      }
       sessionEndedRef.current = false;
       // A plan for this session proves the server still holds it, so a gone
       // verdict from an earlier replica miss no longer applies.
@@ -2871,12 +2863,8 @@ export function usePlaybackSession(
           return { kind: "superseded" };
         }
 
-        requestedQualityRef.current = startQuality;
-        requestedAppliesCapRef.current = true;
-        requestedAppliesQualityPolicyRef.current = true;
         const adopted = adoptDecision(
           decisionToAdopt,
-          capabilityRequestKey,
           initialSubtitleFailure,
           undefined,
           autoplayIntent,
@@ -2946,7 +2934,6 @@ export function usePlaybackSession(
     [
       adoptDecision,
       beginAdoption,
-      capabilityRequestKey,
       endAdoption,
       endReconnect,
       explicitAudioTrackIndex,
@@ -3315,7 +3302,6 @@ export function usePlaybackSession(
         // generation behind that URL stopped answering.
         const adopted = adoptDecision(
           decision,
-          isFrozenSeek ? null : capabilityRequestKey,
           options.operation === "track_change" && options.subtitle !== undefined ? null : undefined,
           isFailureRecovery || reconnect,
           // The transport a seek replaces can be torn down (a generation
@@ -3553,7 +3539,6 @@ export function usePlaybackSession(
     [
       adoptDecision,
       beginAdoption,
-      capabilityRequestKey,
       clientCapabilities,
       clientPlaybackContext,
       config,
@@ -3716,20 +3701,6 @@ export function usePlaybackSession(
     }
 
     if (!serverFeaturesRef.current.includes(FEATURE_OUTPUT_CHANGE_V3)) {
-      return;
-    }
-
-    // An SDR file plays the same on every display, and a replan would reopen
-    // its stream. A replan in flight may bring another file, a
-    // fallback version may give way to the requested one, and a failed stream
-    // needs replacing, so those still ask.
-    if (
-      plan.source.dynamic_range === "sdr" &&
-      plan.effective_media_file_id === plan.requested_media_file_id &&
-      !replanInFlightRef.current &&
-      failedTransportRevisionRef.current !== planRevisionRef.current &&
-      !mayChangeSDRPlan(planCapabilitiesRef.current, capabilityRequestKey)
-    ) {
       return;
     }
 
@@ -3954,13 +3925,9 @@ export function usePlaybackSession(
         failureClassification: failure.classification,
         ...(failure.message ? { diagnostics: { message: failure.message } } : {}),
       });
-      void issueReplanRef.current({
-        operation: "failure_recovery",
-        positionSeconds: currentPosition,
-        failure,
-      });
+      void replan({ operation: "failure_recovery", positionSeconds: currentPosition, failure });
     },
-    [reportEvent],
+    [replan, reportEvent],
   );
 
   // -- Mid-stream reconnect --

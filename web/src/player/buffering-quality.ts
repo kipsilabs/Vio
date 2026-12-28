@@ -207,16 +207,6 @@ export class BufferingQualityController {
      * cannot measure it.
      */
     private measuredKbps?: () => number | undefined,
-    /**
-     * The clean window started over, so the recovery meter discards what it
-     * measured before now.
-     */
-    private onCleanWindowRestart?: () => void,
-    /**
-     * The media element loads the current plan itself, so nothing can ever
-     * measure it. False where a measurement is only missing.
-     */
-    private unmeasurable?: () => boolean,
   ) {
     this.lastTick = now;
   }
@@ -653,12 +643,10 @@ export class BufferingQualityController {
   }
 
   /**
-   * Slow-link evidence: the plan's media arrived more slowly than it plays. A
-   * lowering needs it to teach the server a limit, unless the plan is
-   * unmeasurable, and to happen at all before the attempt has played or at a
-   * start deadline. Without a measurement, or with one at the delivered
-   * bitrate or above, the link may be silent, the server slow, or the stream
-   * failing for another reason.
+   * The evidence a lowering needs before the attempt has played, and a start
+   * deadline's always: the plan's media arrived more slowly than it plays.
+   * Without a measurement, or with one at the delivered bitrate or above, the
+   * link may be silent, or the stream failing for another reason.
    */
   private mediaArrivedSlowly() {
     const kbps = this.measuredKbps?.();
@@ -737,21 +725,15 @@ export class BufferingQualityController {
     this.setAction(undo ? "lowered" : "accepted");
     // Kept from the moment the lowering is sent; the next one replaces it.
     if (plan.quality === "auto") this.keep(estimate);
-    // With slow-link evidence, a lowered Auto teaches the server a limit.
-    // Without it the stall may be the server's own, so the estimate goes
-    // without a source: the server plans under it and records nothing. A plan
-    // the element loads itself never has evidence, so its stall still names
-    // the link: otherwise every title on a slow one would start too high and
-    // stall. A picked quality steps down one rung for this playback only.
+    // A lowered Auto teaches the server a limit; a picked quality steps down
+    // one rung for this playback only.
     const body: BufferingReplan =
       plan.quality === "auto"
         ? {
             operation: "quality_change",
             quality_preference: "auto",
             bandwidth_estimate_kbps: estimate,
-            ...(this.mediaArrivedSlowly() || this.unmeasurable?.()
-              ? { bandwidth_estimate_source: "observed_rebuffer" as const }
-              : {}),
+            bandwidth_estimate_source: "observed_rebuffer",
           }
         : { operation: "quality_change", quality_preference: rung.label };
     this.emit({ type: "replan", body }, now);
