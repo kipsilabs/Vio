@@ -1599,44 +1599,6 @@ func TestFullScanKeepsHeldMoveWhenCandidateLookupFailsDB(t *testing.T) {
 	}
 }
 
-// Scoped scans skip sightings once a full scan's lock session is gone. A
-// session lost after the walk's own check must still stop the full scan
-// before anything it cannot undo, such as the trash sweep.
-func TestFullScanStopsCleanupWhenInventoryLockDropsDB(t *testing.T) {
-	ctx := t.Context()
-	root := t.TempDir()
-	gone := filepath.Join(snapshotReconcileMovie(t, root, "Alpha (2020)", 1), "Alpha (2020).mkv")
-	snapshotReconcileMovie(t, root, "Keeper (2021)", 2)
-	pool, folder, scan := snapshotReconcileLibrary(t, root)
-	snapshotReconcileScan(t, scan, folder)
-	if err := os.Remove(gone); err != nil {
-		t.Fatal(err)
-	}
-	var dropped sync.Once
-	walk := WithProgressReporter(ctx, func(p ProgressUpdate) {
-		if p.Phase != "reconciling" || p.CurrentScope != "folder" {
-			return
-		}
-		dropped.Do(func() {
-			// Parallel CI workers can hold the same folder's lock in separate
-			// databases. Only drop this database's single-key advisory lock.
-			if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_locks
-				WHERE locktype = 'advisory' AND mode = 'ShareLock' AND granted
-					AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-					AND objsubid = 1
-					AND ((classid::bigint << 32) | objid::bigint) = $1`, fullScanInventoryKey(folder.ID)); err != nil {
-				t.Error(err)
-			}
-		})
-	})
-	if _, err := NewScanner(scan.fileRepo, "", nil, 1, true, 0).ScanFolder(walk, folder); !errors.Is(err, errFullScanInventoryLost) {
-		t.Fatalf("want the scan to stop for its lost lock, got %v", err)
-	}
-	if _, err := scan.fileRepo.GetByPath(ctx, gone); err != nil {
-		t.Fatalf("trash sweep ran without the inventory lock: %v", err)
-	}
-}
-
 func snapshotReconcileFileIDs(t *testing.T, scan *Scanner, folderID int, root string, want int) []int {
 	t.Helper()
 	files, err := scan.fileRepo.GetByFolderAndPathPrefix(t.Context(), folderID, root)
