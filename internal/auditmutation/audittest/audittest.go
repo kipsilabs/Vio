@@ -144,13 +144,16 @@ func Value(side *string) string {
 // made this assertion flake whenever the wall clock spelled the PIN.
 func (r Row) AssertNoSecrets(t *testing.T, secrets ...string) {
 	t.Helper()
-	changes, err := json.Marshal(r.Changes)
-	if err != nil {
-		t.Fatalf("row %d changes do not marshal: %v", r.ID, err)
-	}
 	for _, secret := range secrets {
-		if secret != "" && strings.Contains(string(changes), secret) {
-			t.Fatalf("row %d contains secret %q: %s", r.ID, secret, r.Raw)
+		if secret == "" {
+			continue
+		}
+		for _, change := range r.Changes {
+			for _, side := range []*string{change.Before, change.After} {
+				if side != nil && strings.Contains(*side, secret) {
+					t.Fatalf("row %d contains secret %q: %s", r.ID, secret, r.Raw)
+				}
+			}
 		}
 	}
 }
