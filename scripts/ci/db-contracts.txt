@@ -144,6 +144,10 @@
 ./internal/catalog TestClearMatchTextDB
 # A refresh fetched under an identity a correction replaced writes no localization.
 ./internal/catalog TestUpsertForIdentitySkipsAReplacedIdentityDB
+# An unchanged refresh still matches provider IDs and can enqueue image work.
+./internal/catalog TestItemLocalizationRefreshIdentityDB
+# A short model's padded embedding stays exact without storing its zero tail in full.
+./internal/recommendations TestPaddedEmbeddingStoragePostgres
 
 # Sidecar artwork saved on an unmatched item does not overwrite a match or an
 # artwork change that committed after the read.
