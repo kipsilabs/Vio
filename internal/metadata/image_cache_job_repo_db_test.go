@@ -45,6 +45,7 @@ func readImageCacheJobState(t *testing.T, pool *pgxpool.Pool, contentID string) 
 	return status, attempts
 }
 
+//nolint:funlen // upstream DB test exceeds Vio limit; refactor tracked separately
 func TestImageCacheRefreshAfterCleanupDB(t *testing.T) {
 	pool := imageCacheQueueTestPool(t)
 	ctx := context.Background()

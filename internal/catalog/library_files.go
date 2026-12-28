@@ -236,7 +236,7 @@ func transferSharedFiles(ctx context.Context, tx pgx.Tx, folderID int, locked []
 	// A scan has already reconciled the source library. Revisit only links
 	// the transfer can have left stale. Folder deletion removes all its links.
 	var series []string
-	if sourceRemains {
+	if sourceRemains { //nolint:nestif // transfer-local membership repair; tracked separately
 		if len(items) > 0 {
 			if _, err := deleteStaleFolderMemberships(ctx, tx, folderID, items, nil, false); err != nil {
 				return err

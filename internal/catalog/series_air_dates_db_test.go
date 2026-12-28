@@ -186,7 +186,7 @@ func TestSeriesAirDatesFollowEpisodesAndCalendarDB(t *testing.T) {
 		assertAirDates(t, seriesID, day(-7), day(7))
 	})
 
-	t.Run("cancelling the series update rolls back the episode date and provider ID transfer", func(t *testing.T) {
+	t.Run("canceling the series update rolls back the episode date and provider ID transfer", func(t *testing.T) {
 		seriesID, seasonID := seedSeries(t, "cancel")
 		eps := episodes(seriesID, seasonID, day(14), day(21))
 		ep, previous := eps[0], eps[1]
@@ -221,7 +221,7 @@ func TestSeriesAirDatesFollowEpisodesAndCalendarDB(t *testing.T) {
 		waitForLockWaiter(t, pool, holder.Conn().PgConn().PID())
 		cancel()
 		if err := <-done; err == nil {
-			t.Fatal("cancelled Upsert succeeded")
+			t.Fatal("canceled Upsert succeeded")
 		}
 
 		stored, err := repo.GetBySeriesAndNumber(ctx, seriesID, 1, 1)

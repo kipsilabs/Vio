@@ -70,6 +70,8 @@ func lanternMen(ids ...string) func(language, title string) ([]SearchResult, err
 // A folder named in English in a library with another metadata language matches
 // by the English titles, under the same rules as in an English library.
 // Searches are compared because each one costs a provider request.
+//
+//nolint:funlen // upstream table test exceeds Vio limit; refactor tracked separately
 func TestInitialMatchFallsBackToEnglishTitles(t *testing.T) {
 	t.Parallel()
 	// A second provider that answers in Russian and fails in English.

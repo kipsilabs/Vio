@@ -1874,6 +1874,16 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 				ctx, hints, selectionCandidates, itemChain, language,
 			)
 			providerMatchErrors = append(providerMatchErrors, validationErrors...)
+			if len(validationErrors) > 0 {
+				contenders, _ := episodeValidationContenders(hints, selectionCandidates)
+				providerOnlyCheckFailed = providerOnlyCheckFailed || providerIDRichness(contenders[0].ProviderIDs) == 0
+			}
+			if episodeWinner != nil && providerIDRichness(episodeWinner.ProviderIDs) == 0 {
+				if providerOnly.winner == nil {
+					providerOnly = providerOnlyMatch{episodeWinner, hints, selectionCandidates}
+				}
+				return nil, false
+			}
 			if episodeWinner != nil {
 				return episodeWinner, true
 			}
@@ -2005,13 +2015,15 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		// provider that failed may have the preferred match. Any error but a 404
 		// counts: plugins can report an outage in words hasTransientMatchError
 		// misses.
-		retryProviderOnly := !matched && providerOnlyCheckFailed
+		var retryProviderOnly bool
 		if !matched && providerOnly.winner != nil {
 			retryProviderOnly = slices.ContainsFunc(providerMatchErrors, func(err error) bool { return !isProvider404(err) })
 			if !retryProviderOnly {
 				winner, matched = providerOnly.winner, true
 				effectiveHints, candidates = providerOnly.hints, providerOnly.candidates
 			}
+		} else {
+			retryProviderOnly = !matched && providerOnlyCheckFailed
 		}
 		trustedIDTypeMismatch := false
 		if !matched && len(candidates) == 0 && trustedHintIDsPresent(selectionHints) {
@@ -8313,6 +8325,11 @@ func (s *MetadataService) linkSeriesFilesToEpisodesWithOptions(ctx context.Conte
 		return err
 	}
 
+	if len(files) == 0 {
+		s.enqueueOwnedEpisodeStills(ctx, seriesID)
+		return nil
+	}
+
 	hints := make(map[int]episodeLinkHint, len(files))
 	airDateSet := make(map[string]struct{})
 	needsUnseasonedLookup := false
@@ -8460,6 +8477,7 @@ func (s *MetadataService) linkSeriesFilesToEpisodesWithOptions(ctx context.Conte
 			"example_file_id", exampleAmbiguous.ID,
 			"example_air_date", exampleAmbiguousAirDate)
 	}
+	s.enqueueOwnedEpisodeStills(ctx, seriesID)
 	return nil
 }
 

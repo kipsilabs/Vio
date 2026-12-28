@@ -137,12 +137,9 @@ func (r *EpisodeLibraryRepository) reconcileFolderMembershipOnce(ctx context.Con
 	return removed, nil
 }
 
-// restoreFolderEpisodeMembershipSQL adds the missing memberships that the
-// present episode files in folder $1 imply and returns their series.
-var restoreFolderEpisodeMembershipSQL = restoreEpisodeMembershipSQL("mf.media_folder_id = $1")
-
-// restoreLockedEpisodeMembershipSQL is restoreFolderEpisodeMembershipSQL
-// limited to the series in $2, the ones the caller holds locked.
+// restoreLockedEpisodeMembershipSQL adds the missing memberships that the
+// present episode files in folder $1 imply, limited to the series in $2, the
+// ones the caller holds locked, and returns their series.
 var restoreLockedEpisodeMembershipSQL = restoreEpisodeMembershipSQL("mf.media_folder_id = $1 AND e.series_id = ANY($2::text[])")
 
 func restoreEpisodeMembershipSQL(filePredicate string) string {

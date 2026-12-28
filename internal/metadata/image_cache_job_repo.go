@@ -1129,13 +1129,13 @@ func imageCacheJobStillStoredSQL() string {
 			// Reconciliation clears local-only backdrops instead of
 			// resetting them to a provider URL, so it omits the source.
 			target, image, slot.sourceCol = ImageCacheTargetItemBackdrop, ImageCacheImageBackdrop, "source_path"
-		case "seasons":
+		case childSeasonsTable:
 			target = ImageCacheTargetSeason
-		case "season_localizations":
+		case "season_localizations": //nolint:goconst // sweep table name mirrors artworkSweepSurfaces
 			target = ImageCacheTargetSeasonLocalization
-		case "episodes":
+		case releaseEpisodesTable:
 			target = ImageCacheTargetEpisode
-		case "people":
+		case "people": //nolint:goconst // sweep table name mirrors artworkSweepSurfaces
 			target, image = ImageCacheTargetPerson, ImageCacheImageProfile
 		default:
 			continue

@@ -261,6 +261,7 @@ func TestFolderDeleteKeepsOverlappingLibraryFilesDB(t *testing.T) {
 	t.Run("ignore rules changed during lock wait", func(t *testing.T) { deleteOverlappingLibrary(t, false) })
 }
 
+//nolint:funlen,gocyclo // upstream test helper exceeds Vio limits; refactor tracked separately
 func deleteOverlappingLibrary(t *testing.T, replacePath bool) {
 	ctx := t.Context()
 	pool := newTestPool(t)
