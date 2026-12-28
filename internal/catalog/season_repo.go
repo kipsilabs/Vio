@@ -240,7 +240,14 @@ func (r *SeasonRepository) Upsert(ctx context.Context, s *models.Season) error {
 			$7, $8, $9, $10,
 			$11, $12, $13
 		)
-		ON CONFLICT (series_id, season_number) ` + seasonConflictUpdate + `
+		ON CONFLICT (series_id, season_number) DO UPDATE SET
+			` + seasonLockableAssignments + `,
+			default_metadata_language = COALESCE(NULLIF(EXCLUDED.default_metadata_language, ''), seasons.default_metadata_language),
+			` + seasonArtworkAssignments + `,
+			metadata_s3_path = EXCLUDED.metadata_s3_path,
+			metadata_etag = EXCLUDED.metadata_etag,
+			metadata_source = EXCLUDED.metadata_source,
+			updated_at = NOW()
 		RETURNING content_id, xmax = 0`
 
 	var storedContentID string
@@ -380,7 +387,14 @@ func (r *SeasonRepository) BulkUpsert(ctx context.Context, seasons []*models.Sea
 			$7::date[], $8::text[], $9::text[], $10::text[],
 			$11::text[], $12::text[], $13::text[]
 		)
-		ON CONFLICT (series_id, season_number) ` + seasonConflictUpdate + `
+		ON CONFLICT (series_id, season_number) DO UPDATE SET
+			` + seasonLockableAssignments + `,
+			default_metadata_language = COALESCE(NULLIF(EXCLUDED.default_metadata_language, ''), seasons.default_metadata_language),
+			` + seasonArtworkAssignments + `,
+			metadata_s3_path = EXCLUDED.metadata_s3_path,
+			metadata_etag = EXCLUDED.metadata_etag,
+			metadata_source = EXCLUDED.metadata_source,
+			updated_at = NOW()
 		RETURNING series_id, season_number, content_id, xmax = 0`
 
 	var storedIDs map[seasonKey]string
