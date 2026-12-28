@@ -117,7 +117,11 @@ type observation struct {
 	pathPattern string
 	errorCode   string
 	authClass   string
-	userID      *int
+	// quiet writes the access line at debug level (RawOperation.QuietLog).
+	quiet  bool
+	userID *int
+	// playbackSessionID correlates request logs only. It is never a metric label.
+	playbackSessionID string
 	// untimed keeps the request out of requestDuration (metaUntimed).
 	untimed bool
 	// operationError is the application error a handler returned, captured
@@ -321,6 +325,9 @@ func report(r *http.Request, o *observation, status int, hijacked bool, bodyByte
 	if o.userID != nil {
 		attrs = append(attrs, "user_id", *o.userID)
 	}
+	if o.playbackSessionID != "" {
+		attrs = append(attrs, "playback_session_id", o.playbackSessionID)
+	}
 	attrs = append(attrs, o.db.LogAttrs()...)
 	if o.operationError != nil {
 		// The underlying application error is logged under the same request_id
@@ -444,6 +451,17 @@ func authClassFor(claims *auth.Claims) string {
 		return "session"
 	default:
 		return labelOther
+	}
+}
+
+// notePlaybackSession records the path ID after the service has verified
+// ownership. A terminal replan can omit the session ID from its response.
+func notePlaybackSession(ctx context.Context, sessionID ID) {
+	if lc := activitylog.GetPlaybackLogContext(ctx); lc != nil {
+		lc.PlaybackSessionID = string(sessionID)
+	}
+	if o := observationFrom(ctx); o != nil {
+		o.playbackSessionID = string(sessionID)
 	}
 }
 

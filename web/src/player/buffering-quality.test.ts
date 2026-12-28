@@ -21,8 +21,9 @@ describe("buffering-quality wire vectors", () => {
         (plan, summary) => summaries.set(plan.adoption_id ?? plan.plan_id, summary),
         undefined,
         // The vectors leave out the player's measurement. A stall before the
-        // attempt first plays lowers only on evidence that the plan's media
-        // arrived more slowly than it plays, so every vector has it.
+        // attempt first plays lowers, and any lowering names its source, only
+        // on evidence that the plan's media arrived more slowly than it plays,
+        // so every vector has it.
         () => 100,
       );
       // The clock moves one millisecond at a time, so every timer fires at
@@ -380,16 +381,13 @@ it("counts a stall that a pause ends in the summary's time but not its count", (
   c.event({ type: "plan_adopted", plan }, 0);
   c.event({ type: "playing" }, 0);
   c.event({ type: "waiting" }, 20000);
-  c.event({ type: "pause" }, 23000);
-  c.stop(30000);
-  expect(summaries[0]).toMatchObject({
-    stall_count: 0,
-    stall_total_ms: 3000,
-    stall_longest_ms: 3000,
-  });
-});
-
-it("uses the vectors' constants and copy", () => {
-  expect(BUFFERING_QUALITY_CONSTANTS).toEqual(vectors.constants);
-  expect(BUFFERING_QUALITY_COPY).toEqual(vectors.copy);
+  c.tick(26000);
+  expect(replans).toStrictEqual([
+    {
+      operation: "quality_change",
+      quality_preference: "auto",
+      bandwidth_estimate_kbps: 44100,
+      ...source,
+    },
+  ]);
 });

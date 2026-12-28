@@ -5564,31 +5564,28 @@ func claimRepresentativeWindow(limit int) int {
 	return window
 }
 
-// MarkMissing sets the missing_since timestamp for the given media file while
-// it is still recorded at filePath. A row that moved to another path since the
-// caller read it (a rename relinked it) is left alone and reported as
-// ErrFileNotFound, like a row deleted meanwhile.
-func (r *FileRepository) MarkMissing(ctx context.Context, id int, filePath string, since time.Time) error {
-	tag, err := r.pool.Exec(ctx,
-		"UPDATE media_files SET missing_since = $1, updated_at = NOW() WHERE id = $2 AND file_path = $3",
-		since, id, filePath,
-	)
-	if err != nil {
-		return fmt.Errorf("marking file missing: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrFileNotFound
-	}
-	return nil
+// MarkMissing hides a file confirmed absent in this library, even if a pending
+// move still protects its row from cleanup. A transfer, relink or deletion
+// that won the race returns ErrFileNotFound.
+func (r *FileRepository) MarkMissing(ctx context.Context, folderID, id int, filePath string, since time.Time) error {
+	return r.markMissing(ctx, folderID, id, filePath, since, nil, false)
 }
 
-// MarkMissingWrittenBefore is MarkMissing for a row last written before
-// before. A row another scan wrote since then is left alone and reported as
-// ErrFileNotFound, so a scan cannot hide a file a later scan just indexed.
-func (r *FileRepository) MarkMissingWrittenBefore(ctx context.Context, id int, filePath string, since, before time.Time) error {
+// MarkMissingWrittenBefore leaves a file alone if a later scan has seen it
+// since this inventory began. As with a transfer, it returns ErrFileNotFound.
+func (r *FileRepository) MarkMissingWrittenBefore(ctx context.Context, folderID, id int, filePath string, since, before time.Time) error {
+	return r.markMissing(ctx, folderID, id, filePath, since, &before, false)
+}
+
+// A transfer can keep the path and take its timestamp before the scan,
+// yet commit after the walk reads the old owner. Check ownership at write time.
+func (r *FileRepository) markMissing(ctx context.Context, folderID, id int, filePath string, since time.Time, before *time.Time, protectMoves bool) error {
 	tag, err := r.pool.Exec(ctx,
-		"UPDATE media_files SET missing_since = $1, updated_at = NOW() WHERE id = $2 AND file_path = $3 AND updated_at < $4",
-		since, id, filePath, before,
+		`UPDATE media_files SET missing_since = $1, updated_at = GREATEST(updated_at, NOW())
+		 WHERE id = $2 AND file_path = $3 AND media_folder_id = $4
+		   AND ($5::timestamptz IS NULL OR updated_at < $5)
+		   AND NOT ($6 AND identity_json ? 'pending_move')`,
+		since, id, filePath, folderID, before, protectMoves,
 	)
 	if err != nil {
 		return fmt.Errorf("marking file missing: %w", err)
@@ -5831,6 +5828,78 @@ func (r *FileRepository) ListIDsOutsideRoots(ctx context.Context, folderID int, 
 		return nil, fmt.Errorf("iterating file ids outside roots: %w", err)
 	}
 	return ids, nil
+}
+
+// Confirming an empty root allows cleanup there. It cannot confirm that a
+// move was abandoned when the walk could not see every destination.
+// Count newly missing files from the same rows the database actually deleted.
+func (r *FileRepository) deleteEmptyRootFiles(ctx context.Context, folderID int, ids []int, inventoryAt time.Time, protectMoves bool) (deleted, missing int, contentIDs []string, err error) {
+	if len(ids) == 0 {
+		return 0, 0, nil, nil
+	}
+	err = r.pool.QueryRow(ctx, `WITH deleted AS (
+		DELETE FROM media_files WHERE media_folder_id = $1 AND id = ANY($2) AND updated_at < $3
+		  AND NOT ($4 AND identity_json ? 'pending_move')
+		  AND NOT (identity_json ? 'pending_departure')
+		RETURNING id, extra_id, missing_since, content_id
+	)`+catalog.ClearEmptiedExtraStillsCTE+`
+	SELECT count(*), count(*) FILTER (WHERE missing_since IS NULL),
+	       array_agg(DISTINCT content_id) FILTER (WHERE content_id IS NOT NULL AND missing_since IS NOT NULL)
+	FROM deleted`,
+		folderID, ids, inventoryAt, protectMoves,
+	).Scan(&deleted, &missing, &contentIDs)
+	return deleted, missing, contentIDs, err
+}
+
+// outsideRootsFilter matches the folder's files that no configured root covers,
+// while loadedPaths are still the library's paths (loadedPathsCurrentSQL). roots
+// is never empty: an empty list would put every file outside it.
+func outsideRootsFilter(roots, loadedPaths []string) (string, []any, error) {
+	if len(roots) == 0 {
+		return "", nil, errors.New("no configured roots")
+	}
+	clauses, rootArgs := rootCoverageClauses(roots, 3)
+	args := append([]any{loadedPathsArg(loadedPaths)}, rootArgs...)
+	return " AND " + loadedPathsCurrentSQL + " AND NOT (" + strings.Join(clauses, " OR ") + ")", args, nil
+}
+
+// listIDsOutsideRoots returns file row ids for a folder whose paths are no
+// longer covered by any configured root, or none once an edit has replaced
+// loadedPaths, the library paths the scan loaded.
+func (r *FileRepository) listIDsOutsideRoots(ctx context.Context, folderID int, roots, loadedPaths []string) ([]int, error) {
+	filter, args, err := outsideRootsFilter(roots, loadedPaths)
+	if err != nil {
+		return nil, fmt.Errorf("listing file ids outside roots: %w", err)
+	}
+	rows, err := r.pool.Query(ctx, `SELECT id FROM media_files WHERE media_folder_id = $1`+filter, append([]any{folderID}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("querying file ids outside roots: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("collecting file ids outside roots: %w", err)
+	}
+	return ids, nil
+}
+
+// deleteOutsideRoots transfers or deletes the rows listIDsOutsideRoots returned.
+// It repeats the listing's conditions, because by now an edit may
+// have added the path that holds a row, or a scan may have moved the row to a
+// file inside roots.
+func (r *FileRepository) deleteOutsideRoots(ctx context.Context, folderID int, ids []int, roots, loadedPaths []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	filter, args, err := outsideRootsFilter(roots, loadedPaths)
+	if err != nil {
+		return 0, fmt.Errorf("deleting files outside roots: %w", err)
+	}
+	filter += ` AND NOT (identity_json ? 'pending_departure')`
+	deleted, err := catalog.RemoveLibraryFiles(ctx, r.pool, folderID, ids, filter, args...)
+	if err != nil {
+		return 0, fmt.Errorf("deleting files outside roots: %w", err)
+	}
+	return deleted, nil
 }
 
 // GetByFolder returns all media files belonging to the specified folder.

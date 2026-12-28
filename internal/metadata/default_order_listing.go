@@ -56,6 +56,97 @@ func defaultOrderListingFor(structures *providerStructures, preferred string) (d
 	return listing, true
 }
 
+// DefaultEpisodeProvider uses only the rows captured with the catalog order.
+// Do not use the refresh cache or skip a provider on a resolution failure.
+func (s *MetadataService) DefaultEpisodeProvider(rows []catalog.EpisodeProvider) (string, error) {
+	if len(s.staticProviders) != 0 {
+		return firstRemoteEpisodeProvider(s.staticProviders), nil
+	}
+	for _, row := range orderedEpisodeProviders(rows) {
+		if !row.Builtin {
+			return row.Slug, nil
+		}
+		provider, ok := builtinProvider(row.Slug)
+		if !ok {
+			return "", fmt.Errorf("unknown built-in episode provider %q", row.Slug)
+		}
+		if slug := firstRemoteEpisodeProvider([]Provider{provider}); slug != "" {
+			return slug, nil
+		}
+	}
+	return "", nil
+}
+
+func orderedEpisodeProviders(rows []catalog.EpisodeProvider) []catalog.EpisodeProvider {
+	rows = slices.DeleteFunc(rows, func(row catalog.EpisodeProvider) bool {
+		return row.Fallback && !providerEligibleForFallback(row.Metadata, "episode")
+	})
+	for i, row := range rows {
+		if row.Fallback {
+			rows[i].Priority = extractDefaultPriority(row.Metadata, "episode")
+		}
+	}
+	// Local tier first, then library ID order. A fallback priority of zero
+	// ranks last. Equal priorities keep installation and capability order.
+	slices.SortStableFunc(rows, func(a, b catalog.EpisodeProvider) int {
+		if a.Builtin != b.Builtin {
+			if a.Builtin {
+				return -1
+			}
+			return 1
+		}
+		if a.Folder != b.Folder {
+			return cmp.Compare(a.Folder, b.Folder)
+		}
+		if a.Fallback && (a.Priority == 0) != (b.Priority == 0) {
+			if a.Priority == 0 {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Priority, b.Priority)
+	})
+	return rows
+}
+
+// Keep the remote chain through the numbering installation. A save can
+// change its priority or replace it without changing the series order.
+func episodeDateChain(chain []Provider, slug string) []capabilityKey {
+	var keys []capabilityKey
+	for _, p := range chain {
+		key := chainProviderKey(p)
+		if key.installationID == 0 {
+			continue
+		}
+		keys = append(keys, key)
+		if p.Slug() == slug {
+			return keys
+		}
+	}
+	return nil
+}
+
+func (s episodeStructure) dateChainCurrent() func([]catalog.EpisodeProvider) bool {
+	if len(s.dateChain) == 0 {
+		return nil
+	}
+	return func(rows []catalog.EpisodeProvider) bool {
+		// Like resolveLibrariesChain, keep each installation's first position.
+		var keys []capabilityKey
+		for _, row := range orderedEpisodeProviders(rows) {
+			key := capabilityKey{row.Installation, row.Slug}
+			if row.Builtin || slices.Contains(keys, key) {
+				continue
+			}
+			keys = append(keys, key)
+			if len(keys) == len(s.dateChain) {
+				return slices.Equal(keys, s.dateChain)
+			}
+		}
+		return false
+	}
+}
+
 // artworkOnly reports whether p's seasons and episodes, if any, are only
 // numbers to hang posters and stills on. An artwork plugin (AURA) returns the
 // ones it has images for, which says nothing about the ones the series has.

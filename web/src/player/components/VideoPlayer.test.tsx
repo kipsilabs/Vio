@@ -3507,6 +3507,85 @@ describe("VideoPlayer plan failure recovery", () => {
     expect(reanchor).toHaveBeenLastCalledWith(455, expect.any(Boolean));
   });
 
+  it("does not send the previous file's duplicate subtitle index to a new session", () => {
+    const onSubtitleTrackChange = vi.fn();
+    const track = (index: number, language: string): PlayerSubtitleInfo => ({
+      index,
+      language,
+      label: language,
+      codec: "subrip",
+      source: "embedded",
+      url: `/stream/subtitles/${index}.vtt`,
+    });
+    const plan = (file: number, index: number) =>
+      fixturePlanV3({
+        ...directPlan,
+        effective_media_file_id: file,
+        plan_id: `plan:${file}`,
+        selected_tracks: {
+          ...directPlan.selected_tracks,
+          subtitle: { id: `file:${file}:subtitle:${index}`, index },
+        },
+      });
+    const { rerenderPlayer } = renderPlayer({
+      plan: plan(7, 1),
+      subtitleUrls: [track(0, "en"), track(1, "en")],
+      subtitleMode: "always",
+      preferredSubtitleTrackSignature: {
+        source: "embedded",
+        language: "en",
+        label: "en",
+        codec: "subrip",
+      },
+      onSubtitleTrackChange,
+    });
+    expect(controls.current?.activeSubtitleIndex).toBe(1);
+    rerenderPlayer({
+      sessionId: "session-2",
+      activeFileId: 8,
+      plan: plan(8, 0),
+      planRevision: 2,
+      subtitleUrls: [track(0, "en"), track(1, "fr")],
+    });
+    expect(controls.current?.activeSubtitleIndex).toBe(0);
+    expect(onSubtitleTrackChange).not.toHaveBeenCalled();
+  });
+
+  // Deleting a stored subtitle moves the later ones down an ordinal. A pick
+  // still waiting for its replan names the old ordinal, which the next plan
+  // gives another track.
+
+  // Nothing measures a file the element loads itself, so its stall has to name
+  // the link or a slow one is never learned.
+  it("names the link when an original file the element loads keeps buffering", async () => {
+    const onQualitySelect = vi.fn();
+    const plan = fixturePlanV3({
+      ...directPlan,
+      source: { ...directPlan.source, bitrate_kbps: 10_000 },
+      effective_recipe: { ...directPlan.effective_recipe, bitrate_kbps: 10_000 },
+      available_qualities: [{ label: "720p", bitrate_kbps: 4_000, preserves_source: false }],
+    });
+    const { container } = renderPlayer({ plan, qualityPreference: "auto", onQualitySelect });
+    const video = container.querySelector("video")!;
+    await waitFor(() => expect(video.getAttribute("src")).toBeTruthy());
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    const clock = vi.spyOn(performance, "now");
+    const start = performance.now();
+    clock.mockReturnValue(start);
+    fireEvent.playing(video);
+    clock.mockReturnValue(start + 20_000);
+    fireEvent.waiting(video);
+    clock.mockReturnValue(start + 27_000);
+    fireEvent.playing(video);
+
+    expect(onQualitySelect).toHaveBeenCalledWith(
+      "auto",
+      expect.any(Number),
+      expect.objectContaining({ bandwidth_estimate_source: "observed_rebuffer" }),
+      expect.any(Function),
+    );
+  });
+
   it("toggles play on a mouse single click and fullscreen on a double click", async () => {
     vi.useFakeTimers();
     const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
