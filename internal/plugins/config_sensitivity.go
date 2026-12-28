@@ -167,7 +167,15 @@ func (s *InstallationStore) guardReplacementCredentials(ctx context.Context, tx 
 		}
 	} else if installation.Signature.State != SignatureStateVerified {
 		// Legacy installations can have only the manifest beside the installed binary.
-		if data, err := os.ReadFile(InstalledManifestPath(installation.InstallPath)); err == nil {
+		// Resolve through the cache root so a stored path from before the
+		// cache directory moved still finds the files on this host.
+		installPath := installation.InstallPath
+		if s.archiveCache != nil {
+			if resolved, err := s.archiveCache.ResolvedInstallPath(installation); err == nil {
+				installPath = resolved
+			}
+		}
+		if data, err := os.ReadFile(InstalledManifestPath(installPath)); err == nil {
 			previous, _ = previousConfigManifest(data, installation)
 		}
 	}

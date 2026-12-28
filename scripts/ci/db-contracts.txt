@@ -1105,6 +1105,7 @@
 # returns its row.
 ./internal/api/handlers TestPluginListsKeepWorkingWithAnUnreadableArchiveDB
 ./internal/api/handlers TestPluginSettingsSkipLegacyRouteDB
+./internal/api/handlers TestPluginSettingsResolveLegacyInstallPathDB
 
 # A refused automatic plugin update stays on its installation until it is
 # cleared or the installed version changes.

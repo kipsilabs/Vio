@@ -103,6 +103,16 @@ func NewArchiveCacheAt(archives archiveStore, root string) *ArchiveCache {
 	return cache
 }
 
+// ResolvedInstallPath is LocalInstallPath for callers that only need the
+// on-disk location (for example to read the manifest beside the binary)
+// without ensuring or hashing the installation. A stored InstallPath from
+// before the cache root moved still resolves into the current root, so
+// legacy rows keep loading instead of reading a directory that no longer
+// exists on this host.
+func (c *ArchiveCache) ResolvedInstallPath(installation *Installation) (string, error) {
+	return c.LocalInstallPath(installation)
+}
+
 // LocalInstallPath is where this host keeps the installation's binary. Without
 // a root it is the recorded install path. With one it is
 // <root>/<plugin id>/<version>/<install dir name>/plugin, where the install
