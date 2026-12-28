@@ -2240,6 +2240,9 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 	// already points at the current revision. Exact-path matching would
 	// then never enqueue a repair for files that are genuinely missing, so
 	// also match rows whose stored path lives in a repair path's directory.
+	// The widening only applies to deep directories: a generic one-segment
+	// directory (cached/) would match unrelated branches and, under the
+	// candidate LIMIT, queue the wrong job instead of the exact repair.
 	repairDirs := make([]string, 0, len(repairPaths))
 	for _, p := range repairPaths {
 		if dir := artworkkey.Directory(p); dir != "" {
@@ -2248,7 +2251,7 @@ func (r *ImageCacheJobRepository) enqueueArtworkRepair(ctx context.Context, limi
 	}
 	query = repairStoredPathPattern.ReplaceAllStringFunc(query, func(match string) string {
 		col := repairStoredPathPattern.FindStringSubmatch(match)[1]
-		return "(" + col + " = ANY($2) OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS repair_dir(dir) WHERE " +
+		return "(" + col + " = ANY($2) OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS repair_dir(dir) WHERE repair_dir.dir LIKE '%/%/%' AND " +
 			col + " LIKE repair_dir.dir || '%'))"
 	})
 	rows, err := r.pool.Query(ctx, query, limit, repairPaths, repairDirs)

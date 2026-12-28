@@ -199,20 +199,6 @@ func TestImageCacheRefreshAfterCleanupDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sameAsRefresh != 4 {
-		jobRows, _ := pool.Query(ctx, `SELECT target_type || '/' || image_type || ' series=' || series_id ||
-			' provider=' || provider_id || '/' || provider_content_id || ' status=' || status
-			FROM metadata_image_cache_jobs WHERE series_id = $1 OR provider_content_id = $1
-			ORDER BY target_type, image_type, target_content_id`, id)
-		var dump []string
-		if jobRows != nil {
-			for jobRows.Next() {
-				var s string
-				if err := jobRows.Scan(&s); err == nil {
-					dump = append(dump, s)
-				}
-			}
-			jobRows.Close()
-		}
-		t.Errorf("%d of 4 repairs match the job a refresh queues; jobs: %v", sameAsRefresh, dump)
+		t.Errorf("%d of 4 repairs match the job a refresh queues", sameAsRefresh)
 	}
 }
