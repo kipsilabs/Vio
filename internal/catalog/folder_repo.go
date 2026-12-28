@@ -769,11 +769,11 @@ func (r *FolderRepository) DeleteWithStats(
 			// A scan publishes the file before inserting its membership, so
 			// a present file in another library protects the item too.
 			rows, e := tx.Query(ctx, `
-				DELETE FROM media_items
-				WHERE content_id = ANY($1)
+				DELETE FROM media_items mi
+				WHERE mi.content_id = ANY($1)
 				AND NOT EXISTS (
 					SELECT 1 FROM media_item_libraries other
-					WHERE other.content_id = media_items.content_id
+					WHERE other.content_id = mi.content_id
 					AND other.media_folder_id <> $2
 				)
 				AND NOT EXISTS (

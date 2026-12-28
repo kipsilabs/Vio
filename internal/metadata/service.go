@@ -2036,6 +2036,9 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			}
 		}
 		matchDecision = buildMatchDecision(effectiveHints, candidates, winner, matched, providerMatchErrors)
+		if retryProviderOnly {
+			matchDecision.Outcome = MatchOutcomeProviderTransient
+		}
 		if trustedIDTypeMismatch {
 			matchDecision.Outcome = MatchOutcomeTrustedIDTypeMismatch
 		}
@@ -5868,27 +5871,6 @@ func episodeStillJobInput(seriesID, providerID, providerContentID string, episod
 		EpisodeNumber:     &episodeNumber,
 		RequeueSucceeded:  !isCachedImagePath(episode.StillPath),
 	}
-}
-
-// ownedEpisodeIDs returns the content IDs of the series' episodes that a
-// library holds a file for, or nil when they cannot be read.
-func (s *MetadataService) ownedEpisodeIDs(ctx context.Context, seriesID string) map[string]struct{} {
-	if s == nil || s.episodeRepo == nil {
-		return nil
-	}
-	owned, err := s.episodeRepo.ListBySeries(ctx, seriesID)
-	if err != nil {
-		slog.WarnContext(ctx, "metadata: failed to read owned episodes; queueing every episode still", "component", "metadata",
-			"series_id", seriesID, "error", err)
-		return nil
-	}
-	ids := make(map[string]struct{}, len(owned))
-	for _, episode := range owned {
-		if episode != nil {
-			ids[episode.ContentID] = struct{}{}
-		}
-	}
-	return ids
 }
 
 type cachedEpisodeStillChecker interface {

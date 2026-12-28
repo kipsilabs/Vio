@@ -700,17 +700,3 @@ func TestCoalesceReadsOnlyActiveScopeDB(t *testing.T) {
 		t.Fatalf("coalescing one request read %d scan runs, want only the active run", reads)
 	}
 }
-
-func activeLibraryRun(t *testing.T, repo *Repository, folderID int) *models.ScanRun {
-	t.Helper()
-	runs, err := repo.ListActive(t.Context())
-	if err != nil {
-		t.Fatalf("list active runs: %v", err)
-	}
-	for _, run := range runs {
-		if run.MediaFolderID == folderID && run.Mode == ModeLibrary {
-			return run
-		}
-	}
-	return nil
-}
