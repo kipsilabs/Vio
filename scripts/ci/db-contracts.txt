@@ -2088,3 +2088,19 @@
 # A lock one editor sets disappears when another changes a different lock at the
 # same moment, so a refresh overwrites the field.
 ./internal/catalog TestLockChangesKeepConcurrentLocksDB
+
+# Deleting the last library to scan a shared movie loses its playable file and subtitles.
+./internal/catalog TestFolderDeleteKeepsOverlappingLibraryFilesDB
+# A refresh downloads unchanged artwork again after the 30-day cleanup.
+./internal/metadata TestImageCacheRefreshAfterCleanupDB
+# A scheduled series refresh leaves a rescheduled episode on its old calendar date.
+./internal/metadata TestScheduledSeriesRefreshUpdatesEpisodeAirDatesDB
+# A scoped refresh overwrites the air date of an episode another library just reclaimed.
+./internal/metadata TestScopedRefreshKeepsRestoredLibraryDateDB
+# Marking a series watched or importing history can push it into Trending and Most Watched.
+./internal/sections TestHomeRankingsCountCompletedPlaysPostgres
+# A completed scan with all counters zero still reports a result.
+./internal/scanqueue TestScanResultStoragePreservesZeroOutcomeDB
+# A scan request still queues when the scope's active run ends twice before
+# the request can join it.
+./internal/scanqueue TestCreateOutlastsRepeatedlyEndingRunsDB

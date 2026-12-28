@@ -843,7 +843,7 @@ func checkRelinkDownloadOnlyStandIn(t *testing.T, pool *pgxpool.Pool, repo *File
 	if got := relinkDownloadFile(t, pool, download); got != left.ID {
 		t.Fatalf("download of the other title points at file %d, want the stand-in %d", got, left.ID)
 	}
-	if _, err := repo.DeleteMissingByFolder(ctx, folderID, 0, nil); err != nil {
+	if _, err := repo.DeleteMissingByFolder(ctx, folderID, 0, nil, time.Time{}); err != nil {
 		t.Fatalf("trash sweep: %v", err)
 	}
 	if _, err := repo.GetByPath(ctx, from); !errors.Is(err, ErrFileNotFound) {

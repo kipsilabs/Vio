@@ -24,6 +24,7 @@ type fakePluginMetadataClient struct {
 	imagesResponse *pluginv1.GetImagesResponse
 	seasonsResp    *pluginv1.GetSeasonsResponse
 	episodesResp   *pluginv1.GetEpisodesResponse
+	getEpisodesErr error
 	personResp     *pluginv1.GetPersonDetailResponse
 
 	searchReq      *pluginv1.SearchMetadataRequest
@@ -50,7 +51,7 @@ func (f *fakePluginMetadataClient) GetSeasons(_ context.Context, req *pluginv1.G
 
 func (f *fakePluginMetadataClient) GetEpisodes(_ context.Context, req *pluginv1.GetEpisodesRequest) (*pluginv1.GetEpisodesResponse, error) {
 	f.getEpisodesReq = req
-	return f.episodesResp, nil
+	return f.episodesResp, f.getEpisodesErr
 }
 
 func (f *fakePluginMetadataClient) GetImages(_ context.Context, req *pluginv1.GetImagesRequest) (*pluginv1.GetImagesResponse, error) {
@@ -447,4 +448,19 @@ func TestClearPreviousMatchClearsEpisodeLabels(t *testing.T) {
 	if stored.EpisodeLabels != "" {
 		t.Fatalf("EpisodeLabels = %q after clearing the previous match, want empty", stored.EpisodeLabels)
 	}
+}
+
+type staticPluginClient struct{ pluginMetadataClient }
+
+func (c staticPluginClient) MetadataProviderClient(context.Context, int, string) (pluginMetadataClient, error) {
+	return c.pluginMetadataClient, nil
+}
+
+func newTestPluginProvider(t *testing.T, capabilityID string, client pluginMetadataClient) *PluginProvider {
+	t.Helper()
+	provider, err := NewPluginProviderFromCapability(1, capabilityID, "", nil, false, nil, staticPluginClient{client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider
 }

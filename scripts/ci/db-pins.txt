@@ -443,3 +443,6 @@
 # setup writes do not leak into a measured interval.
 ./internal/metadata TestScanCostCounterSeesNestedWritesDB
 ./internal/historyimport TestMappingTargetsInOneRead
+
+# Joining an active scan does not read older attempts at the same scope.
+./internal/scanqueue TestCoalesceReadsOnlyActiveScopeDB

@@ -8,6 +8,8 @@ import (
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
 )
 
+const liveSegmentPattern = "/api/v2/tv/live/s/{token}/e/{epoch}/{segment}"
+
 var nativeMediaRoutes = []streamtelemetry.MediaRoute{
 	nativeRoute(http.MethodGet, "/api/v2/catalog/items/{id}/themes/{theme_id}/audio", streamtelemetry.ClassTransfer, false),
 	nativeRoute(http.MethodHead, "/api/v2/catalog/items/{id}/themes/{theme_id}/audio", streamtelemetry.ClassTransfer, false),

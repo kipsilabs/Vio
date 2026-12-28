@@ -888,3 +888,104 @@ func excludeOrphansUnderProtectedPrefixes(ctx context.Context, tx pgx.Tx, orphan
 	}
 	return ids, rows.Err()
 }
+
+const anyMediaFilePredicate = "TRUE"
+
+// BookCleanupScope describes the files a book scan can treat as absent. The
+// fork's book cleanup does not construct scopes yet; the zero value is a
+// full scope, and the only caller today passes nil.
+type BookCleanupScope struct {
+	Full bool
+}
+
+// EligibleFilesSQL is a no-op for the full scope this fork constructs.
+func (s *BookCleanupScope) EligibleFilesSQL(int) (string, []any) { return "", nil }
+
+func (s *BookCleanupScope) keepFilesSQL(int) (string, []any) { return "", nil }
+
+func deleteStaleFolderMemberships(ctx context.Context, tx pgx.Tx, folderID int, contentIDs []string, scope *BookCleanupScope, keepAnyFile bool) ([]string, error) {
+	args := []any{folderID}
+	itemPredicate := ""
+	if contentIDs != nil {
+		args = append(args, contentIDs)
+		itemPredicate = " AND mil.content_id = ANY($2::text[])"
+	}
+	keepFile := playableFileExists
+	sameFolder := " AND mf.media_folder_id = mil.media_folder_id"
+	if keepAnyFile {
+		sameFolder = ""
+		keepFile = anyMediaFilePredicate
+	}
+	if scope != nil {
+		if !scope.Full {
+			eligible, eligibleArgs := scope.EligibleFilesSQL(len(args) + 1)
+			args = append(args, eligibleArgs...)
+			// An item with no file row in any library has nothing outside the
+			// scope to protect. An interrupted relink leaves one behind.
+			itemPredicate += `
+			  AND (EXISTS (
+				SELECT 1
+				FROM media_files mf
+				WHERE mf.media_folder_id = mil.media_folder_id
+				  AND mf.content_id = mil.content_id
+				  AND mf.missing_since IS NOT NULL` + eligible + `
+			  ) OR NOT EXISTS (
+				SELECT 1 FROM media_files mf WHERE mf.content_id = mil.content_id
+			  ))`
+		}
+		if keep, keepArgs := scope.keepFilesSQL(len(args) + 1); keep != "" {
+			keepFile += " OR " + keep
+			args = append(args, keepArgs...)
+		}
+	}
+
+	// Manga series items (type='manga') are virtual parents with no media_file of
+	// their own — their membership is keyed to having chapters, not files. Exclude
+	// them here so file-presence reconciliation never sweeps a live series; orphan
+	// series (no remaining chapters) are cleaned up separately by the manga scan.
+	rows, err := tx.Query(ctx, `
+		DELETE FROM media_item_libraries mil
+		WHERE mil.media_folder_id = $1`+itemPredicate+`
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM media_files mf
+			WHERE mf.content_id = mil.content_id`+sameFolder+`
+			  AND (`+keepFile+`)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM media_items mi
+			WHERE mi.content_id = mil.content_id
+			  AND mi.type = 'manga'
+		  )
+		RETURNING mil.content_id
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("deleting stale folder memberships: %w", err)
+	}
+	removed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("reading removed folder memberships: %w", err)
+	}
+	return removed, nil
+}
+
+// deleteOrphanedItemsAndImageDirs deletes the orphanIDs that still have no
+// library membership, present file or applicable playback hold. It returns the IDs it deleted,
+// plus the artwork directories that no surviving row references any more.
+//
+// A present file spares the item because scanners publish a new item in
+// separate statements: item, then file row, then membership. Between the last
+// two, a concurrent scan of the folder sees an item with a present file and
+// no membership; deleting it would fail the publishing scan and leave its file
+// row pointing at nothing. If that scan stopped instead, the next scan of the
+// file restores the membership. Items that are really gone (held, or under a
+// root that was unreachable) have only missing file rows.
+//
+// The directories are filtered after the DELETE, against the IDs it actually
+// removed. orphanIDs was read earlier in the transaction, and a concurrent scan
+// can link one of those items to a library before the DELETE runs; the guarded
+// DELETE then keeps it. Filtering before the DELETE would have treated that
+// item as gone and reported its directories as unreferenced, so the caller
+// would delete artwork a surviving item still uses. The raw paths are read
+// first because the deleted rows are gone afterwards.

@@ -32,10 +32,11 @@ func (r *FileRepository) MovedFileCandidates(ctx context.Context, folderID int, 
 }
 
 // movedFileFence is the WHERE clause, after "id = $1", that applies a relink
-// only while the row is still the one the caller verified: same path, bytes,
-// modification time, and links, and not an extra. Its arguments follow
-// identityArgs' $1 to $24 and the new path as $25.
+// only while the row is still the one the caller verified: same library, path, bytes,
+// modification time, links, group and recovery state, and not an extra.
+// Its arguments follow identityArgs ($1 to $24) and the new path ($25).
 const movedFileFence = `
+		  AND media_folder_id = $2
 		  AND file_path = $26
 		  AND file_hash = $27
 		  AND file_size = $28

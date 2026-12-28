@@ -1270,7 +1270,7 @@ func scanCostLibraryBudget(kind string) scanCostBudget {
 				"skipped_media_roots": {upd: 4},
 			},
 			// other includes the removed-path sweep: three batches of two statements (folder lock, delete).
-			statements:  map[string]int64{"finalize": 4, "match": 14, "other": 97},
+			statements:  map[string]int64{"finalize": 4, "match": 14, "other": 99},
 			folderReads: 6,
 		}
 	}
@@ -1282,7 +1282,7 @@ func scanCostLibraryBudget(kind string) scanCostBudget {
 			"skipped_media_roots": {upd: 1},
 		},
 		// other includes the removed-path sweep: three batches of two statements (folder lock, delete).
-		statements:  map[string]int64{"finalize": 4, "match": 14, "other": 94},
+		statements:  map[string]int64{"finalize": 4, "match": 14, "other": 96},
 		folderReads: 6,
 	}
 }
@@ -1294,7 +1294,7 @@ func scanCostScopeBudget(kind string) scanCostBudget {
 		// and an unchanged scope writes nothing.
 		return scanCostBudget{
 			writes:      map[string]scanCostTuples{},
-			statements:  map[string]int64{"finalize": 2, "match": 7, "other": 56},
+			statements:  map[string]int64{"finalize": 2, "match": 7, "other": 57},
 			folderReads: 4,
 		}
 	}
@@ -1307,7 +1307,7 @@ func scanCostScopeBudget(kind string) scanCostBudget {
 			// (LocalSidecarRepository.AdvanceFolderDigest in internal/metadata/local_sidecar_repo.go); not this arc's to remove.
 			"local_sidecar_fingerprints": {upd: 1},
 		},
-		statements:  map[string]int64{"finalize": 2, "match": 7, "other": 85},
+		statements:  map[string]int64{"finalize": 2, "match": 7, "other": 86},
 		folderReads: 6,
 	}
 }
