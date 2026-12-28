@@ -20,6 +20,9 @@ var (
 	ErrEpisodeNotFound = errors.New("episode not found")
 )
 
+// episodeKey is an episode's natural key within its series.
+type episodeKey struct{ sn, en int }
+
 // EpisodeRepository provides CRUD operations for the episodes table.
 type EpisodeRepository struct {
 	pool *pgxpool.Pool
