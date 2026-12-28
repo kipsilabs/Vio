@@ -206,6 +206,51 @@ func TestPluginInventoryDuringReplacementDB(t *testing.T) {
 	check(h.buildInstallationResponses(ctx, []*plugins.Installation{old}))
 }
 
+// An installation recorded under the legacy plugin cache root keeps its
+// files under the current root after the move. The user settings list must
+// resolve through the cache root instead of missing the manifest at the
+// stored path and skipping the plugin.
+func TestPluginSettingsResolveLegacyInstallPathDB(t *testing.T) {
+	pool, h := newPluginHandlerDB(t)
+
+	cacheRoot := t.TempDir()
+	installer := plugins.NewInstaller(h.installations, plugins.InstallerOptions{BaseDir: cacheRoot})
+	h.service = plugins.NewService(h.repositories, h.installations, h.configs, nil, installer, nil)
+
+	pluginID := fmt.Sprintf("test.legacy-path-%d", time.Now().UnixNano())
+	derivedDir := filepath.Join(cacheRoot, pluginID, "1.0.0", "install-42")
+	if err := os.MkdirAll(derivedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := fmt.Sprintf(`{"pluginId":%q,"version":"1.0.0","checksum":"0","siloApiVersion":"v1",
+		"supportedPlatforms":[{"os":"linux","arch":"amd64"}],
+		"capabilities":[{"type":"metadata_provider.v1","id":"fixture"}],
+		"httpRoutes":[{"method":"GET","path":"/lists","access":"authenticated","navigable":true,"navigationKind":"user"}]}`, pluginID)
+	if err := os.WriteFile(filepath.Join(derivedDir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join("/var/lib/silo/plugins", pluginID, "1.0.0", "install-42", "plugin")
+	if _, err := pool.Exec(t.Context(), `INSERT INTO plugin_installations (plugin_id, version, install_path, enabled, update_policy)
+		VALUES ($1, '1.0.0', $2, true, 'manual')`, pluginID, legacyPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM plugin_installations WHERE plugin_id = $1`, pluginID)
+	})
+
+	settings, err := h.ListUserPluginSettings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, view := range settings {
+		found = found || view.PluginID == pluginID
+	}
+	if !found {
+		t.Error("plugin with a legacy stored install path missing from settings")
+	}
+}
+
 func newPluginHandlerDB(t *testing.T) (*pgxpool.Pool, *PluginHandler) {
 	t.Helper()
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")

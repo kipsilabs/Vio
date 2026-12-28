@@ -1311,7 +1311,17 @@ func (h *PluginHandler) ListUserPluginSettings(ctx context.Context) ([]PluginUse
 		if installation.IsBuiltin() {
 			continue
 		}
-		manifest, err := plugins.LoadManifestFile(plugins.InstalledManifestPath(installation.InstallPath))
+		// Resolve through the service's cache root: a stored InstallPath
+		// from before the cache directory moved points at a directory that
+		// no longer exists on this host, while the files live under the
+		// current root.
+		installPath := installation.InstallPath
+		if h.service != nil {
+			if resolved, resolveErr := h.service.ResolvedInstallPath(installation); resolveErr == nil {
+				installPath = resolved
+			}
+		}
+		manifest, err := plugins.LoadManifestFile(plugins.InstalledManifestPath(installPath))
 		if errors.Is(err, plugins.ErrInvalidPluginIdentity) || errors.Is(err, plugins.ErrNonCanonicalPluginRoute) {
 			// A row admitted before these checks never loads. It has
 			// no settings to offer and must not hide the other plugins.
