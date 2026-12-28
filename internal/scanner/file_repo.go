@@ -5780,54 +5780,76 @@ func (r *FileRepository) DeleteByIDs(ctx context.Context, ids []int) (int, error
 	return deleted, nil
 }
 
-// ListIDsOutsideRoots returns file row ids for a folder whose paths are no
-// longer covered by any configured root.
-func (r *FileRepository) ListIDsOutsideRoots(ctx context.Context, folderID int, roots []string) ([]int, error) {
-	if len(roots) == 0 {
-		rows, err := r.pool.Query(ctx, `SELECT id FROM media_files WHERE media_folder_id = $1 AND (container IS NULL OR container <> 'virtual') AND file_path NOT LIKE 'virtual://%'`, folderID)
-		if err != nil {
-			return nil, fmt.Errorf("querying file ids outside roots: %w", err)
-		}
-		defer rows.Close()
-
-		ids := make([]int, 0)
-		for rows.Next() {
-			var id int
-			if err := rows.Scan(&id); err != nil {
-				return nil, fmt.Errorf("scanning file id outside roots: %w", err)
-			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("iterating file ids outside roots: %w", err)
-		}
-		return ids, nil
+// Confirming an empty root allows cleanup there. It cannot confirm that a
+// move was abandoned when the walk could not see every destination.
+// Count newly missing files from the same rows the database actually deleted.
+func (r *FileRepository) deleteEmptyRootFiles(ctx context.Context, folderID int, ids []int, inventoryAt time.Time, protectMoves bool) (deleted, missing int, contentIDs []string, err error) {
+	if len(ids) == 0 {
+		return 0, 0, nil, nil
 	}
+	err = r.pool.QueryRow(ctx, `WITH deleted AS (
+		DELETE FROM media_files WHERE media_folder_id = $1 AND id = ANY($2) AND updated_at < $3
+		  AND NOT ($4 AND identity_json ? 'pending_move')
+		  AND NOT (identity_json ? 'pending_departure')
+		RETURNING id, extra_id, missing_since, content_id
+	)`+catalog.ClearEmptiedExtraStillsCTE+`
+	SELECT count(*), count(*) FILTER (WHERE missing_since IS NULL),
+	       array_agg(DISTINCT content_id) FILTER (WHERE content_id IS NOT NULL AND missing_since IS NOT NULL)
+	FROM deleted`,
+		folderID, ids, inventoryAt, protectMoves,
+	).Scan(&deleted, &missing, &contentIDs)
+	return deleted, missing, contentIDs, err
+}
 
-	args := make([]any, 0, 1+len(roots)*2)
-	args = append(args, folderID)
-	coveredClauses, coveredArgs := rootCoverageClauses(roots, 2)
-	args = append(args, coveredArgs...)
+// outsideRootsFilter matches the folder's files that no configured root covers,
+// while loadedPaths are still the library's paths (loadedPathsCurrentSQL). roots
+// is never empty: an empty list would put every file outside it.
+func outsideRootsFilter(roots, loadedPaths []string) (string, []any, error) {
+	if len(roots) == 0 {
+		return "", nil, errors.New("no configured roots")
+	}
+	clauses, rootArgs := rootCoverageClauses(roots, 3)
+	args := append([]any{loadedPathsArg(loadedPaths)}, rootArgs...)
+	return " AND " + loadedPathsCurrentSQL + " AND NOT (" + strings.Join(clauses, " OR ") + ")" + " AND (container IS NULL OR container <> 'virtual') AND file_path NOT LIKE 'virtual://%'", args, nil
+}
 
-	query := `SELECT id FROM media_files WHERE media_folder_id = $1 AND (container IS NULL OR container <> 'virtual') AND file_path NOT LIKE 'virtual://%' AND NOT (` + strings.Join(coveredClauses, " OR ") + `)`
-	rows, err := r.pool.Query(ctx, query, args...)
+// listIDsOutsideRoots returns file row ids for a folder whose paths are no
+// longer covered by any configured root, or none once an edit has replaced
+// loadedPaths, the library paths the scan loaded.
+func (r *FileRepository) listIDsOutsideRoots(ctx context.Context, folderID int, roots, loadedPaths []string) ([]int, error) {
+	filter, args, err := outsideRootsFilter(roots, loadedPaths)
+	if err != nil {
+		return nil, fmt.Errorf("listing file ids outside roots: %w", err)
+	}
+	rows, err := r.pool.Query(ctx, `SELECT id FROM media_files WHERE media_folder_id = $1`+filter, append([]any{folderID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("querying file ids outside roots: %w", err)
 	}
-	defer rows.Close()
-
-	ids := make([]int, 0)
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scanning file id outside roots: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating file ids outside roots: %w", err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("collecting file ids outside roots: %w", err)
 	}
 	return ids, nil
+}
+
+// deleteOutsideRoots transfers or deletes the rows listIDsOutsideRoots returned.
+// It repeats the listing's conditions, because by now an edit may
+// have added the path that holds a row, or a scan may have moved the row to a
+// file inside roots.
+func (r *FileRepository) deleteOutsideRoots(ctx context.Context, folderID int, ids []int, roots, loadedPaths []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	filter, args, err := outsideRootsFilter(roots, loadedPaths)
+	if err != nil {
+		return 0, fmt.Errorf("deleting files outside roots: %w", err)
+	}
+	filter += ` AND NOT (identity_json ? 'pending_departure')`
+	deleted, err := catalog.RemoveLibraryFiles(ctx, r.pool, folderID, ids, filter, args...)
+	if err != nil {
+		return 0, fmt.Errorf("deleting files outside roots: %w", err)
+	}
+	return deleted, nil
 }
 
 // GetByFolder returns all media files belonging to the specified folder.

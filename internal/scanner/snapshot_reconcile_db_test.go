@@ -1335,6 +1335,10 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 			if _, err := tx.Exec(ctx, `UPDATE media_files SET media_folder_id = $1, updated_at = clock_timestamp() WHERE id = $2`, owner, id); err != nil {
 				t.Fatal(err)
 			}
+			at, err := scan.scanInventoryTime(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
 			scope, err := scan.scanScope(ctx, source, source.Paths, source.Paths)
 			if err != nil {
 				t.Fatal(err)
@@ -1345,7 +1349,7 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := scan.applyScopedScan(ctx, source, scope, confirmed, nil); err != nil {
+			if err := scan.applyScopedScan(ctx, source, scope, confirmed, nil, at); err != nil {
 				t.Fatal(err)
 			}
 			var kept bool

@@ -1203,6 +1203,11 @@ func (s *Scanner) scanFolderByRoots(
 		return nil, fmt.Errorf("folder %d has no usable library path; refusing a full scan", folder.ID)
 	}
 
+	inventoryAt, err := s.scanInventoryTime(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// An unreachable root (dead drive, lost mount) is temporarily offline, not
 	// removed from the library: its files are left untouched below — not
 	// marked missing, not trashed, not purged — for as long as it stays
@@ -1320,7 +1325,7 @@ func (s *Scanner) scanFolderByRoots(
 				// Skip reconciliation, but keep retirements already committed
 				// during file processing in the scan totals.
 				scope.result.MissingSkippedProtected = len(scope.unseenExisting)
-			} else if err := s.applyScopedScan(ctx, folder, scope, false, scopeProtected); err != nil {
+			} else if err := s.applyScopedScan(ctx, folder, scope, false, scopeProtected, inventoryAt); err != nil {
 				return nil, err
 			}
 			mergeCleanupResult(result, scope.result, beforeErrors)
@@ -1450,7 +1455,7 @@ func (s *Scanner) scanFolderByRoots(
 		// forceDeleteAll only ever fires for confirmed cleanup, and even then
 		// rows under a probe-dead root must survive: an outage is not a
 		// confirmation to erase that root's catalog.
-		if err := s.applyScopedScan(ctx, folder, pending, allowEmptyCleanup, protectedScanRoots); err != nil {
+		if err := s.applyScopedScan(ctx, folder, pending, allowEmptyCleanup, protectedScanRoots, inventoryAt); err != nil {
 			return nil, err
 		}
 		mergeCleanupResult(result, pending.result, beforeErrors)
@@ -1493,11 +1498,16 @@ func (s *Scanner) scanFolderByRoots(
 		result.FilesDeleted += trashed
 	}
 
-	staleOutsideRoots, err := s.fileRepo.ListIDsOutsideRoots(ctx, folder.ID, roots)
+	staleOutsideRoots, err := s.fileRepo.listIDsOutsideRoots(ctx, folder.ID, roots, folder.Paths)
 	if err != nil {
 		return nil, fmt.Errorf("listing stale files outside configured roots for folder %d: %w", folder.ID, err)
 	}
-	deletedOutsideRoots, err := s.fileRepo.DeleteByIDs(ctx, staleOutsideRoots)
+	heldBefore := inventoryAt
+	if len(protectedRoots) != 0 {
+		heldBefore = time.Time{}
+	}
+	s.finishDepartures(ctx, folder, departureCleanup{ids: staleOutsideRoots, sweep: s.emptyTrashAfterScan, heldBefore: heldBefore})
+	deletedOutsideRoots, err := s.fileRepo.deleteOutsideRoots(ctx, folder.ID, staleOutsideRoots, roots, folder.Paths)
 	if err != nil {
 		return nil, fmt.Errorf("deleting stale files outside configured roots for folder %d: %w", folder.ID, err)
 	}
@@ -1857,6 +1867,7 @@ func (s *Scanner) applyScopedScan(
 	scope *scopedScan,
 	forceDeleteAll bool,
 	protectedRoots []string,
+	inventoryAt time.Time,
 ) error {
 	if scope == nil || scope.result == nil {
 		return nil
@@ -1904,8 +1915,6 @@ func (s *Scanner) applyScopedScan(
 	}
 	// unseenExisting is already the cataloged files the walk did not see, so
 	// there is no seen set left to check them against.
-	s.markMissingExcludingProtected(ctx, folder.ID, scope.unseenExisting, nil, protectedRoots, time.Time{}, scope.result)
-
 	staleFileIDs := collectStaleRemovedPathFileIDs(scope.unseenExisting, nil, scope.reconcileRoots)
 	if forceDeleteAll && scope.walkedFiles == 0 {
 		staleFileIDs = make([]int, 0, len(scope.unseenExisting))
@@ -1916,11 +1925,18 @@ func (s *Scanner) applyScopedScan(
 			staleFileIDs = append(staleFileIDs, existing.ID)
 		}
 	}
-	deletedFiles, err := s.fileRepo.DeleteByIDs(ctx, staleFileIDs)
+	// Delete before marking missing: marking advances updated_at past the
+	// inventory cutoff, which would defeat the guard sparing rows a
+	// concurrent transfer or renewed move touched after the inventory.
+	s.finishDepartures(ctx, folder, departureCleanup{ids: staleFileIDs, idsBefore: inventoryAt, idsSpareHeld: len(protectedRoots) != 0})
+	deletedFiles, missingFiles, _, err := s.fileRepo.deleteEmptyRootFiles(ctx, folder.ID, staleFileIDs, inventoryAt, len(protectedRoots) != 0)
 	if err != nil {
 		return fmt.Errorf("deleting stale files for scope %q: %w", scope.reconcileRoots[0], err)
 	}
 	scope.result.FilesDeleted += deletedFiles
+	scope.result.Missing += missingFiles
+
+	s.markMissingExcludingProtected(ctx, folder.ID, scope.unseenExisting, nil, protectedRoots, inventoryAt, scope.result)
 
 	return nil
 }
