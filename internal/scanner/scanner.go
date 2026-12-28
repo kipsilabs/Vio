@@ -3027,13 +3027,6 @@ func (s *Scanner) markVanishedFile(ctx context.Context, folder *models.MediaFold
 				return vanishedFileNeedsSweep, fmt.Errorf("marking vanished media file %s missing: %w", filePath, err)
 			}
 		}
-		err = s.fileRepo.MarkMissingWrittenBefore(ctx, file.ID, file.FilePath, time.Now().UTC(), checkedAt)
-		if errors.Is(err, ErrFileNotFound) {
-			continue
-		}
-		if err != nil {
-			return vanishedFileNeedsSweep, fmt.Errorf("marking vanished media file %s missing: %w", filePath, err)
-		}
 		return vanishedFileNeedsSweep, nil
 	}
 	return vanishedFileNeedsSweep, fmt.Errorf("marking vanished media file %s missing: its row changed during each of %d attempts", filePath, attempts)
