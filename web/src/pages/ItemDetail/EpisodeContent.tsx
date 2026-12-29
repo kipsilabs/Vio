@@ -5,6 +5,7 @@ import type { PlayerSubtitleTrackSignature, PrePlaySubtitleSelection } from "@/p
 import { useSeasonDetail, useSeasonEpisodes } from "@/hooks/queries/episodes";
 import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useDeleteSubtitlePreference, useSetSubtitlePreference } from "@/hooks/queries/subtitles";
+import { useT } from "@/i18n";
 import { usePrePlayAudioSelection } from "./usePrePlayTrackSelection";
 import { useAmbientColor } from "@/hooks/useAmbientColor";
 import { useEpisodeSpoilerPrefs } from "@/hooks/useEpisodeSpoilerPrefs";
@@ -103,6 +104,7 @@ export default function EpisodeContent({
    */
   onSelectedFileIdChange?: (fileId: number | null) => void;
 }) {
+  const t = useT();
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
