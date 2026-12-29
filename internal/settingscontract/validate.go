@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -755,6 +756,12 @@ func (v *ValueSchema) checkString(value string) error {
 		}
 	}
 	return nil
+}
+
+// ValidTimeZone reports whether name is an IANA time zone in the embedded list.
+func ValidTimeZone(name string) bool {
+	_, ok := slices.BinarySearch(timeZoneNames, name)
+	return ok
 }
 
 func (v *ValueSchema) enumTokens() string {

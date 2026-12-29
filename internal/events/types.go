@@ -63,6 +63,8 @@ var AllChannels = []EventChannel{
 	ChannelNotifications,
 	ChannelDownloadPreparations,
 	ChannelDownloads,
+	ChannelTV,
+	ChannelTVAdmin,
 }
 
 // ClientChannels is every channel a websocket client may subscribe to: it is

@@ -25,6 +25,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
+	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -42,6 +43,8 @@ type ProfileHandler struct {
 	AvatarStore    profileAvatarStore
 	AvatarResolver artworkurl.Resolver
 	AvatarTTL      time.Duration
+	// tvEvents is set through SetTVEvents; see profiles_tv.go.
+	tvEvents *tv.Events
 	// DeviceLibraryPurger removes a deleted profile's device rows (and, via
 	// cascade, its managed downloads and subscriptions). Profiles may live
 	// outside Postgres, so no FK cascade covers these shared tables.

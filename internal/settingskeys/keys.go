@@ -126,6 +126,14 @@ const (
 	// App language
 	UiAppLanguage = "ui.app_language"
 	// Poster badges
+	// Last channel
+	TvLastChannel = "tv.last_channel"
+	// Live TV buffer
+	TvLiveBufferSeconds = "tv.live_buffer_seconds"
+	// Channel logos on screen
+	TvOnScreenLogos = "tv.on_screen_logos"
+	// TV time zone
+	TvTimezone     = "tv.timezone"
 	UiCardOverlays = "ui.card_overlays"
 	// Card overlays enabled
 	UiCardOverlaysEnabled = "ui.card_overlays_enabled"
