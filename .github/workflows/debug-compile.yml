@@ -28,10 +28,11 @@ jobs:
           echo "=== vet dirs ==="
           grep -oE '^vet: [^:]+\.go' /tmp/vet.txt | sed 's/^vet: //' | xargs -r -n1 dirname | sort -u | tee /tmp/vet-dirs.txt || true
           echo "=== per-dir full compile errors ==="
-          for d in $(cat /tmp/vet-dirs.txt); do
+          while read -r d; do
+            [ -n "$d" ] || continue
             echo "--- $d ---"
             go test -gcflags=-e -run '^$' -count=1 "./$d/..." 2>&1 | grep -E '\.go:[0-9]+:' | sort -u | head -150 || true
-          done
+          done < /tmp/vet-dirs.txt
       - name: Install web dependencies
         working-directory: web
         run: |
@@ -40,4 +41,4 @@ jobs:
       - name: Web typecheck errors
         working-directory: web
         run: |
-          node scripts/typecheck.mjs 2>&1 | head -500 || true
+          pnpm exec node scripts/typecheck.mjs 2>&1 | head -500 || true

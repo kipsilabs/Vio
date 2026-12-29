@@ -44,6 +44,11 @@ export interface WatchRouteRequest {
   /** The viewer chose fileId, so Auto must not swap in another version. */
   versionPicked?: boolean;
   returnHref?: string;
+  /**
+   * The way back from a cited line. It lives on the request in memory only: not in its key, the
+   * URL or the history, so the route that rebuilds the request leaves the one that holds it.
+   */
+  returnTarget?: PlayerReturnTarget;
   requestKey: string;
   /** True when `fileId` was explicitly chosen by the viewer on the media page. */
   explicitFileSelection?: boolean;
