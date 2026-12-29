@@ -159,13 +159,19 @@ type MediaFile struct {
 	// (audio/subtitle track shape, track languages). Scans bump it so rows
 	// probed before a probe-shape change are re-probed once instead of being
 	// served forever with the legacy shape.
-	ProbeVersion       int
-	ProbeFailedAt      *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
-	MatchAttemptedAt   *time.Time
-	MissingSince       *time.Time
-	FirstSeenScanRunID string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	ProbeVersion int
+	// FailedAt marks a virtual candidate that produced no bytes at
+	// stream-open (corrupted NZB, dead provider URL). A fresh listing clears
+	// it; the auto-pick skips failed candidates while the dropdown still
+	// shows them for a manual retry.
+	FailedAt            *time.Time
+	ProviderReleaseName string     `json:"-"`
+	ProbeFailedAt       *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
+	MatchAttemptedAt    *time.Time
+	MissingSince        *time.Time
+	FirstSeenScanRunID  string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 
 	// Non-nil only for an ephemeral on-demand overlay; fences canonical edits.
 	MarkerThumbnailBaseSegments []MarkerSegment `json:"-"`
