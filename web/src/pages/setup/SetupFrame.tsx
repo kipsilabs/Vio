@@ -1,6 +1,8 @@
 import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
 
-import wordmark from "@/assets/setup/silo-wordmark.svg";
+// The fork wordmark ships as a public asset (SiloBrand default when a server
+// has no brand of its own); the upstream setup SVG was not carried over.
+const wordmark = "/vio-wordmark-sidebar.png";
 import { SiloBrand } from "@/components/SiloBrand";
 import { AuthLanguagePicker } from "@/components/auth/AuthLanguagePicker";
 import { Button } from "@/components/ui/button";

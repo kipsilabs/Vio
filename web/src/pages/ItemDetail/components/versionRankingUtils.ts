@@ -450,3 +450,33 @@ export function selectDefaultPlaybackVariantVersion(
 
   return selectDefaultVersion(versions, userData, qualityPreference, preferredEditionKey);
 }
+
+/** Seconds a channel slot's length may differ and still be the same cut. */
+const SLOT_LENGTH_TOLERANCE_SECONDS = 5;
+
+/**
+ * The version a channel should play for a scheduled file: the best version
+ * of the same edition and (within tolerance) the same length, so a slot
+ * never plays a different cut than the one scheduled. Fork-shaped: editions
+ * group by each row's edition_key rather than the variant list.
+ */
+export function selectChannelVersion(
+  scheduledFileId: number,
+  versions: FileVersion[],
+  playbackVariants?: PlaybackVariant[],
+  qualityPreference?: string | null,
+): number {
+  void playbackVariants;
+  const scheduled = versions.find((v) => v.file_id === scheduledFileId);
+  if (!scheduled || !(scheduled.duration > 0)) return scheduledFileId;
+  const edition = scheduled.edition_key
+    ? versions.filter((v) => v.edition_key === scheduled.edition_key)
+    : versions;
+  const sameLength = edition.filter(
+    (version) =>
+      (version.presentation_part_total ?? 0) <= 1 &&
+      version.duration > 0 &&
+      Math.abs(version.duration - scheduled.duration) <= SLOT_LENGTH_TOLERANCE_SECONDS,
+  );
+  return selectDefaultVersion(sameLength, undefined, qualityPreference)?.file_id ?? scheduledFileId;
+}

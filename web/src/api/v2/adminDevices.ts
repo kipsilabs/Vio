@@ -79,7 +79,7 @@ export async function resetAdminDeviceLearnedLimit(
   );
   requireAdminUserAuthority(context);
 }
-}
+
 export type AdminDevicesSummary = NonNullable<
   V2Result<"GET /api/v2/admin/devices/accounts">["summary"]
 >;

@@ -196,7 +196,7 @@ export async function markAllNotificationsRead(
   });
   requireNotificationAuthority(profileContext);
 }
-}
+
 /** The most series one many-series mute or unmute request names. */
 const SERIES_MUTE_BATCH = 500;
 export type NotificationSeriesMuteResult =
