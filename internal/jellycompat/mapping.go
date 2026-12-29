@@ -587,7 +587,10 @@ type seriesImageSet struct {
 	BackdropThumbhash string
 	LogoURL           string
 	LogoPath          string
-	UpdatedAt         time.Time
+	// ThumbPath is the series' own thumb. The series' Thumb image is this
+	// path, else its backdrop (see imageSlotChain's Thumb row in the route).
+	ThumbPath string
+	UpdatedAt time.Time
 }
 
 // applySeriesImages sets series/parent image tags on an episode DTO so clients
