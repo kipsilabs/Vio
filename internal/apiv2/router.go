@@ -556,8 +556,11 @@ type Dependencies struct {
 	AdminAuthGroupMappings         AdminAuthGroupMappingService
 	AdminSubtitleJobs              AdminSubtitleJobReader
 	AdminSubtitleJobControl        AdminSubtitleJobControl
-	AdminSignInRisk                AdminSignInRiskService
-	CustomOverlays                 CustomOverlayService
+	// AccountRateLimit spends an account's share of a rate-limit budget
+	// (the profile-set budget); nil spends nothing.
+	AccountRateLimit func(ctx context.Context, bucket string, accountID int) ratelimit.AllowResult
+	AdminSignInRisk  AdminSignInRiskService
+	CustomOverlays   CustomOverlayService
 	// AppKeys stores app keys; nil reports the capability not_configured.
 	AppKeys AppKeyService
 	// AdminAppKeys lists and revokes another account's app keys; nil leaves
