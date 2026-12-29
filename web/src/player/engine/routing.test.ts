@@ -212,6 +212,19 @@ describe("resolveOriginalPlaybackRoute", () => {
         ...(parallelRangeUrl ? { parallel_range_url: parallelRangeUrl } : {}),
       },
     };
+    const route = resolveOriginalPlaybackRoute({
+      plan,
+      streamUrl,
+      navigationProtocol,
+      native,
+      engine,
+      audioTracks: [],
+    });
+    if (route.kind !== "engine") throw new Error(`route is ${route.kind}, want engine`);
+    expect(route.source.url).toBe(streamUrl);
+    expect(route.source.parallelRangeUrl).toBe(want);
+  });
+
   it("leaves files the media element plays to the media element", () => {
     const route = resolveOriginalPlaybackRoute({
       plan: originalPlan({ audioIndex: 1, recipe: { audio_codec: "aac" } }),

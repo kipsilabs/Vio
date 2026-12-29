@@ -39,6 +39,8 @@ export function formatEpisodeCode(seasonNumber: number, episodeNumber: number): 
     season: codeNumber(seasonNumber, 2),
     episode: codeNumber(episodeNumber, 2),
   });
+}
+
 /** An episode's own title, or "Episode 2" in the viewer's language when it has none. */
 export function episodeName(
   translate: (id: MessageKey, values?: TextValues) => string,

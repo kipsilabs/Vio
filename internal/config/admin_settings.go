@@ -100,6 +100,101 @@ const CatalogScopeVersionsToLibrarySettingKey = "catalog.scope_versions_to_libra
 // them disabled and their lists answer nothing.
 const CatalogShowUnavailableEpisodesSettingKey = "catalog.show_unavailable_episodes"
 
+// VirtualLibraryPlaybackProbeCacheMinutesSettingKey sizes the playback-time
+// virtual-source ffprobe evidence cache: how long a completed remote probe's
+// verdict stays reusable before the next playback or pre-play probe pays a
+// fresh enumeration. It is not the provider listing cache
+// (virtual_library.cache_ttl_minutes). Restart-required: the cache is built
+// once per server boot.
+const (
+	VirtualLibraryPlaybackProbeCacheMinutesSettingKey = "virtual_library.playback_probe_cache_minutes"
+	// DefaultVirtualLibraryPlaybackProbeCacheMinutes matches the previous
+	// hardwired scanner.NewVirtualProbeCache TTL, so unaffected deployments
+	// keep probing behavior identical after upgrade.
+	DefaultVirtualLibraryPlaybackProbeCacheMinutes = 10
+	MinVirtualLibraryPlaybackProbeCacheMinutes     = 1
+	MaxVirtualLibraryPlaybackProbeCacheMinutes     = 10080
+)
+
+// VirtualLibraryCatalogDiscoveryBudgetMsSettingKey bounds how long the detached
+// pre-play virtual version discovery started by a catalog leaf detail read (v2
+// item detail; the browse path Android opens first) may run before it is
+// stopped. The read itself never waits: it answers from whatever is already
+// persisted and the detached run publishes versions_updated when its listing
+// lands. The pre-play probe chain carries its own separate budget and never
+// inherits this number.
+const (
+	VirtualLibraryCatalogDiscoveryBudgetMsSettingKey = "virtual_library.catalog_discovery_budget_ms"
+	// 20 s admits the observed 17–25 s provider-listing low band that the old
+	// one-second default (and ten-second ceiling) cut off, while keeping one
+	// detached listing bounded. A deployment that saved the Streaming settings
+	// form under the old ceiling keeps a stored 10 s, and stored values win, so
+	// migration 20261108201341 raises the old band to this maximum.
+	DefaultVirtualLibraryCatalogDiscoveryBudgetMs = 20000
+	MinVirtualLibraryCatalogDiscoveryBudgetMs     = 500
+	MaxVirtualLibraryCatalogDiscoveryBudgetMs     = 20000
+)
+
+// VirtualIdentityRepairModeSettingKey selects how durable provider identity is
+// repaired on legacy virtual rows: rows persisted before the provider identity
+// columns existed carry no video hash or GUID, so they cannot re-match a
+// release after a provider renumbering.
+//
+//	off       (default) repair nothing automatically.
+//	on_demand           repair one movie or episode when its detail page opens,
+//	                    through the bounded trigger in internal/api/handlers.
+//	bulk                run the one-shot resumable sweep as one admin job.
+//
+// Bulk is never the default: it re-lists the provider per candidate group over
+// the whole legacy set, which is enough provider and indexer traffic to get an
+// operator rate-limited or banned. Restart-required: the mode is read once at
+// boot by the trigger wiring and the bulk enqueue.
+const (
+	VirtualIdentityRepairModeSettingKey = "virtual_library.identity_repair_mode"
+	VirtualIdentityRepairOff            = "off"
+	VirtualIdentityRepairOnDemand       = "on_demand"
+	VirtualIdentityRepairBulk           = "bulk"
+)
+
+// VirtualIdentityRepairMode reads a stored
+// VirtualIdentityRepairModeSettingKey value defensively: an empty, unknown or
+// differently cased value means off, so a malformed setting can never opt a
+// deployment into provider traffic it did not ask for.
+func VirtualIdentityRepairMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case VirtualIdentityRepairOnDemand:
+		return VirtualIdentityRepairOnDemand
+	case VirtualIdentityRepairBulk:
+		return VirtualIdentityRepairBulk
+	default:
+		return VirtualIdentityRepairOff
+	}
+}
+
+// VirtualLibraryPlaybackProbeCacheMinutes reads a stored
+// VirtualLibraryPlaybackProbeCacheMinutesSettingKey value. An unset or invalid
+// value is the default; any other integer is brought within bounds.
+func VirtualLibraryPlaybackProbeCacheMinutes(raw string) int {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return DefaultVirtualLibraryPlaybackProbeCacheMinutes
+	}
+	return min(max(value, MinVirtualLibraryPlaybackProbeCacheMinutes), MaxVirtualLibraryPlaybackProbeCacheMinutes)
+}
+
+// VirtualLibraryCatalogDiscoveryBudgetMs reads a stored
+// VirtualLibraryCatalogDiscoveryBudgetMsSettingKey value as whole
+// milliseconds. Writer validation rejects out-of-range values; the reader
+// still defaults and clamps defensively so an unvalidated stored value
+// cannot stretch the wait.
+func VirtualLibraryCatalogDiscoveryBudgetMs(raw string) int {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return DefaultVirtualLibraryCatalogDiscoveryBudgetMs
+	}
+	return min(max(value, MinVirtualLibraryCatalogDiscoveryBudgetMs), MaxVirtualLibraryCatalogDiscoveryBudgetMs)
+}
+
 // AccessUnratedContentSettingKey decides what a profile with a content-rating
 // ceiling sees for a title with no rating: an empty rating, or an explicit
 // "not rated" marker. "hide", the default, keeps such a title out of every

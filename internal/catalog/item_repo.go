@@ -3646,3 +3646,500 @@ func (r *ItemRepository) LibraryIDsForItem(ctx context.Context, contentID string
 	}
 	return ids, rows.Err()
 }
+
+func (r *ItemRepository) CleanupLegacyUnscopedCollectionClaims(ctx context.Context, limit int) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("item repository is not configured")
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin legacy unscoped claims cleanup: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE IF NOT EXISTS affected_collection_virtual_items(
+			content_id text PRIMARY KEY
+		) ON COMMIT DROP`); err != nil {
+		return 0, fmt.Errorf("create legacy cleanup ownership set: %w", err)
+	}
+
+	// Stage candidate claims with collection locks to prevent race with acceptance
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE legacy_candidate_claims(
+			plugin_installation_id bigint,
+			source_key text,
+			content_id text,
+			media_folder_id int
+		) ON COMMIT DROP`); err != nil {
+		return 0, fmt.Errorf("create legacy candidate claims: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP VIEW eligible_legacy_claims AS
+			SELECT sc.plugin_installation_id, sc.source_key, sc.content_id, sc.media_folder_id
+			FROM virtual_media_source_claims sc
+			WHERE (
+			      sc.source_key = 'collection'
+			      AND (
+			      -- No surviving collection membership targeting this folder
+			      NOT EXISTS (
+			          SELECT 1
+			          FROM library_collection_items lci
+			          JOIN library_collections lc ON lc.id = lci.collection_id
+			          LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
+			          WHERE lci.media_item_id = sc.content_id
+			            AND (lcl.library_id = sc.media_folder_id OR lc.library_id = sc.media_folder_id)
+			      )
+			      -- Or superseded by at least one scoped claim in the same folder
+			      OR EXISTS (
+			          SELECT 1
+			          FROM virtual_media_source_claims scoped
+			          WHERE scoped.plugin_installation_id = sc.plugin_installation_id
+			            AND scoped.content_id = sc.content_id
+			            AND scoped.media_folder_id = sc.media_folder_id
+			            AND left(scoped.source_key, 11) = 'collection:'
+			            AND NOT EXISTS (
+			                SELECT 1
+			                FROM virtual_media_file_source_claims legacy_file
+			                WHERE legacy_file.plugin_installation_id = sc.plugin_installation_id
+			                  AND legacy_file.source_key = 'collection'
+			                  AND legacy_file.content_id = sc.content_id
+			                  AND legacy_file.media_folder_id = sc.media_folder_id
+			                  AND NOT EXISTS (
+			                      SELECT 1
+			                      FROM virtual_media_file_source_claims scoped_file
+			                      WHERE scoped_file.plugin_installation_id = legacy_file.plugin_installation_id
+			                        AND scoped_file.source_key LIKE 'collection:%'
+			                        AND scoped_file.content_id = legacy_file.content_id
+			                        AND scoped_file.media_folder_id = legacy_file.media_folder_id
+			                        AND scoped_file.file_path = legacy_file.file_path
+			                  )
+			            )
+			      )
+			      )
+		      OR (
+		          left(sc.source_key, 11) = 'collection:'
+		          AND sc.staged_until IS NOT NULL
+		          AND sc.staged_until < NOW()
+		          AND NOT EXISTS (
+			              SELECT 1
+			              FROM library_collection_items lci
+			              WHERE lci.media_item_id = sc.content_id
+			                AND ('collection:' || lci.collection_id) = sc.source_key
+			          )
+			      )
+			  )
+		`); err != nil {
+		return 0, fmt.Errorf("create eligible legacy claims view: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO legacy_candidate_claims
+		SELECT * FROM eligible_legacy_claims
+		ORDER BY content_id, source_key, plugin_installation_id, media_folder_id
+		LIMIT $1`, limit); err != nil {
+		return 0, fmt.Errorf("selecting legacy candidate claims: %w", err)
+	}
+
+	collectionRows, err := tx.Query(ctx, `
+		SELECT id FROM library_collections
+		WHERE id IN (
+			SELECT substring(source_key FROM 12) FROM legacy_candidate_claims WHERE left(source_key, 11)='collection:'
+			UNION
+			SELECT collection_id FROM library_collection_items WHERE media_item_id IN (SELECT content_id FROM legacy_candidate_claims)
+		)
+		ORDER BY id FOR UPDATE`)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := pgx.CollectRows(collectionRows, pgx.RowTo[string]); err != nil {
+		return 0, err
+	}
+	itemRows, err := tx.Query(ctx, `SELECT DISTINCT content_id FROM legacy_candidate_claims ORDER BY content_id`)
+	if err != nil {
+		return 0, err
+	}
+	itemIDs, err := pgx.CollectRows(itemRows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range itemIDs {
+		if err := requestlock.LockItem(ctx, tx, id); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM legacy_candidate_claims candidate
+		WHERE NOT EXISTS (
+			SELECT 1 FROM eligible_legacy_claims eligible
+			WHERE eligible.plugin_installation_id = candidate.plugin_installation_id
+			  AND eligible.source_key = candidate.source_key
+			  AND eligible.content_id = candidate.content_id
+			  AND eligible.media_folder_id = candidate.media_folder_id
+		)`); err != nil {
+		return 0, fmt.Errorf("revalidate legacy candidate claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DROP VIEW eligible_legacy_claims`); err != nil {
+		return 0, fmt.Errorf("drop eligible legacy claims view: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE deleted_legacy_file_claims(
+			plugin_installation_id bigint,
+			content_id text,
+			media_folder_id int,
+			file_path text
+		) ON COMMIT DROP`); err != nil {
+		return 0, fmt.Errorf("create deleted legacy file claims: %w", err)
+	}
+	// Remove file claims owned by the candidate parents first (the foreign
+	// key runs file->source), capturing their exact identities for the file
+	// sweep below. Files with surviving claims from other owners are
+	// preserved by the remaining-claim check in that sweep.
+	if _, err := tx.Exec(ctx, `
+		WITH deleted AS (
+			DELETE FROM virtual_media_file_source_claims fc
+			USING legacy_candidate_claims c
+			WHERE fc.plugin_installation_id = c.plugin_installation_id
+			  AND fc.source_key = c.source_key
+			  AND fc.content_id = c.content_id
+			  AND fc.media_folder_id = c.media_folder_id
+			RETURNING fc.plugin_installation_id, fc.content_id, fc.media_folder_id, fc.file_path
+		)
+		INSERT INTO deleted_legacy_file_claims(plugin_installation_id, content_id, media_folder_id, file_path)
+		SELECT plugin_installation_id, content_id, media_folder_id, file_path FROM deleted`); err != nil {
+		return 0, fmt.Errorf("deleting legacy file claims: %w", err)
+	}
+	rows, err := tx.Query(ctx, `
+		WITH deleted_claims AS (
+			DELETE FROM virtual_media_source_claims sc
+			USING legacy_candidate_claims c
+			WHERE sc.plugin_installation_id = c.plugin_installation_id
+			  AND sc.source_key = c.source_key
+			  AND sc.content_id = c.content_id
+			  AND sc.media_folder_id = c.media_folder_id
+			RETURNING sc.content_id, sc.media_folder_id
+		)
+		SELECT DISTINCT content_id, media_folder_id FROM deleted_claims`)
+	if err != nil {
+		return 0, fmt.Errorf("deleting unreferenced legacy unscoped claims: %w", err)
+	}
+	type affectedFolder struct {
+		contentID string
+		folderID  int
+	}
+	var affected []affectedFolder
+	for rows.Next() {
+		var af affectedFolder
+		if err := rows.Scan(&af.contentID, &af.folderID); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scanning affected legacy cleanup folder: %w", err)
+		}
+		affected = append(affected, af)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterating affected legacy cleanup folders: %w", err)
+	}
+	rows.Close()
+	if len(affected) == 0 {
+		return 0, nil
+	}
+
+	contentIDs := make([]string, 0, len(affected))
+	folderIDs := make([]int, 0, len(affected))
+	for _, af := range affected {
+		contentIDs = append(contentIDs, af.contentID)
+		folderIDs = append(folderIDs, af.folderID)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO affected_collection_virtual_items(content_id)
+		SELECT DISTINCT unnest($1::text[])
+		ON CONFLICT DO NOTHING`, contentIDs); err != nil {
+		return 0, fmt.Errorf("capture legacy cleanup ownership set: %w", err)
+	}
+	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
+		return 0, err
+	}
+
+	// Delete only the exact files whose claims this cleanup removed and which
+	// have no surviving claims from any owner. Files merely sharing the same
+	// content/folder pair are preserved.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM media_files mf
+		USING deleted_legacy_file_claims deleted
+		WHERE deleted.plugin_installation_id = mf.virtual_owner_installation_id
+		  AND deleted.content_id = mf.content_id
+		  AND deleted.media_folder_id = mf.media_folder_id
+		  AND deleted.file_path = mf.file_path
+		  AND mf.container = 'virtual'
+		  AND mf.probe_source IN ('virtual_collection', 'virtual')
+		  AND mf.virtual_owner_installation_id IS NOT NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims claim
+		      WHERE claim.plugin_installation_id = mf.virtual_owner_installation_id
+		        AND claim.content_id = mf.content_id
+		        AND claim.media_folder_id = mf.media_folder_id
+		        AND claim.file_path = mf.file_path
+		  )`+virtualFileRetentionGuard); err != nil {
+		return 0, fmt.Errorf("cleaning orphaned virtual files after legacy claim cleanup: %w", err)
+	}
+
+	// Clean up media_item_libraries if no media files and no collection memberships remain for that folder.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM media_item_libraries mil
+		WHERE EXISTS (
+		      SELECT 1 FROM unnest($1::text[], $2::int[]) AS affected(content_id, folder_id)
+		      WHERE affected.content_id = mil.content_id
+		        AND affected.folder_id = mil.media_folder_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.content_id = mil.content_id
+		        AND mf.media_folder_id = mil.media_folder_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM library_collection_items lci
+		      JOIN library_collections lc ON lc.id = lci.collection_id
+		      LEFT JOIN library_collection_libraries lcl ON lcl.collection_id = lc.id
+		      WHERE lci.media_item_id = mil.content_id
+		        AND (lcl.library_id = mil.media_folder_id OR lc.library_id = mil.media_folder_id)
+		  )`, contentIDs, folderIDs); err != nil {
+		return 0, fmt.Errorf("cleaning orphaned library links after legacy claim cleanup: %w", err)
+	}
+
+	// Clean up episode_libraries for affected series
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM episode_libraries el
+		WHERE el.episode_id IN (SELECT content_id FROM episodes WHERE series_id = ANY($1::text[]))
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.episode_id = el.episode_id
+		        AND mf.media_folder_id = el.media_folder_id
+		  )`, contentIDs); err != nil {
+		return 0, fmt.Errorf("cleaning orphaned episode libraries after legacy claim cleanup: %w", err)
+	}
+
+	// Delete catalog rows proven orphaned by this cleanup. Provenance comes
+	// from the deleted claims captured in contentIDs, not the rewritten
+	// virtual_source compatibility field.
+	rows, err = tx.Query(ctx, `
+		DELETE FROM media_items mi
+		WHERE mi.content_id = ANY($1::text[])
+		  AND NOT EXISTS (SELECT 1 FROM library_collection_items lci WHERE lci.media_item_id = mi.content_id)
+		  AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.content_id = mi.content_id)
+		  AND NOT EXISTS (SELECT 1 FROM virtual_media_source_claims claim WHERE claim.content_id = mi.content_id)`+virtualItemRetentionGuard+`
+		RETURNING mi.content_id`,
+		contentIDs)
+	if err != nil {
+		return 0, fmt.Errorf("cleaning unreferenced virtual items after legacy claim cleanup: %w", err)
+	}
+	deletedIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("collecting legacy cleanup item ids: %w", err)
+	}
+	if err := EnqueueSearchIndexDeletes(ctx, tx, deletedIDs); err != nil {
+		return 0, fmt.Errorf("enqueueing legacy cleanup search deletes: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit legacy unscoped claims cleanup: %w", err)
+	}
+	return int64(len(affected)), nil
+}
+
+// MaterializeVirtualPlaybackEpisodes attaches released episode rows to every
+// configured provider/profile placeholder for a collection-created series.
+// It performs no provider lookup; stream URLs remain strictly just-in-time.
+
+func (r *ItemRepository) ReconcileReleasedCollectionVirtualEpisodes(ctx context.Context, limit int) (int, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("item repository is not configured")
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	rows, err := r.pool.Query(ctx, `
+		WITH bases AS (
+			SELECT content_id, media_folder_id, virtual_owner_installation_id, file_path
+			FROM media_files
+			WHERE episode_id IS NULL
+			  AND container='virtual'
+			  AND probe_source='virtual_collection'
+			  AND file_path LIKE 'virtual://series/%'
+			  AND virtual_owner_installation_id IS NOT NULL
+			  AND missing_since IS NULL
+			  AND EXISTS (
+			      SELECT 1
+			      FROM virtual_media_file_source_claims collection_claim
+			      JOIN library_collection_items collection_member
+			        ON collection_member.media_item_id = media_files.content_id
+			      WHERE collection_claim.plugin_installation_id = media_files.virtual_owner_installation_id
+			        AND collection_claim.content_id = media_files.content_id
+			        AND collection_claim.media_folder_id = media_files.media_folder_id
+			        AND collection_claim.file_path = media_files.file_path
+			        AND (collection_claim.source_key = 'collection' OR collection_claim.source_key LIKE 'collection:%')
+			  )
+		), needs_reconciliation AS (
+			SELECT bases.content_id
+			FROM bases
+			JOIN episodes ep ON ep.series_id=bases.content_id
+			WHERE ep.season_number>0
+			  AND ep.episode_number>0
+			  AND (
+			      CASE 
+			          WHEN EXISTS (
+			              SELECT 1 FROM verified_release_override_history h
+			              JOIN (
+			                  SELECT 'tmdb'::text AS provider, tmdb_id AS provider_id FROM media_items WHERE content_id=ep.series_id
+			                  UNION SELECT 'tvdb', tvdb_id FROM media_items WHERE content_id=ep.series_id
+			                  UNION SELECT 'imdb', imdb_id FROM media_items WHERE content_id=ep.series_id
+			                  UNION SELECT provider, provider_id FROM media_item_provider_ids WHERE content_id=ep.series_id AND item_type='series'
+			              ) i USING (provider, provider_id)
+			              WHERE h.media_type='episode' AND h.season_number=ep.season_number AND h.episode_number=ep.episode_number
+			                AND h.release_at IS NOT NULL
+			                AND NOT EXISTS (
+			                  SELECT 1 FROM verified_release_override_history h2
+			                  WHERE h2.media_type=h.media_type
+			                    AND h2.provider=h.provider
+			                    AND h2.provider_id=h.provider_id
+			                    AND h2.season_number=h.season_number
+			                    AND h2.episode_number=h.episode_number
+			                    AND h2.revision > h.revision
+			              )
+			              AND h.release_at <= statement_timestamp()
+			          ) THEN (
+			              verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') <= statement_timestamp()
+			          )
+			          ELSE (
+			              -- No active override: local possession, then the
+			              -- provider/air-date evidence (the documented fallback
+			              -- order). A null date has no evidence and stays blocked.
+			              ep.metadata_source='local'
+			              OR EXISTS(
+			                  SELECT 1 FROM media_files proven
+			                  WHERE proven.episode_id=ep.content_id
+			                    AND proven.container<>'virtual'
+			                    AND proven.file_path NOT LIKE 'virtual://%'
+			              )
+			              OR verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') <= statement_timestamp()
+			          )
+			      END
+			  )
+			  AND (
+			      NOT EXISTS (
+			      SELECT 1 FROM media_files mf
+			      WHERE mf.episode_id=ep.content_id
+				  AND mf.media_folder_id=bases.media_folder_id
+				  AND mf.virtual_owner_installation_id=bases.virtual_owner_installation_id
+				  AND mf.container='virtual'
+				  AND mf.probe_source IN ('virtual_collection', 'virtual')
+			        AND mf.file_path = split_part(bases.file_path, '?', 1) || '/' || ep.season_number || '/' || ep.episode_number ||
+			            CASE WHEN position('?' IN bases.file_path) > 0 THEN '?' || split_part(bases.file_path, '?', 2) ELSE '' END
+			      )
+			      OR NOT EXISTS (
+			      SELECT 1 FROM virtual_media_file_source_claims claim
+			      WHERE claim.plugin_installation_id = bases.virtual_owner_installation_id
+			        AND claim.content_id = bases.content_id
+			        AND claim.media_folder_id = bases.media_folder_id
+			        AND claim.file_path = split_part(bases.file_path, '?', 1) || '/' || ep.season_number || '/' || ep.episode_number ||
+			            CASE WHEN position('?' IN bases.file_path) > 0 THEN '?' || split_part(bases.file_path, '?', 2) ELSE '' END
+			        AND (claim.source_key LIKE 'collection:%' OR claim.source_key IN ('request', 'virtual') OR left(claim.source_key, 8) IN ('request:', 'virtual:'))
+			      )
+			  )
+			UNION
+			SELECT mf.content_id
+			FROM media_files mf
+			JOIN episodes ep ON ep.content_id=mf.episode_id
+			WHERE mf.container='virtual'
+			  AND mf.probe_source='virtual_collection'
+			  AND EXISTS (
+			      SELECT 1
+			      FROM virtual_media_file_source_claims collection_claim
+			      JOIN library_collection_items collection_member
+			        ON collection_member.media_item_id = mf.content_id
+			      WHERE collection_claim.plugin_installation_id = mf.virtual_owner_installation_id
+			        AND collection_claim.content_id = mf.content_id
+			        AND collection_claim.media_folder_id = mf.media_folder_id
+			        AND collection_claim.file_path = mf.file_path
+			        AND (collection_claim.source_key = 'collection' OR collection_claim.source_key LIKE 'collection:%')
+			  )
+			  AND (
+			      (
+			          CASE 
+			              WHEN EXISTS (
+			                  SELECT 1 FROM verified_release_override_history h
+			                  JOIN (
+			                      SELECT 'tmdb'::text AS provider, tmdb_id AS provider_id FROM media_items WHERE content_id=ep.series_id
+			                      UNION SELECT 'tvdb', tvdb_id FROM media_items WHERE content_id=ep.series_id
+			                      UNION SELECT 'imdb', imdb_id FROM media_items WHERE content_id=ep.series_id
+			                      UNION SELECT provider, provider_id FROM media_item_provider_ids WHERE content_id=ep.series_id AND item_type='series'
+			                  ) i USING (provider, provider_id)
+			                  WHERE h.media_type='episode' AND h.season_number=ep.season_number AND h.episode_number=ep.episode_number
+			                    AND h.release_at IS NOT NULL
+			                    AND NOT EXISTS (
+			                      SELECT 1 FROM verified_release_override_history h2
+			                      WHERE h2.media_type=h.media_type
+			                        AND h2.provider=h.provider
+			                        AND h2.provider_id=h.provider_id
+			                        AND h2.season_number=h.season_number
+			                        AND h2.episode_number=h.episode_number
+			                        AND h2.revision > h.revision
+			                  )
+			                  AND h.release_at <= statement_timestamp()
+			              ) THEN (
+			                  verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') > statement_timestamp()
+			              )
+			              ELSE (
+			                  -- No active override: an existing virtual file is
+			                  -- stale when the episode is neither locally proven
+			                  -- nor physically possessed and its provider date is
+			                  -- still in the future. An unknown date keeps the
+			                  -- file rather than withdrawing on absence.
+			                  COALESCE(ep.metadata_source,'')<>'local'
+			                  AND NOT EXISTS(
+			                      SELECT 1 FROM media_files proven
+			                      WHERE proven.episode_id=ep.content_id
+			                        AND proven.container<>'virtual'
+			                        AND proven.file_path NOT LIKE 'virtual://%'
+			                  )
+			                  AND verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') > statement_timestamp()
+			              )
+			          END
+			      )
+			      OR ep.season_number<=0
+			      OR ep.episode_number<=0
+			  )
+		)
+		SELECT nr.content_id
+		FROM needs_reconciliation nr
+		JOIN media_items mi ON mi.content_id = nr.content_id
+		ORDER BY COALESCE(mi.virtual_episode_reconciliation_attempted_at, '1970-01-01'::timestamptz) ASC, nr.content_id ASC
+		LIMIT $1`, limit)
+	if err != nil {
+		return 0, fmt.Errorf("list collection series needing episode reconciliation: %w", err)
+	}
+	seriesIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("collect collection series needing episode reconciliation: %w", err)
+	}
+	reconciled := 0
+	var reconcileErr error
+	for _, seriesID := range seriesIDs {
+		_ = r.TouchVirtualEpisodeAttempt(ctx, seriesID)
+		if err := r.MaterializeVirtualPlaybackEpisodes(ctx, seriesID); err != nil {
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("%s: %w", seriesID, err))
+			continue
+		}
+		reconciled++
+	}
+	return reconciled, reconcileErr
+}
+
+// TouchVirtualItemAttempt records collection-repair progress independently of
+// virtual ownership freshness, so claim updates cannot reset retry fairness.
+// This is used by reconciliation to record durable failure progress that survives
+// collection membership replacements and avoids batch starvation.

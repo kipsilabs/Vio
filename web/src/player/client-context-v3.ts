@@ -237,13 +237,6 @@ function engineOriginalOverrides(
   original: Partial<DeliveryCapabilityV3>,
   engine: EngineCapabilities,
 ): Partial<DeliveryCapabilityV3> {
-  const toneMapsHDR = engine.hdr && !probe.hdr;
-  const dvClaims = toneMapsHDR
-    ? ENGINE_DV_BL_COMPAT_IDS.flatMap((compatID) => {
-        const claim = claimClientManagedDVBaseLayerV3(compatID);
-        return claim ? [claim] : [];
-      })
-    : [];
   return {
     ...original,
     containers: union(probe.containers, engine.containers),
@@ -252,8 +245,23 @@ function engineOriginalOverrides(
     validated_claims: [
       ...(original.validated_claims ?? []),
       CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3,
-      ...(toneMapsHDR ? [CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3] : []),
-      ...dvClaims,
+      ...(probe.h264High10 && !engine.hdrVideoCodecs.includes("h264")
+        ? ["native_only_h264_high10_v1"]
+        : []),
+      ...(probe.codecsVideo.includes("hevc") && !engine.videoCodecs.includes("hevc")
+        ? ["native_only_hevc_v1"]
+        : []),
+      ...(engine.hdr && (!probe.hdr || (probe.graphicsHDR && engine.hdrOutput))
+        ? engine.hdrVideoCodecs.map(
+            (codec) => `${CLAIM_CLIENT_MANAGED_CODEC_RANGE_PREFIX_V3}${codec}_v1`,
+          )
+        : []),
+      ...(engine.hdr && !probe.hdr
+        ? ENGINE_DV_BL_COMPAT_IDS.flatMap((compatID) => {
+            const claim = claimClientManagedDVBaseLayerV3(compatID);
+            return claim ? [claim] : [];
+          })
+        : []),
     ],
   };
 }

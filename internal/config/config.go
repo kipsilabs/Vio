@@ -96,6 +96,13 @@ type MatcherConfig struct {
 	EnableTVSeriesRootQueue bool
 }
 
+// TVSeriesRootQueueEnabled reports whether TV series root matching is on.
+// The legacy group-queue setting folds into the root queue at load time
+// (see db_loader.go), so the field is authoritative.
+func (c MatcherConfig) TVSeriesRootQueueEnabled() bool {
+	return c.EnableTVSeriesRootQueue
+}
+
 // PlaybackConfig holds transcoding and playback settings.
 type PlaybackConfig struct {
 	FFmpegPath              string

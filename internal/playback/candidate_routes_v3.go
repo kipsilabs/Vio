@@ -7,6 +7,20 @@ import (
 
 const mimeHLSV3 = "application/vnd.apple.mpegurl"
 
+func webNativeOnlyVideoV3(source SourceDescriptorV3, request StartRequestV3) bool {
+	if !webPlaybackV3(request) {
+		return false
+	}
+	claims := request.ClientPlaybackContext.Deliveries[DeliveryClassOriginalHTTPV3].ValidatedClaims
+	switch source.VideoCodec {
+	case transcodeCodecHEVC:
+		return containsFoldV3(claims, "native_only_hevc_v1")
+	case transcodeCodecH264:
+		return source.BitDepth == 10 && containsFoldV3(claims, "native_only_h264_high10_v1")
+	default:
+		return false
+	}
+}
 func (p *candidatePlannerV3) originalCandidate(c candidateV3) *PlannerResultV3 {
 	f, request := &p.video, p.input.Request
 	plan := cloneRemuxPlanCandidateV3(f.base)
