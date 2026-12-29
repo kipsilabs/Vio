@@ -692,11 +692,53 @@ type SessionManager struct {
 }
 
 // SessionLimits stores per-user admission limits. Zero values mean unlimited.
+// Reservation is one active library session's stream/transcode charge,
+// reported to peers so a session reconstructed on several replicas counts
+// once in another replica's admission check.
+type Reservation struct {
+	Stream    bool
+	Transcode bool
+}
+
+// PlaybackReservations lets peers count a session reconstructed on more
+// than one replica once. Only the account's active library slots are sent.
+func (m *SessionManager) PlaybackReservations(userID int, excludeSessionID string) map[string]Reservation {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	slots := make(map[string]Reservation)
+	now := time.Now()
+	for _, s := range m.sessions {
+		if s.UserID != userID || (excludeSessionID != "" && s.ID == excludeSessionID) {
+			continue
+		}
+		held := Reservation{
+			Stream:    m.countsTowardLimitsLocked(s, now),
+			Transcode: (s.PlayMethod == PlayTranscode || s.replacementPlayMethod == PlayTranscode) && m.countsTowardLimitsLocked(s, now),
+		}
+		if held.Stream || held.Transcode {
+			slots[s.ID] = held
+		}
+	}
+	return slots
+}
+
 type SessionLimits struct {
 	MaxStreams               int
+	ReservedLiveStreams      int
+	ConditionalLiveStreams   int
+	LiveStreamPriority       int
 	MaxTranscodes            int
 	TranscodingDisabled      bool
 	AudioTranscodingDisabled bool
+}
+
+// LiveStreams is how many live streams the account may have, and false when it
+// may have any number.
+func (l SessionLimits) LiveStreams() (int, bool) {
+	if l.ConditionalLiveStreams < 0 {
+		return 0, false
+	}
+	return l.ReservedLiveStreams + l.ConditionalLiveStreams, true
 }
 
 // SessionLimitProvider returns the current admission limits for a user.
@@ -1839,55 +1881,55 @@ func applySessionStreamStateLocked(s *Session, state SessionStreamState) {
 // snapshotSessionStreamStateLocked captures replaceable stream fields while the manager lock is held.
 func snapshotSessionStreamStateLocked(s *Session) SessionStreamState {
 	return SessionStreamState{
-		PlayMethod:                       s.PlayMethod,
-		BasePlayMethod:                   s.BasePlayMethod,
-		AudioTrackIndex:                  s.AudioTrackIndex,
-		VirtualAudioSelectionInvalid:     s.VirtualAudioSelectionInvalid,
-		TranscodeAudio:                   s.TranscodeAudio,
-		RemuxDVMode:                      s.RemuxDVMode,
-		DVProfile:                        s.DVProfile,
-		DVProfilePin:                     s.DVProfilePin,
-		RemuxResumeLeadingPictureDrop:    s.RemuxResumeLeadingPictureDrop,
-		ClientIP:                         s.ClientIP,
-		ClientName:                       s.ClientName,
-		ClientVersion:                    s.ClientVersion,
-		ClientUserAgent:                  s.ClientUserAgent,
-		StreamBitrateKbps:                s.StreamBitrateKbps,
-		TargetResolution:                 s.TargetResolution,
-		TargetVideoCodec:                 s.TargetVideoCodec,
-		OutputContainer:                  s.OutputContainer,
-		OutputProtocol:                   s.OutputProtocol,
-		TargetAudioCodec:                 s.TargetAudioCodec,
-		SourceContainer:                  s.SourceContainer,
-		SourceAudioChannels:              s.SourceAudioChannels,
-		TargetAudioChannels:              s.TargetAudioChannels,
-		TargetAudioBitrateKbps:           s.TargetAudioBitrateKbps,
-		TargetBitrateKbps:                s.TargetBitrateKbps,
-		TranscodeHWAccel:                 s.TranscodeHWAccel,
-		ToneMapMode:                      s.ToneMapMode,
-		TranscodeNodeURL:                 s.TranscodeNodeURL,
-		TranscodeTransportID:             s.TranscodeTransportID,
-		TranscodeRouteSet:                true,
-		RoutingNetworkProvider:           s.RoutingNetworkProvider,
-		RoutingWorkload:                  s.RoutingWorkload,
-		RoutingExecution:                 s.RoutingExecution,
-		RoutingExecutionNodeID:           s.RoutingExecutionNodeID,
-		RoutingExecutionNodeURL:          s.RoutingExecutionNodeURL,
-		RoutingEgress:                    s.RoutingEgress,
-		RoutingEgressNodeID:              s.RoutingEgressNodeID,
-		RoutingEgressNodeURL:             s.RoutingEgressNodeURL,
-		RequireMediaAuthorization:        s.RequireMediaAuthorization,
-		MediaAuthorizationSet:            true,
-		VirtualSourceURI:                 s.VirtualSourceURI,
-		VirtualSourceOwnerInstallationID: s.VirtualSourceOwnerInstallationID,
-		VirtualSourceSet:                 true,
-		VirtualSourceOwnershipSet:        true,
-		VirtualSourceRevision:            s.VirtualSourceRevision,
-		VirtualSubtitleTracks:            s.VirtualSubtitleTracks,
-		VirtualExternalSubtitles:         s.VirtualExternalSubtitles,
-		VirtualAudioTracks:               s.VirtualAudioTracks,
-		VirtualSubtitleEvidenceURI:       s.VirtualSubtitleEvidenceURI,
-		VirtualSubtitleEvidenceFileID:    s.VirtualSubtitleEvidenceFileID,
+		PlayMethod:                                 s.PlayMethod,
+		BasePlayMethod:                             s.BasePlayMethod,
+		AudioTrackIndex:                            s.AudioTrackIndex,
+		VirtualAudioSelectionInvalid:               s.VirtualAudioSelectionInvalid,
+		TranscodeAudio:                             s.TranscodeAudio,
+		RemuxDVMode:                                s.RemuxDVMode,
+		DVProfile:                                  s.DVProfile,
+		DVProfilePin:                               s.DVProfilePin,
+		RemuxResumeLeadingPictureDrop:              s.RemuxResumeLeadingPictureDrop,
+		ClientIP:                                   s.ClientIP,
+		ClientName:                                 s.ClientName,
+		ClientVersion:                              s.ClientVersion,
+		ClientUserAgent:                            s.ClientUserAgent,
+		StreamBitrateKbps:                          s.StreamBitrateKbps,
+		TargetResolution:                           s.TargetResolution,
+		TargetVideoCodec:                           s.TargetVideoCodec,
+		OutputContainer:                            s.OutputContainer,
+		OutputProtocol:                             s.OutputProtocol,
+		TargetAudioCodec:                           s.TargetAudioCodec,
+		SourceContainer:                            s.SourceContainer,
+		SourceAudioChannels:                        s.SourceAudioChannels,
+		TargetAudioChannels:                        s.TargetAudioChannels,
+		TargetAudioBitrateKbps:                     s.TargetAudioBitrateKbps,
+		TargetBitrateKbps:                          s.TargetBitrateKbps,
+		TranscodeHWAccel:                           s.TranscodeHWAccel,
+		ToneMapMode:                                s.ToneMapMode,
+		TranscodeNodeURL:                           s.TranscodeNodeURL,
+		TranscodeTransportID:                       s.TranscodeTransportID,
+		TranscodeRouteSet:                          true,
+		RoutingNetworkProvider:                     s.RoutingNetworkProvider,
+		RoutingWorkload:                            s.RoutingWorkload,
+		RoutingExecution:                           s.RoutingExecution,
+		RoutingExecutionNodeID:                     s.RoutingExecutionNodeID,
+		RoutingExecutionNodeURL:                    s.RoutingExecutionNodeURL,
+		RoutingEgress:                              s.RoutingEgress,
+		RoutingEgressNodeID:                        s.RoutingEgressNodeID,
+		RoutingEgressNodeURL:                       s.RoutingEgressNodeURL,
+		RequireMediaAuthorization:                  s.RequireMediaAuthorization,
+		MediaAuthorizationSet:                      true,
+		VirtualSourceURI:                           s.VirtualSourceURI,
+		VirtualSourceOwnerInstallationID:           s.VirtualSourceOwnerInstallationID,
+		VirtualSourceSet:                           true,
+		VirtualSourceOwnershipSet:                  true,
+		VirtualSourceRevision:                      s.VirtualSourceRevision,
+		VirtualSubtitleTracks:                      s.VirtualSubtitleTracks,
+		VirtualExternalSubtitles:                   s.VirtualExternalSubtitles,
+		VirtualAudioTracks:                         s.VirtualAudioTracks,
+		VirtualSubtitleEvidenceURI:                 s.VirtualSubtitleEvidenceURI,
+		VirtualSubtitleEvidenceFileID:              s.VirtualSubtitleEvidenceFileID,
 		VirtualSubtitleEvidenceOwnerInstallationID: s.VirtualSubtitleEvidenceOwnerInstallationID,
 		VirtualSubtitleEvidenceSet:                 s.VirtualSubtitleEvidenceSet,
 		VirtualFontBundleKey:                       s.VirtualFontBundleKey,
