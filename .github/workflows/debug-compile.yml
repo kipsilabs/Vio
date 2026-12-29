@@ -1,0 +1,43 @@
+name: Diagnostic compile enumeration (temporary)
+
+on:
+  push:
+    branches:
+      - diag-cd54
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - name: Install libvips
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-dev
+      - name: Embed stub
+        run: make embed-stub
+      - name: Go vet whole tree
+        run: |
+          go vet ./... 2>&1 | tee /tmp/vet.txt | head -200 || true
+          echo "=== vet dirs ==="
+          grep -oE '^vet: [^:]+\.go' /tmp/vet.txt | sed 's/^vet: //' | xargs -r -n1 dirname | sort -u | tee /tmp/vet-dirs.txt || true
+          echo "=== per-dir full compile errors ==="
+          for d in $(cat /tmp/vet-dirs.txt); do
+            echo "--- $d ---"
+            go test -gcflags=-e -run '^$' -count=1 "./$d/..." 2>&1 | grep -E '\.go:[0-9]+:' | sort -u | head -150 || true
+          done
+      - name: Install web dependencies
+        working-directory: web
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+      - name: Web typecheck errors
+        working-directory: web
+        run: |
+          node scripts/typecheck.mjs 2>&1 | head -500 || true
