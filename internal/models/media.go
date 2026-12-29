@@ -166,14 +166,19 @@ type MediaFile struct {
 	// it; the auto-pick skips failed candidates while the dropdown still
 	// shows them for a manual retry.
 	FailedAt            *time.Time
-	ProviderReleaseName string     `json:"-"`
-	ProviderReleaseSize int64      `json:"-"`
-	ProbeFailedAt       *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
-	MatchAttemptedAt    *time.Time
-	MissingSince        *time.Time
-	FirstSeenScanRunID  string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ProviderVideoHash   string `json:"-"`
+	ProviderGUID        string `json:"-"`
+	ProviderReleaseName string `json:"-"`
+	ProviderReleaseSize int64  `json:"-"`
+	// RefusedProbeEvidence marks in-memory probe evidence the catalog guard
+	// refused to commit: served for the live session only, never verified.
+	RefusedProbeEvidence bool       `json:"-"`
+	ProbeFailedAt        *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
+	MatchAttemptedAt     *time.Time
+	MissingSince         *time.Time
+	FirstSeenScanRunID   string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 
 	// Non-nil only for an ephemeral on-demand overlay; fences canonical edits.
 	MarkerThumbnailBaseSegments []MarkerSegment `json:"-"`

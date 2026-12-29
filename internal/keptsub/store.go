@@ -98,6 +98,7 @@ var (
 	errNoPackets        = errors.New("keptsub: track has no packets")
 	errClaimedElsewhere = errors.New("keptsub: another server is reading the track")
 	errSourceChanged    = errors.New("keptsub: source changed since the demux began")
+	errCodecMismatch    = errors.New("keptsub: container track doesn't match the catalog's codec")
 )
 
 // windowMaxBytes bounds the packets one window's read holds; a window too
