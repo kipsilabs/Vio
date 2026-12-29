@@ -1186,6 +1186,43 @@ func newSession(
 	}
 }
 
+// CheckAdmissionPolicy asks the policy admission hook about a start that is
+// not a playback session (a live TV channel), as a playback session's start
+// asks it. The caller counts the account's streams and transcodes, and
+// compares them with its limits. Without a hook every start is allowed.
+func (m *SessionManager) CheckAdmissionPolicy(ctx context.Context, userID int, limits SessionLimits, streams, transcodes int, method PlayMethod) error {
+	m.mu.RLock()
+	decider := m.admissionDecider
+	m.mu.RUnlock()
+	if decider == nil {
+		return nil
+	}
+	return askDecider(ctx, decider, userID, limits, streams, transcodes, method, false)
+}
+
+// askDecider is what the policy admission hook answers about a start: nil, or
+// the error that refuses it. A hook that fails refuses it too.
+func askDecider(ctx context.Context, decider AdmissionDecider, userID int, limits SessionLimits, streams, transcodes int, method PlayMethod, transcodeAudio bool) error {
+	decision, err := decider(ctx, AdmissionRequest{
+		UserID:                  userID,
+		Limits:                  limits,
+		CurrentActiveStreams:    streams,
+		CurrentActiveTranscodes: transcodes,
+		RequestedMethod:         method,
+		RequiresVideoTranscode:  method == PlayTranscode,
+		RequiresAudioTranscode:  transcodeAudio,
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "playback admission decider error; denying session", "component", "playback",
+			"user_id", userID, "method", method, "error", err)
+		return admissionDenyError("")
+	}
+	if !decision.Allowed {
+		return admissionDenyError(decision.ReasonCode)
+	}
+	return nil
+}
+
 // admissionDenyError maps a typed reason code to a sentinel error. Anything
 // unrecognized — custom-override denials, engine failures — is a generic
 // policy denial, not a concurrency-limit error.
