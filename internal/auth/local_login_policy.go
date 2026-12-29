@@ -69,6 +69,29 @@ func localPasswordLoginAllowed(ctx context.Context, db rowQuerier) (bool, error)
 	return readBoolSetting(ctx, db, config.AuthLocalPasswordLoginSettingKey, true)
 }
 
+// LocalPasswordRefusal is localPasswordPolicy for values already read: the
+// server-wide switch (LocalPasswordLoginSwitch) and whether a network
+// identity provider refuses the account (NetworkRefusedAccounts), so a list
+// of accounts reads each once. nil when the account may sign in with a local
+// password on this server.
+func LocalPasswordRefusal(user *models.User, switchOn, networkRefused bool) error {
+	switch {
+	case user.BreakGlass:
+		return nil
+	case !switchOn:
+		return ErrLocalLoginDisabled
+	case networkRefused:
+		return ErrNotPermitted
+	}
+	return nil
+}
+
+// LocalPasswordLoginSwitch reads the server-wide auth.local_password_login
+// switch.
+func LocalPasswordLoginSwitch(ctx context.Context, db rowQuerier) (bool, error) {
+	return localPasswordLoginAllowed(ctx, db)
+}
+
 // LockServerSettingsInTransaction takes the server-settings lock in tx, so
 // a caller that must check or change settings-dependent state atomically
 // with a write serializes with settings changes.
@@ -354,6 +377,9 @@ const (
 	// LocalPasswordOffAdminLink: nothing links the account until an
 	// administrator does.
 	LocalPasswordOffAdminLink = "admin_link"
+	// LocalPasswordOffBlocking: the account would be left with app keys as
+	// its only sign-in, so the switch change is refused.
+	LocalPasswordOffBlocking = "blocking"
 )
 
 // What decides an affected account's outcome (LocalPasswordOffAccount.Reason).

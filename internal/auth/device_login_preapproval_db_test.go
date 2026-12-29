@@ -11,9 +11,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/appkeys"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
+
+func newAppPublicKey(t *testing.T) appkeys.PublicKey {
+	t.Helper()
+	return newTestKey(t).pub
+}
 
 // countingAttempts is an in-memory AttemptCounter allowing max attempts per
 // key until Reset (ratelimit.AttemptLimiter, which imports this package, has

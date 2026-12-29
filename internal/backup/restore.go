@@ -648,6 +648,9 @@ type DatabaseLoader interface {
 	Superuser(ctx context.Context, dbURL string) (bool, error)
 	// AccountRollback compares dbURL's accounts with liveURL's, by id.
 	AccountRollback(ctx context.Context, dbURL, liveURL string) (AccountRollback, error)
+	// StrandedAccounts lists the enabled accounts a full restore of dbURL
+	// leaves with no way to sign in, and the remedy for its switches.
+	StrandedAccounts(ctx context.Context, dbURL string) ([]string, string, error)
 }
 
 // clearLostSettings removes, from a restored database taken with another

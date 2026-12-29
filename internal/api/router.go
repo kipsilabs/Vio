@@ -2838,7 +2838,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if userRepo != nil {
 		adminHandler = handlers.NewAdminHandler(userRepo, deps.DB, deps.UserStoreProvider)
 		adminHandler.SessionsLoader = playbackSessionsLoader
-		if deps.Blobs != nil {
+		if deps.Blobs.Assets != nil {
 			adminHandler.ArtworkStore = deps.Blobs.Assets
 		}
 		adminHandler.DetailSvc = detailSvc

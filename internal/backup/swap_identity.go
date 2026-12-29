@@ -5,6 +5,16 @@ import (
 	"fmt"
 )
 
+// AppKeyCarry is what a restore does with the backup's app keys: every signed
+// request names the server id, so the keys keep working where the restored
+// server answers with the backup's, and are revoked where it keeps its own.
+type AppKeyCarry string
+
+const (
+	AppKeysKept    AppKeyCarry = "kept"
+	AppKeysRevoked AppKeyCarry = "revoked"
+)
+
 // deployment is what checkDeployment decided about a full restore: whether
 // the backup is this deployment's, and if not, which server identity
 // (serveridentity.Key) the restored server answers with.

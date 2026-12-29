@@ -15,6 +15,18 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
+// everySessionOpenedVia is every value auth_sessions.opened_via may hold,
+// and "" for a session older than the column.
+var everySessionOpenedVia = []string{
+	"",
+	models.SessionOpenedPassword,
+	models.SessionOpenedProvider,
+	models.SessionOpenedDeviceLogin,
+	models.SessionOpenedAppKey,
+	models.SessionOpenedImpersonation,
+	models.SessionOpenedDemo,
+}
+
 // TestActiveSessionKindDB: the per-request session lookup says whether
 // another app's key opened the session, and nothing else carries that kind.
 // A session opened with a key enrolled through a grant carries

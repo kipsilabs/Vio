@@ -30,7 +30,7 @@ func IsSessionNotFound(err error) bool {
 }
 
 // sessionColumns is the list of columns returned by all session SELECT queries.
-const sessionColumns = `id, user_id, device_name, COALESCE(device_id, '') AS device_id, COALESCE(device_platform, '') AS device_platform, COALESCE(host(ip_address), '') AS ip_address, created_at, expires_at, revoked_at, impersonator_user_id, impersonation_started_at, identity_id, provider_since, last_seen_at, purpose, COALESCE(bound_profile_id, '') AS bound_profile_id, absolute_expires_at`
+const sessionColumns = `id, user_id, device_name, COALESCE(device_id, '') AS device_id, COALESCE(device_platform, '') AS device_platform, COALESCE(host(ip_address), '') AS ip_address, created_at, expires_at, revoked_at, impersonator_user_id, impersonation_started_at, identity_id, provider_since, last_seen_at, purpose, COALESCE(bound_profile_id, '') AS bound_profile_id, absolute_expires_at, COALESCE(opened_via, '') AS opened_via, COALESCE(verified_login_binding, '') AS verified_login_binding`
 
 // SessionRepository provides CRUD operations for the auth_sessions table.
 type SessionRepository struct {
@@ -40,6 +40,37 @@ type SessionRepository struct {
 // NewSessionRepository creates a new SessionRepository backed by the given pool.
 func NewSessionRepository(pool *pgxpool.Pool) *SessionRepository {
 	return &SessionRepository{pool: pool}
+}
+
+// LiveSessions reports which of the given login sessions are still signed
+// in. ids[i] is a session of account userIDs[i]; a session is live while its
+// row exists for that account and is neither revoked nor expired. One query
+// answers for all of them. It is for a caller that rechecks many sessions at
+// once and needs none of their authority: the periodic check of the login
+// sessions behind the media responses a server is still writing.
+func (r *SessionRepository) LiveSessions(ctx context.Context, ids []string, userIDs []int) (map[string]bool, error) {
+	live := make(map[string]bool, len(ids))
+	if len(ids) == 0 || len(ids) != len(userIDs) {
+		return live, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT s.id FROM auth_sessions s
+		JOIN unnest($1::text[], $2::int[]) AS c(id, user_id) ON s.id = c.id AND s.user_id = c.user_id
+		WHERE s.revoked_at IS NULL AND s.expires_at > NOW()`, ids, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("checking session validity: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("checking session validity: %w", err)
+		}
+		live[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("checking session validity: %w", err)
+	}
+	return live, nil
 }
 
 // scanSession scans a single row into a *models.AuthSession.
@@ -63,6 +94,8 @@ func scanSession(row pgx.Row) (*models.AuthSession, error) {
 		&s.Purpose,
 		&s.BoundProfileID,
 		&s.AbsoluteExpiresAt,
+		&s.OpenedVia,
+		&s.VerifiedLoginBinding,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -96,6 +129,8 @@ func scanSessions(rows pgx.Rows) ([]*models.AuthSession, error) {
 			&s.Purpose,
 			&s.BoundProfileID,
 			&s.AbsoluteExpiresAt,
+			&s.OpenedVia,
+			&s.VerifiedLoginBinding,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scanning session row: %w", err)
@@ -139,8 +174,8 @@ func (r *SessionRepository) createWithQuerier(
 	}
 
 	query := `INSERT INTO auth_sessions
-		(id, user_id, device_name, ip_address, expires_at, impersonator_user_id, impersonation_started_at, identity_id, provider_since, device_id, device_platform, purpose, bound_profile_id, absolute_expires_at, via_device_sign_in)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''), $12, NULLIF($13, ''), $14, $15)`
+		(id, user_id, device_name, ip_address, expires_at, impersonator_user_id, impersonation_started_at, identity_id, provider_since, device_id, device_platform, purpose, bound_profile_id, absolute_expires_at, via_device_sign_in, opened_via, verified_login_binding)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''), $12, NULLIF($13, ''), $14, $15, NULLIF($16, ''), NULLIF($17, ''))`
 
 	// ip_address is a Postgres inet column; an empty string fails the
 	// inet input parser (SQLSTATE 22P02). Pass NULL when the caller
@@ -167,6 +202,8 @@ func (r *SessionRepository) createWithQuerier(
 		session.BoundProfileID,
 		session.AbsoluteExpiresAt,
 		session.ViaDeviceSignIn,
+		session.OpenedVia,
+		session.VerifiedLoginBinding,
 	)
 	if err != nil {
 		return fmt.Errorf("creating session: %w", err)

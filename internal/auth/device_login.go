@@ -929,12 +929,14 @@ func (s *DeviceLoginService) deviceLoginSession(record *deviceLoginRecord, user 
 		// Device sign-in, Quick Connect and the remote-playback handoff all
 		// open their session here; LimitedToItself reads the mark.
 		ViaDeviceSignIn: true,
+		OpenedVia:       models.SessionOpenedDeviceLogin,
 		ExpiresAt:       sessionExpiresAt,
 		// The device continues the approving session's provider chain, so a
 		// provider that cannot re-check it ends the device's session when it
 		// would have ended the approver's.
-		IdentityID:    record.ApprovedIdentityID,
-		ProviderSince: record.ApprovedProviderSince,
+		IdentityID:           record.ApprovedIdentityID,
+		VerifiedLoginBinding: bindingHashValue(record.BindingHash),
+		ProviderSince:        record.ApprovedProviderSince,
 	}
 	claims := Claims{
 		UserID:                 user.ID,
@@ -1648,4 +1650,12 @@ func (r *DeviceLoginRetention) DeleteExpired(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("deleting expired device sign-in requests: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// bindingHashValue dereferences an optional binding hash for session storage.
+func bindingHashValue(binding *string) string {
+	if binding == nil {
+		return ""
+	}
+	return *binding
 }

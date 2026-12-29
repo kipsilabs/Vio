@@ -77,6 +77,9 @@ type AuthSession struct {
 	// OpenedVia is how the session was opened, one of the SessionOpened
 	// values; written once at creation.
 	OpenedVia string
+	// VerifiedLoginBinding is the public fingerprint verified at device
+	// login (auth_sessions.verified_login_binding); empty otherwise.
+	VerifiedLoginBinding string
 }
 
 // IsRemotePlayback reports whether the session is a remote-playback handoff.
