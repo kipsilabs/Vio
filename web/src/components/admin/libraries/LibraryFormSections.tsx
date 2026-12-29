@@ -42,6 +42,7 @@ import { contentLevelLabel } from "./useLibraryForm";
 import type { LevelChainItem, LibraryFormController } from "./useLibraryForm";
 import type { LibrarySettingsController } from "./useLibrarySettings";
 import { LibraryDialogueCard } from "./LibraryDialogueCard";
+import { settingDescriptionId } from "./settingDescriptionId";
 import { LibraryTranslatePanel } from "./LibraryTranslatePanel";
 
 // An example folder path, which is data in every language.
