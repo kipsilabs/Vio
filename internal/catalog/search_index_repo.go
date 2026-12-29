@@ -91,6 +91,83 @@ func (r *SearchIndexEventRepository) enqueueKnownDisabled(ctx context.Context) b
 	return known && !enabled
 }
 
+// searchIndexProviderMemo remembers the settings lookup that shouldEnqueue
+// falls back to while the process provider is unlatched, for one bounded unit
+// of work. Without it a match batch re-reads server_settings, inside a
+// savepoint, in every write transaction that queues a search event.
+type searchIndexProviderMemo struct {
+	state atomic.Int32
+}
+
+const (
+	searchIndexMemoUnknown int32 = iota
+	searchIndexMemoDisabled
+	searchIndexMemoEnabled
+)
+
+type searchIndexProviderMemoKey struct{}
+
+// searchIndexProviderMemoFrom returns ctx's memo, or nil.
+func searchIndexProviderMemoFrom(ctx context.Context) *searchIndexProviderMemo {
+	memo, _ := ctx.Value(searchIndexProviderMemoKey{}).(*searchIndexProviderMemo)
+	return memo
+}
+
+// load reports the remembered provider check; known is false until a lookup
+// is stored. A nil memo knows nothing.
+func (m *searchIndexProviderMemo) load() (enabled, known bool) {
+	if m == nil {
+		return false, false
+	}
+	state := m.state.Load()
+	return state == searchIndexMemoEnabled, state != searchIndexMemoUnknown
+}
+
+func (m *searchIndexProviderMemo) store(enabled bool) {
+	state := searchIndexMemoDisabled
+	if enabled {
+		state = searchIndexMemoEnabled
+	}
+	m.state.Store(state)
+}
+
+// WithSearchIndexProviderMemo returns a context whose search-event enqueues
+// share one catalog.search.provider lookup. Scope it to a unit of work, such
+// as one match batch: the memo never expires, and a setting written after the
+// first lookup is not seen until the next unit. The setting is restart-keyed,
+// so that only matters before SetActiveSearchIndexProvider latches it. A
+// context that already carries a memo is returned as is.
+func WithSearchIndexProviderMemo(ctx context.Context) context.Context {
+	if searchIndexProviderMemoFrom(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, searchIndexProviderMemoKey{}, &searchIndexProviderMemo{})
+}
+
+// WithResolvedSearchIndexProvider is WithSearchIndexProviderMemo with the
+// lookup done now, on querier, so the unit's first writes can already skip
+// the transaction an event would need. It queries nothing when the provider
+// is latched or the memo is already resolved; a failed lookup leaves the memo
+// to the first enqueue.
+func WithResolvedSearchIndexProvider(ctx context.Context, querier searchIndexProviderQuerier) context.Context {
+	ctx = WithSearchIndexProviderMemo(ctx)
+	if _, latched := globalActiveSearchProvider.Load().(string); latched || querier == nil {
+		return ctx
+	}
+	memo := searchIndexProviderMemoFrom(ctx)
+	if _, known := memo.load(); known {
+		return ctx
+	}
+	enabled, err := querySearchIndexProviderEnabled(ctx, querier)
+	if isSearchIndexSchemaUnavailable(err) {
+		enabled, err = false, nil
+	}
+	if err == nil {
+		memo.store(enabled)
+	}
+	return ctx
+}
+
 // globalActiveSearchProvider latches the resolved catalog search provider for
 // the process. catalog.search.provider is restart-keyed, so the value cannot
 // change while the process runs; latching it lets the package-level
