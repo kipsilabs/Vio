@@ -26,6 +26,9 @@ type User struct {
 	MaxPlaybackQuality         *string // nil = inherit; "" = explicit "no ceiling"
 	AccessPolicyRevision       int64
 	MaxStreams                 *int  // nil = inherit; 0 = explicit unlimited
+	ReservedLiveStreams        int   // 0 = none, never unlimited; no group sets it
+	ConditionalLiveStreams     *int  // nil = inherit; -1 = unlimited, 0 = none
+	LiveStreamPriority         int   // 0 to 100, the higher goes first
 	MaxTranscodes              *int  // nil = inherit; 0 = explicit unlimited
 	MaxRemoteStreamBitrateKbps *int  // nil = inherit; 0 = explicit unlimited
 	MaxLocalStreamBitrateKbps  *int  // nil = inherit; 0 = explicit unlimited
