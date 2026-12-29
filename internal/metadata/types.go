@@ -696,4 +696,6 @@ type EpisodeResult struct {
 	titleLocal bool
 	// artworkOnly is SeasonResult.artworkOnly for an episode's still.
 	artworkOnly bool
+	// originalLanguage is SeasonResult.originalLanguage.
+	originalLanguage string
 }

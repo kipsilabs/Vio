@@ -10,6 +10,12 @@ import "time"
 // per-user override that replaces the group value for that field. Nothing
 // outside internal/access should read these raw — resolve them through
 // access.EffectivePolicyForUser.
+// Bounds and default of an account's live stream priority.
+const (
+	DefaultLiveStreamPriority = 50
+	MaxLiveStreamPriority     = 100
+)
+
 type User struct {
 	ID                        int
 	Email                     string

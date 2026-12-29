@@ -271,6 +271,20 @@ func (f *fallbackText) blockingStoredText(text string, number int) string {
 	return realStoredText(text, number)
 }
 
+// seasonAnswered reports whether a season has text in requested. A stand-in
+// title is none.
+func seasonAnswered(season SeasonResult, requested string) bool {
+	return (seasonBaseText(&season).hasTitle() && !textMissing(season.Title, season.TitleLanguage, requested)) ||
+		!textMissing(season.Overview, season.OverviewLanguage, requested)
+}
+
+// episodeAnswered is seasonAnswered for an episode, whose title from the
+// library's own files stands even when it is only a number.
+func episodeAnswered(episode EpisodeResult, requested string) bool {
+	return ((episode.titleLocal || episodeBaseText(&episode).hasTitle()) && !textMissing(episode.Title, episode.TitleLanguage, requested)) ||
+		!textMissing(episode.Overview, episode.OverviewLanguage, requested)
+}
+
 // fetchedChildGaps narrows the child gaps to those the policy fetches: any
 // season, and the seasons whose episodes need one.
 func (f *fallbackText) fetchedChildGaps(seasonGaps []SeasonResult, episodeGaps []EpisodeResult, requested string) (seasonGap bool, episodeSeasons []int) {
