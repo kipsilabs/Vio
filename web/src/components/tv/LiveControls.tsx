@@ -160,7 +160,7 @@ export function LiveControls({
           // the slider, the button, the arrow keys and the wheel still work.
           <div className="ms-auto max-[480px]:[&_[role=slider]]:hidden">
             <VolumeControl
-              tone="hud"
+              tone="overlay"
               volume={sound.volume}
               muted={sound.muted}
               onVolumeChange={sound.setVolume}
@@ -230,7 +230,6 @@ function CaptionControl({ captions }: { captions: LiveCaptions }) {
       </button>
       {open && menu && (
         <PlayerMenuSurface
-          title={t("web.subtitles.menu.tracksLabel")}
           anchorRef={anchor}
           className="hud-popover w-[17rem] max-w-[calc(100vw-6rem)]"
           onClose={() => setOpen(false)}

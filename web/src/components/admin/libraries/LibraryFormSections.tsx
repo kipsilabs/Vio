@@ -40,6 +40,7 @@ import {
 } from "./realtimeMonitoring";
 import { contentLevelLabel } from "./useLibraryForm";
 import type { LevelChainItem, LibraryFormController } from "./useLibraryForm";
+import { LibraryDialogueCard } from "./LibraryDialogueCard";
 import { LibraryTranslatePanel } from "./LibraryTranslatePanel";
 
 // An example folder path, which is data in every language.
@@ -682,6 +683,7 @@ export function AdvancedFields({
           />
         </SettingCard>
       )}
+      <LibraryDialogueCard form={form} />
     </div>
   );
 }

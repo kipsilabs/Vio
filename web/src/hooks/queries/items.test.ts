@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   updateCatalogItemDetail: vi.fn(),
-  refreshUnlinkedEpisodeFiles: vi.fn(async () => {}),
+  refreshUnlinkedEpisodeFiles: vi.fn(async (..._args: unknown[]) => {}),
   useMutation: vi.fn(),
   useQueryClient: vi.fn(),
 }));
