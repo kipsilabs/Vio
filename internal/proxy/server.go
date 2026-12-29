@@ -64,6 +64,20 @@ type Server struct {
 	// own key. Nil refuses every relay rather than fall back to the shared
 	// secret.
 	nodeKeys nodeauth.Keyring
+	// tokens verifies the stream tokens in media URLs; nil verifies none.
+	// receipts signs probe receipts; nil signs none. See backend.go.
+	tokens   streamtoken.Verifier
+	receipts ReceiptSigner
+	// relays is the authority of every relay to a transcode node; nil
+	// refuses them.
+	relays RelayAuthority
+	// grantAuthorizer decides the credential-free /stream/v3 routes: what to
+	// serve and whether the caller may still have it. Nil answers them 503.
+	grantAuthorizer GrantAuthorizer
+	// admission is the check a token route makes before it serves a
+	// session: whether the core stopped, expired, or terminated it. Nil
+	// denies none.
+	admission PlaybackAdmission
 	// ownNodeKey is this proxy's own node key, the only credential its admin
 	// routes accept (see adminAuth). Empty refuses every admin request.
 	ownNodeKey string
