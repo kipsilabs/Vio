@@ -154,17 +154,27 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
     return undefined;
   }
   const resText = `${source.resolution ?? ""} ${scan}`;
-  const tier = /\b2160p\b|\b4k\b/i.test(resText)
-    ? isAltMount
-      ? "ALT4K"
-      : "4K"
-    : /\b1080p\b/i.test(resText)
-      ? "1080p"
-      : /\b720p\b/i.test(resText)
-        ? "720p"
-        : /\b480p\b/i.test(resText)
-          ? "480p"
-          : source.resolution;
+  const vertical = Number(resText.match(/\b(\d{3,4})p\b/i)?.[1] ?? NaN);
+  const namedTier = Number.isFinite(vertical)
+    ? vertical >= 2000
+      ? isAltMount
+        ? "ALT4K"
+        : "4K"
+      : vertical >= 900
+        ? isAltMount
+          ? "ALT-FHD"
+          : "FHD"
+        : vertical >= 600
+          ? isAltMount
+            ? "ALT-HD"
+            : "HD"
+          : isAltMount
+            ? "ALT-SD"
+            : "SD"
+    : isAltMount
+      ? "ALT"
+      : undefined;
+  const tier = namedTier ?? source.resolution;
   const audioLabels = audioLanguageLabels(source.audio_tracks);
   const hasFrench =
     audioLabels.some((label) => /^french/i.test(label)) || /\bFRE(NCH)?\b|\bVF\b/.test(scan);
