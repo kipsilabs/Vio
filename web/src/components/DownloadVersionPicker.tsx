@@ -711,7 +711,7 @@ export default function DownloadVersionPicker({
                       {isSelected && (
                         <Badge
                           variant="secondary"
-                          className="shrink-0 px-1.5 py-0 text-[10px] font-medium"
+                          className="shrink-0 px-1.5 py-0 text-[0.625rem] font-medium"
                         >
                           Playing
                         </Badge>

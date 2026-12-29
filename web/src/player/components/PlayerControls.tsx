@@ -389,13 +389,13 @@ export function PlayerControls({
             <div className="player-compact-metadata flex min-w-0 flex-1 flex-col gap-0.5">
               {title ? (
                 <div
-                  className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white"
+                  className="truncate text-[0.9375rem] leading-tight font-semibold tracking-tight text-white"
                   title={title}
                 >
                   {title}
                 </div>
               ) : null}
-              <div className="font-mono text-[11px] tracking-[0.12em] text-white/75 tabular-nums">
+              <div className="font-mono text-[0.6875rem] tracking-[0.12em] text-white/75 tabular-nums">
                 {formatTime(currentTime)}
                 <span className="mx-1 text-white/30">/</span>
                 {formatTime(duration)}
@@ -505,13 +505,13 @@ export function PlayerControls({
             <div className="flex min-w-0 flex-col gap-0.5">
               {title ? (
                 <div
-                  className="truncate text-[15px] leading-tight font-semibold tracking-tight text-white sm:text-base"
+                  className="truncate text-[0.9375rem] leading-tight font-semibold tracking-tight text-white sm:text-base"
                   title={title}
                 >
                   {title}
                 </div>
               ) : null}
-              <div className="flex items-center gap-2 text-[10px] leading-tight text-white/55 uppercase">
+              <div className="flex items-center gap-2 text-[0.625rem] leading-tight text-white/55 uppercase">
                 {subtitleLabel ? (
                   <>
                     <span
@@ -524,7 +524,7 @@ export function PlayerControls({
                     <span className="text-white/25">·</span>
                   </>
                 ) : null}
-                <span className="shrink-0 font-mono text-[11px] tracking-[0.12em] whitespace-nowrap text-white/75 normal-case tabular-nums">
+                <span className="shrink-0 font-mono text-[0.6875rem] tracking-[0.12em] whitespace-nowrap text-white/75 normal-case tabular-nums">
                   {formatTime(currentTime)}
                   <span className="mx-1 text-white/30">/</span>
                   {formatTime(duration)}
@@ -894,7 +894,7 @@ function SkipIcon({ direction, seconds }: { direction: "back" | "forward"; secon
   return (
     <span className="relative flex h-7 w-7 items-center justify-center">
       <Arrow className="h-7 w-7" strokeWidth={1.6} />
-      <span className="absolute inset-0 flex items-center justify-center pb-[1px] text-[8.5px] font-semibold tracking-tight tabular-nums">
+      <span className="absolute inset-0 flex items-center justify-center pb-[1px] text-[0.53125rem] font-semibold tracking-tight tabular-nums">
         {seconds}
       </span>
     </span>

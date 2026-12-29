@@ -35,7 +35,7 @@ interface QualityRankingSummaryProps {
 
 function chipClass(tone: "dark" | "surface", active: boolean) {
   const base =
-    "min-h-8 shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none";
+    "min-h-8 shrink-0 rounded-full border px-2.5 py-1 text-[0.6875rem] font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none";
   if (tone === "dark") {
     return cn(
       base,
@@ -136,13 +136,13 @@ export function QualityRankingSummary({
         </button>
       </div>
 
-      <p className={cn("truncate text-[11px]", secondaryText)}>
+      <p className={cn("truncate text-[0.6875rem]", secondaryText)}>
         Ranking: {summary || "Default ranking"}
         {serverRanking.profileLabel ? (
           <span className="opacity-70"> · {serverRanking.profileLabel}</span>
         ) : null}
       </p>
-      <p className={cn("text-[10px] leading-tight", helperText)}>
+      <p className={cn("text-[0.625rem] leading-tight", helperText)}>
         Applies to this list only — playback selection is unchanged.
       </p>
 
@@ -185,7 +185,7 @@ export function QualityRankingSummary({
             onClick={onReset}
             disabled={!custom}
             className={cn(
-              "w-full rounded px-2 py-1 text-left text-[11px] transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40",
+              "w-full rounded px-2 py-1 text-left text-[0.6875rem] transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40",
               tone === "dark"
                 ? "text-white/60 hover:text-white focus-visible:ring-white/70"
                 : "text-muted-foreground hover:text-foreground focus-visible:ring-ring",

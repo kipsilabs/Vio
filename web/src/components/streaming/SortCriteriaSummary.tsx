@@ -17,7 +17,7 @@ export function SortCriteriaSummary({ criteria, className }: SortCriteriaSummary
 
   if (list.length === 0) {
     return (
-      <span className={cn("text-muted-foreground text-[10px] italic", className)}>
+      <span className={cn("text-muted-foreground text-[0.625rem] italic", className)}>
         Default order
       </span>
     );
@@ -29,7 +29,7 @@ export function SortCriteriaSummary({ criteria, className }: SortCriteriaSummary
         <Badge
           key={`${criterion.attribute}-${index}`}
           variant="outline"
-          className="bg-muted/40 text-muted-foreground font-mono text-[10px] font-medium"
+          className="bg-muted/40 text-muted-foreground font-mono text-[0.625rem] font-medium"
         >
           {formatSortCriterion(criterion)}
         </Badge>
