@@ -1452,9 +1452,6 @@ func (m *SessionManager) RegisterReconstructedWithLimits(ctx context.Context, s 
 		s.PositionAt = now
 	}
 	s.LastActivityAt = now
-	if s.LastPlaybackAt.IsZero() || s.LastPlaybackAt.After(now) {
-		s.LastPlaybackAt = now
-	}
 	s.PlanCommittedAt = now
 	m.sessions[s.ID] = s
 	m.mu.Unlock()

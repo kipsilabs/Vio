@@ -1,5 +1,14 @@
 export const FILTER_SECTION_TYPES = new Set(["genre", "custom_filter"]);
 
+/** The On Now row kind: Live TV cards, read by the web itself rather than
+ * the server's section reads. */
+export const TV_ON_NOW_TYPE = "tv_on_now";
+
+/** Whether rows of this kind carry no items from the server: the web reads their cards itself. */
+export function fillsItself(sectionType: string): boolean {
+  return sectionType === TV_ON_NOW_TYPE;
+}
+
 /** A row of collections: its cards are collections, not titles. */
 export const COLLECTION_POSTERS_TYPE = "collection_posters";
 

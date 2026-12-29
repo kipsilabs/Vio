@@ -146,16 +146,17 @@ const everyRow = "true"
 
 // Columns several carried tables share.
 const (
-	columnUserID        = "user_id"
-	columnDeviceID      = "device_id"
-	columnAutoProvision = "auto_provision"
-	columnInstallation  = "plugin_installation_id"
-	columnProfileID     = "profile_id"
-	columnBaseURL       = "base_url"
-	columnPluginConfig  = "plugin_config"
-	columnAPIKeyRef     = "api_key_ref" //nolint:gosec // G101: a column name, not a credential
-	columnURL           = "url"
-	columnBorrowedFrom  = "request_integration_id"
+	columnUserID           = "user_id"
+	columnDeviceID         = "device_id"
+	columnAutoProvision    = "auto_provision"
+	columnInstallation     = "plugin_installation_id"
+	columnProfileID        = "profile_id"
+	columnBaseURL          = "base_url"
+	columnConfigCiphertext = "config_ciphertext"
+	columnPluginConfig     = "plugin_config"
+	columnAPIKeyRef        = "api_key_ref" //nolint:gosec // G101: a column name, not a credential
+	columnURL              = "url"
+	columnBorrowedFrom     = "request_integration_id"
 )
 
 // ownerCarried is the SQL condition, over the live row r, that the account
@@ -401,17 +402,6 @@ var secretTables = []secretTable{
 		key: "provider_name", fromLive: []string{"api_key", "username", paramPassword, "extra_config"},
 		cleared: map[string]string{"api_key": "''", paramPassword: "''", "extra_config": "'{}'"}, off: columnEnabled,
 		describe: `format('subtitle provider %L', t.provider_name)`,
-	}},
-	// The built-in scheduled source has no address and is on every server,
-	// so it is always taken from the live row.
-	{name: "tv_sources", handling: secretScrubbed, why: "TV sources' addresses and request headers", scrub: &scrubSpec{
-		key: "id", fromLive: []string{columnConfigCiphertext, "config_generation", "device_id"},
-		cleared: map[string]string{columnConfigCiphertext: "''", "device_id": "''"}, off: columnEnabled,
-		describe: `format('TV source %s %L', t.id, t.name)`,
-	}},
-	{name: "tv_epg_sources", handling: secretScrubbed, why: "TV guide sources' addresses and request headers", scrub: &scrubSpec{
-		key: "id", fromLive: []string{columnConfigCiphertext, "config_generation"}, cleared: map[string]string{columnConfigCiphertext: "''"}, off: columnEnabled,
-		describe: `format('TV guide source %s %L', t.id, t.name)`,
 	}},
 	{name: "autoscan_connections", handling: secretScrubbed, why: "autoscan targets' API keys", scrub: &scrubSpec{
 		key: "id", fromLive: []string{columnBaseURL, columnAPIKeyRef}, cleared: map[string]string{columnAPIKeyRef: "''"},

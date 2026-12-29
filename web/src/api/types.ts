@@ -859,6 +859,26 @@ export interface AudiobookGroup {
 }
 
 // Item Detail
+export interface VersionSourceMismatch {
+  served_bytes: number;
+  declared_bytes: number;
+}
+
+/**
+ * Whether this client can play a version, as the server's planner decided with
+ * the client's own capability block. `playable: false` is a terminal the start
+ * would repeat, so a picker must not offer the row; an absent verdict means
+ * unknown and keeps the row selectable.
+ */
+export interface VersionPlayability {
+  playable: boolean;
+  /** The start path's terminal reason when playable is false, for example
+   * `hdr_transcode_unsupported`. */
+  reason?: string;
+  /** The start path's user-facing terminal message when playable is false. */
+  message?: string;
+}
+
 export interface FileVersion {
   file_id: number;
   file_name?: string;

@@ -40,6 +40,10 @@ type Profile struct {
 	// even when its account may request. Stored as a block, not an allow, so
 	// the zero value of a profile built anywhere keeps today's behavior.
 	RequestsBlocked bool
+	// ExcludedTags are custom tags the profile may not see: a movie or series
+	// carrying one is hidden from it (see access.MaturityLimits.ExcludedTags).
+	// Stored as normalized by access.NormalizeTags; empty means none.
+	ExcludedTags []string
 	// SyncID is the profile's shared ID: a lower-case UUID that is the same
 	// for this profile on every server its person uses; "" when it has none.
 	SyncID string
