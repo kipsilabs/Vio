@@ -166,6 +166,77 @@ func (r *Repository) CountByUserSince(ctx context.Context, userID int, since tim
 }
 
 // UpdateStatus sets the status and optionally the bytes_sent and completed_at fields.
+// concurrentSlotPredicate matches the download rows that count toward an
+// account's concurrent limit: an entry whose file is being prepared, and an
+// account-level row that waits to be sent. A file that is being sent counts as
+// a transfer (download_transfers), whatever its row says.
+const concurrentSlotPredicate = `(status = 'preparing' OR ` + awaitsSendingPredicate + `)`
+
+// awaitsSendingPredicate matches the rows of those that hold a place among the
+// files being sent. A file being prepared holds none there: otherwise files
+// that take an hour to prepare would keep a finished one from being fetched.
+const awaitsSendingPredicate = `(device_id IS NULL AND status = 'queued')`
+
+// paidDownloadPredicate matches the registered downloads that spend the period
+// quota since $2.
+const paidDownloadPredicate = `created_at >= $2 AND status NOT IN ('cancelled', 'failed')`
+
+// rowQuerier is a pool, or a transaction whose own writes must be counted.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// CountActiveByUser returns how many slots of the concurrent limit a user
+// holds, leaving out the downloads named in except.
+func (r *Repository) CountActiveByUser(ctx context.Context, userID int, except ...string) (int, error) {
+	return countActive(ctx, r.pool, userID, concurrentSlotPredicate, except, except)
+}
+
+// countActive counts the files being sent (download_transfers), except those
+// of the downloads exceptSent, and the download rows that slotPredicate says hold
+// a slot of their own, except exceptRows. A row whose file is being sent counts once.
+// In a transaction, now() would still count a transfer that ended since it began.
+func countActive(ctx context.Context, q rowQuerier, userID int, slotPredicate string, exceptRows, exceptSent []string) (int, error) {
+	var count int
+	err := q.QueryRow(ctx,
+		`SELECT (SELECT COUNT(*) FROM downloads d WHERE user_id = $1 AND `+slotPredicate+`
+		     AND id <> ALL($2::text[])
+		     AND NOT EXISTS (SELECT 1 FROM download_transfers t WHERE t.user_id = $1 AND t.download_id = d.id AND t.expires_at > statement_timestamp()))
+		   + (SELECT COUNT(*) FROM download_transfers WHERE user_id = $1 AND expires_at > statement_timestamp()
+		     AND (download_id = '' OR download_id <> ALL($3::text[])))`,
+		// Never nil: a NULL array would match no row.
+		userID, append([]string{}, exceptRows...), append([]string{}, exceptSent...),
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting active downloads: %w", err)
+	}
+	return count, nil
+}
+
+// CountByUserSince returns how much of the period quota a user has spent since
+// the given time. Canceled and failed downloads are excluded so transient
+// failures don't consume quota.
+func (r *Repository) CountByUserSince(ctx context.Context, userID int, since time.Time) (int, error) {
+	return countSince(ctx, r.pool, userID, since)
+}
+
+// countSince counts registered downloads, and the files that were sent and no
+// counted registration pays for.
+func countSince(ctx context.Context, q rowQuerier, userID int, since time.Time) (int, error) {
+	var count int
+	err := q.QueryRow(ctx,
+		`SELECT (SELECT COUNT(*) FROM downloads WHERE user_id = $1 AND `+paidDownloadPredicate+`)
+		   + (SELECT COUNT(DISTINCT media_file_id) FROM download_transfers t WHERE user_id = $1 AND charged_at >= $2
+		     AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.user_id = $1 AND d.media_file_id = t.media_file_id AND `+paidDownloadPredicate+`))`,
+		userID, since,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting downloads in period: %w", err)
+	}
+	return count, nil
+}
+
+// UpdateStatus sets the status and optionally the bytes_sent and completed_at fields.
 func (r *Repository) UpdateStatus(ctx context.Context, id, status string, bytesSent int64, completedAt *time.Time) error {
 	tag, err := r.pool.Exec(ctx,
 		`UPDATE downloads SET status = $1, bytes_sent = $2, completed_at = $3, updated_at = now() WHERE id = $4`,
