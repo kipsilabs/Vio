@@ -155,20 +155,26 @@ type ProfileCreateRequest struct {
 	MaxAdvisoryAge int `json:"-"`
 	// RequireAdvisoryAge hides titles with no advisory age. v2-only, like
 	// MaxAdvisoryAge.
-	RequireAdvisoryAge         bool   `json:"-"`
-	QualityPreference          string `json:"quality_preference,omitempty"`
-	Language                   string `json:"language,omitempty"`
-	PreferredMetadataLanguage  string `json:"preferred_metadata_language,omitempty"`
-	SubtitleLanguage           string `json:"subtitle_language,omitempty"`
-	SubtitleMode               string `json:"subtitle_mode,omitempty"`
-	AutoSkipIntro              bool   `json:"auto_skip_intro"`
-	AutoSkipCredits            bool   `json:"auto_skip_credits"`
-	AutoSkipRecap              bool   `json:"auto_skip_recap"`
-	AutoPlayNextPreview        bool   `json:"auto_play_next_preview"`
-	ShowForcedSubtitles        *bool  `json:"show_forced_subtitles,omitempty"`
-	LibraryRestrictionsEnabled bool   `json:"library_restrictions_enabled"`
-	AllowedLibraryIDs          []int  `json:"allowed_library_ids"`
-	MaxPlaybackQuality         string `json:"max_playback_quality"`
+	RequireAdvisoryAge bool `json:"-"`
+	// RequestsBlocked keeps the profile out of requests and request
+	// discovery. v2-only (json:"-"); v2 carries it as requests_allowed.
+	RequestsBlocked bool `json:"-"`
+	// ExcludedTags are custom tags the profile may not see. v2-only
+	// (json:"-").
+	ExcludedTags               []string `json:"-"`
+	QualityPreference          string   `json:"quality_preference,omitempty"`
+	Language                   string   `json:"language,omitempty"`
+	PreferredMetadataLanguage  string   `json:"preferred_metadata_language,omitempty"`
+	SubtitleLanguage           string   `json:"subtitle_language,omitempty"`
+	SubtitleMode               string   `json:"subtitle_mode,omitempty"`
+	AutoSkipIntro              bool     `json:"auto_skip_intro"`
+	AutoSkipCredits            bool     `json:"auto_skip_credits"`
+	AutoSkipRecap              bool     `json:"auto_skip_recap"`
+	AutoPlayNextPreview        bool     `json:"auto_play_next_preview"`
+	ShowForcedSubtitles        *bool    `json:"show_forced_subtitles,omitempty"`
+	LibraryRestrictionsEnabled bool     `json:"library_restrictions_enabled"`
+	AllowedLibraryIDs          []int    `json:"allowed_library_ids"`
+	MaxPlaybackQuality         string   `json:"max_playback_quality"`
 }
 
 type ProfileUpdateRequest struct {
@@ -182,21 +188,24 @@ type ProfileUpdateRequest struct {
 	// it (json:"-").
 	MaxAdvisoryAge *int `json:"-"`
 	// RequireAdvisoryAge: nil leaves it untouched. v2-only (json:"-").
-	RequireAdvisoryAge         *bool   `json:"-"`
-	RequestsBlocked            *bool   `json:"requests_blocked,omitempty"`
-	QualityPreference          *string `json:"quality_preference,omitempty"`
-	Language                   *string `json:"language,omitempty"`
-	PreferredMetadataLanguage  *string `json:"preferred_metadata_language,omitempty"`
-	SubtitleLanguage           *string `json:"subtitle_language,omitempty"`
-	SubtitleMode               *string `json:"subtitle_mode,omitempty"`
-	AutoSkipIntro              *bool   `json:"auto_skip_intro,omitempty"`
-	AutoSkipCredits            *bool   `json:"auto_skip_credits,omitempty"`
-	AutoSkipRecap              *bool   `json:"auto_skip_recap,omitempty"`
-	AutoPlayNextPreview        *bool   `json:"auto_play_next_preview,omitempty"`
-	ShowForcedSubtitles        *bool   `json:"show_forced_subtitles,omitempty"`
-	LibraryRestrictionsEnabled *bool   `json:"library_restrictions_enabled,omitempty"`
-	AllowedLibraryIDs          *[]int  `json:"allowed_library_ids,omitempty"`
-	MaxPlaybackQuality         *string `json:"max_playback_quality,omitempty"`
+	RequireAdvisoryAge *bool `json:"-"`
+	RequestsBlocked    *bool `json:"requests_blocked,omitempty"`
+	// ExcludedTags: nil leaves them untouched, and an empty list clears them.
+	// v2-only (json:"-").
+	ExcludedTags               *[]string `json:"-"`
+	QualityPreference          *string   `json:"quality_preference,omitempty"`
+	Language                   *string   `json:"language,omitempty"`
+	PreferredMetadataLanguage  *string   `json:"preferred_metadata_language,omitempty"`
+	SubtitleLanguage           *string   `json:"subtitle_language,omitempty"`
+	SubtitleMode               *string   `json:"subtitle_mode,omitempty"`
+	AutoSkipIntro              *bool     `json:"auto_skip_intro,omitempty"`
+	AutoSkipCredits            *bool     `json:"auto_skip_credits,omitempty"`
+	AutoSkipRecap              *bool     `json:"auto_skip_recap,omitempty"`
+	AutoPlayNextPreview        *bool     `json:"auto_play_next_preview,omitempty"`
+	ShowForcedSubtitles        *bool     `json:"show_forced_subtitles,omitempty"`
+	LibraryRestrictionsEnabled *bool     `json:"library_restrictions_enabled,omitempty"`
+	AllowedLibraryIDs          *[]int    `json:"allowed_library_ids,omitempty"`
+	MaxPlaybackQuality         *string   `json:"max_playback_quality,omitempty"`
 }
 
 type verifyPINRequest struct {
@@ -217,22 +226,26 @@ type ProfileView struct {
 	// so only v2 emits it (json:"-").
 	MaxAdvisoryAge int `json:"-"`
 	// RequireAdvisoryAge hides titles with no advisory age. v2-only (json:"-").
-	RequireAdvisoryAge         bool   `json:"-"`
-	QualityPreference          string `json:"quality_preference,omitempty"`
-	Language                   string `json:"language,omitempty"`
-	PreferredMetadataLanguage  string `json:"preferred_metadata_language,omitempty"`
-	SubtitleLanguage           string `json:"subtitle_language,omitempty"`
-	SubtitleMode               string `json:"subtitle_mode,omitempty"`
-	AutoSkipIntro              bool   `json:"auto_skip_intro"`
-	AutoSkipCredits            bool   `json:"auto_skip_credits"`
-	AutoSkipRecap              bool   `json:"auto_skip_recap"`
-	AutoPlayNextPreview        bool   `json:"auto_play_next_preview"`
-	ShowForcedSubtitles        bool   `json:"show_forced_subtitles"`
-	LibraryRestrictionsEnabled bool   `json:"library_restrictions_enabled"`
-	AllowedLibraryIDs          []int  `json:"allowed_library_ids"`
-	MaxPlaybackQuality         string `json:"max_playback_quality"`
-	CreatedAt                  string `json:"created_at"`
-	UpdatedAt                  string `json:"updated_at"`
+	// RequestsBlocked keeps the profile out of requests. v2-only (json:"-").
+	RequestsBlocked bool `json:"-"`
+	// ExcludedTags are custom tags the profile may not see. v2-only (json:"-").
+	ExcludedTags               []string `json:"-"`
+	RequireAdvisoryAge         bool     `json:"-"`
+	QualityPreference          string   `json:"quality_preference,omitempty"`
+	Language                   string   `json:"language,omitempty"`
+	PreferredMetadataLanguage  string   `json:"preferred_metadata_language,omitempty"`
+	SubtitleLanguage           string   `json:"subtitle_language,omitempty"`
+	SubtitleMode               string   `json:"subtitle_mode,omitempty"`
+	AutoSkipIntro              bool     `json:"auto_skip_intro"`
+	AutoSkipCredits            bool     `json:"auto_skip_credits"`
+	AutoSkipRecap              bool     `json:"auto_skip_recap"`
+	AutoPlayNextPreview        bool     `json:"auto_play_next_preview"`
+	ShowForcedSubtitles        bool     `json:"show_forced_subtitles"`
+	LibraryRestrictionsEnabled bool     `json:"library_restrictions_enabled"`
+	AllowedLibraryIDs          []int    `json:"allowed_library_ids"`
+	MaxPlaybackQuality         string   `json:"max_playback_quality"`
+	CreatedAt                  string   `json:"created_at"`
+	UpdatedAt                  string   `json:"updated_at"`
 }
 
 // ProfileListView is the v1 GET /profiles response.
@@ -323,6 +336,18 @@ func invalidAdvisoryAgeLimit() *APIError {
 		"max_advisory_age must be between %d and %d", access.MinAdvisoryAgeLimit, access.MaxAdvisoryAgeLimit))
 }
 
+// normalizeTagsField normalizes custom tags for storage
+// (access.NormalizeTags), refusing a list past the tag bounds as an error on
+// field.
+func normalizeTagsField(field string, tags []string) ([]string, *APIError) {
+	normalized := access.NormalizeTags(tags)
+	if !access.TagsWithinBounds(normalized) {
+		return nil, fieldError(field, fmt.Sprintf(
+			"%s holds at most %d tags of at most %d characters", field, access.MaxCustomTags, access.MaxCustomTagLength))
+	}
+	return normalized, nil
+}
+
 // isAllowedSelfServiceProfileUpdate reports whether a non-admin update request
 // only touches fields the user is allowed to change on their own profiles.
 // Admin-only fields (access policy: library restrictions, content rating,
@@ -334,6 +359,8 @@ func isAllowedSelfServiceProfileUpdate(req ProfileUpdateRequest) bool {
 		req.MaxContentRating == nil &&
 		req.MaxAdvisoryAge == nil &&
 		req.RequireAdvisoryAge == nil &&
+		req.RequestsBlocked == nil &&
+		req.ExcludedTags == nil &&
 		req.LibraryRestrictionsEnabled == nil &&
 		req.AllowedLibraryIDs == nil &&
 		req.MaxPlaybackQuality == nil
@@ -530,6 +557,10 @@ func (h *ProfileHandler) CreateProfile(ctx context.Context, cmd ProfileCreateCom
 	if req.MaxAdvisoryAge != 0 && !access.ValidAdvisoryAgeLimit(req.MaxAdvisoryAge) {
 		return none, invalidAdvisoryAgeLimit()
 	}
+	excludedTags, apiErr := normalizeTagsField("excluded_tags", req.ExcludedTags)
+	if apiErr != nil {
+		return none, apiErr
+	}
 
 	// Planned before anything is written: a preference value the canonical
 	// store would refuse must fail the request while it is still a no-op.
@@ -630,6 +661,8 @@ func (h *ProfileHandler) CreateProfile(ctx context.Context, cmd ProfileCreateCom
 		MaxContentRating:           req.MaxContentRating,
 		MaxAdvisoryAge:             req.MaxAdvisoryAge,
 		RequireAdvisoryAge:         req.RequireAdvisoryAge,
+		RequestsBlocked:            req.RequestsBlocked,
+		ExcludedTags:               excludedTags,
 		QualityPreference:          req.QualityPreference,
 		Language:                   req.Language,
 		PreferredMetadataLanguage:  req.PreferredMetadataLanguage,
@@ -834,6 +867,8 @@ func (h *ProfileHandler) UpdateProfile(ctx context.Context, cmd ProfileUpdateCom
 		MaxContentRating:           req.MaxContentRating,
 		MaxAdvisoryAge:             req.MaxAdvisoryAge,
 		RequireAdvisoryAge:         req.RequireAdvisoryAge,
+		RequestsBlocked:            req.RequestsBlocked,
+		ExcludedTags:               req.ExcludedTags,
 		QualityPreference:          req.QualityPreference,
 		Language:                   req.Language,
 		PreferredMetadataLanguage:  req.PreferredMetadataLanguage,
@@ -1296,6 +1331,8 @@ func (h *ProfileHandler) profileResponseWith(
 		MaxContentRating:           p.MaxContentRating,
 		MaxAdvisoryAge:             p.MaxAdvisoryAge,
 		RequireAdvisoryAge:         p.RequireAdvisoryAge,
+		RequestsBlocked:            p.RequestsBlocked,
+		ExcludedTags:               p.ExcludedTags,
 		QualityPreference:          p.QualityPreference,
 		Language:                   prefs.AudioLanguage,
 		PreferredMetadataLanguage:  prefs.MetadataLanguage,

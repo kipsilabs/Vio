@@ -316,6 +316,7 @@ func updateProfile(
 		u.MaxAdvisoryAge != nil ||
 		u.RequireAdvisoryAge != nil ||
 		u.RequestsBlocked != nil ||
+		u.ExcludedTags != nil ||
 		u.LibraryRestrictionsEnabled != nil ||
 		u.AllowedLibraryIDs != nil ||
 		u.MaxPlaybackQuality != nil
@@ -359,6 +360,9 @@ func updateProfile(
 	}
 	if u.RequestsBlocked != nil {
 		addArg("requests_blocked", *u.RequestsBlocked)
+	}
+	if u.ExcludedTags != nil {
+		addArg("excluded_tags", *u.ExcludedTags)
 	}
 	if u.QualityPreference != nil {
 		addArg("quality_preference", *u.QualityPreference)

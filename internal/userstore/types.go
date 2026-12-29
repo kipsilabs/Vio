@@ -139,7 +139,9 @@ type UpdateProfileInput struct {
 	// RequireAdvisoryAge: nil leaves it untouched.
 	RequireAdvisoryAge *bool
 	// RequestsBlocked: nil leaves it untouched.
-	RequestsBlocked            *bool
+	RequestsBlocked *bool
+	// ExcludedTags: nil leaves them untouched, empty clears them.
+	ExcludedTags               *[]string
 	QualityPreference          *string
 	Language                   *string
 	PreferredMetadataLanguage  *string
