@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
+	"github.com/Silo-Server/silo-server/internal/clientmetadata"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/settingskeys"
@@ -47,12 +48,16 @@ const (
 	deviceNameHeader     = "X-Vio-Device-Name"
 	devicePlatformHeader = "X-Vio-Device-Platform"
 	clientFamilyHeader   = "X-Vio-Client-Family"
+	clientVersionHeader  = "X-Vio-Client-Version"
+	clientBuildHeader    = "X-Vio-Client-Build"
 	// legacyDeviceIDHeader etc. are the pre-rebrand spellings, accepted on
 	// ingest only and never emitted.
 	legacyDeviceIDHeader       = "X-Silo-Device-Id"
 	legacyDeviceNameHeader     = "X-Silo-Device-Name"
 	legacyDevicePlatformHeader = "X-Silo-Device-Platform"
 	legacyClientFamilyHeader   = "X-Silo-Client-Family"
+	legacyClientVersionHeader  = "X-Silo-Client-Version"
+	legacyClientBuildHeader    = "X-Silo-Client-Build"
 )
 
 // ServerSettingReader reads individual keys from the server_settings table.
@@ -522,7 +527,12 @@ func validateDeviceSettingTarget(cmd *DeviceSettingCommand) error {
 // DeviceMetadataFromHeaders reads the device headers the v1 routes read, with
 // the same clamps. The X-Vio-* spellings win; legacy X-Silo-* accepted.
 func DeviceMetadataFromHeaders(h http.Header) DeviceMetadata {
-	return NewDeviceMetadata(headerValue(h, deviceIDHeader, legacyDeviceIDHeader), headerValue(h, deviceNameHeader, legacyDeviceNameHeader), headerValue(h, devicePlatformHeader, legacyDevicePlatformHeader))
+	device := NewDeviceMetadata(headerValue(h, deviceIDHeader, legacyDeviceIDHeader), headerValue(h, deviceNameHeader, legacyDeviceNameHeader), headerValue(h, devicePlatformHeader, legacyDevicePlatformHeader))
+	device.ClientVersion = clientmetadata.Normalize(headerValue(h, clientVersionHeader, legacyClientVersionHeader), clientmetadata.Version)
+	if device.ClientVersion != "" {
+		device.ClientBuild = clientmetadata.Normalize(headerValue(h, clientBuildHeader, legacyClientBuildHeader), clientmetadata.Build)
+	}
+	return device
 }
 
 func headerValue(h http.Header, name, legacy string) string {
@@ -883,6 +893,10 @@ type DeviceMetadata struct {
 	DeviceID       string
 	DeviceName     string
 	DevicePlatform string
+	// ClientVersion and ClientBuild are the app version and build the
+	// device reported, empty when it reported none.
+	ClientVersion string
+	ClientBuild   string
 }
 
 func activeProfileIDFromRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
