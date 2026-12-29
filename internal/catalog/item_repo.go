@@ -4143,3 +4143,66 @@ func (r *ItemRepository) ReconcileReleasedCollectionVirtualEpisodes(ctx context.
 // virtual ownership freshness, so claim updates cannot reset retry fairness.
 // This is used by reconciliation to record durable failure progress that survives
 // collection membership replacements and avoids batch starvation.
+	ErrCollectionItemNotMember = errors.New("item is not in this collection")
+	ErrIncompatibleLibrary     = errors.New("collection has no compatible target library")
+	ErrVirtualPlaybackDisabled = errors.New("collection does not have virtual playback enabled")
+	ErrProviderUnavailable     = errors.New("virtual playback provider unavailable")
+)
+
+// MaterializeResult contains item and file counts resulting from materialization.
+type MaterializeResult struct {
+	ContentID            string `json:"content_id"`
+	MediaType            string `json:"media_type"`
+	FilesCreated         int    `json:"files_created"`
+	FilesExisting        int    `json:"files_existing"`
+	EpisodesMaterialized int    `json:"episodes_materialized"`
+}
+
+// VirtualPurgeOptions filters an administrative virtual-item purge. Zero
+// values mean "no filter".
+type VirtualPurgeOptions struct {
+	LibraryID      int
+	InstallationID int
+	DryRun         bool
+}
+
+// VirtualPurgeResult reports what one purge pass removed. StateRowsDeleted
+// counts per-user consumption rows (watch progress, history, favorites,
+// ratings, watchlist, hidden-history bookkeeping), metadata-debt and
+// plugin stream-metadata rows, and orphaned episode/season metadata whose
+// content no longer exists.
+// CollectionsPruned counts dangling collection links removed plus distinct
+// recommendation cache rows affected (malformed rows evicted, pre-existing
+// empty rows removed, rows pruned). Each affected row counts exactly once
+// on the statement that removes or rewrites it; rows the prune empties are
+// counted once on update and removed without an additional count.
+//
+// Dry-run previews FilesDeleted and ItemsDeleted only; the state and
+// collection sweeps are commit-time cleanup and are reported as zero in
+// dry-run results (not estimated).
+type VirtualPurgeResult struct {
+	FilesDeleted      int64
+	ItemsDeleted      int64
+	StateRowsDeleted  int64
+	CollectionsPruned int64
+	// PurgeRevision is the shared catalog_purge_revision value committed by
+	// this purge (0 on dry-run, which changes nothing). Callers carry it on
+	// the fan-out event so other replicas can reconcile by revision.
+	PurgeRevision int64
+}
+
+// PurgeVirtualPlaybackItems removes zero-storage virtual files and any
+// catalog items that no longer have a physical or virtual file. Filters are
+// optional and make administrative cleanup safe to scope.
+func (r *ItemRepository) PurgeVirtualPlaybackItems(ctx context.Context, opts VirtualPurgeOptions) (VirtualPurgeResult, error) {
+	var result VirtualPurgeResult
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		result, err = r.purgeVirtualPlaybackItemsOnce(ctx, opts)
+		if err == nil || !isPGTransient(err) {
+			return result, err
+		}
+		time.Sleep(time.Duration(200*(attempt+1)) * time.Millisecond)
+	}
+	return result, err
+}

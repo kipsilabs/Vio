@@ -215,7 +215,7 @@ func setDefaults() *configRaw {
 			MaxConcurrentScoped:    2,
 			RealtimeMonitoring:     true,
 		},
-		Artwork: ArtworkConfig{StorageBackend: artworkBackendAuto, LocalPath: "/var/lib/silo/artwork"},
+		Artwork: ArtworkConfig{StorageBackend: ArtworkBackendAuto, LocalPath: "/var/lib/silo/artwork"},
 		Matcher: MatcherConfig{
 			Workers:                 8,
 			BatchSize:               500,
@@ -337,16 +337,17 @@ type ScannerConfig struct {
 
 // MatcherConfig holds metadata matching settings.
 type MatcherConfig struct {
-	Workers                 int
-	BatchSize               int
-	EnableTVSeriesRootQueue bool
+	Workers                        int
+	BatchSize                      int
+	EnableTVSeriesRootQueue        bool
+	EnableTVSeriesGroupQueueLegacy bool
 }
 
 // TVSeriesRootQueueEnabled reports whether TV series root matching is on.
 // The legacy group-queue setting folds into the root queue at load time
 // (see db_loader.go), so the field is authoritative.
 func (c MatcherConfig) TVSeriesRootQueueEnabled() bool {
-	return c.EnableTVSeriesRootQueue
+	return c.EnableTVSeriesRootQueue || c.EnableTVSeriesGroupQueueLegacy
 }
 
 // PlaybackConfig holds transcoding and playback settings.
@@ -355,6 +356,12 @@ type PlaybackConfig struct {
 	TranscodeDir            string
 	SegmentRetentionSeconds int
 	HWAccel                 string
+	// SoftwareFallback is the fork's flag that lets a hardware transcode start
+	// fall back to software when the hardware encoder fails.
+	SoftwareFallback string
+	// MaxVirtualFailoverAttempts bounds how many alternate virtual sources a
+	// start may rotate through before it fails.
+	MaxVirtualFailoverAttempts int
 	// HWDevice is the GPU render device for hardware transcodes. A single
 	// path pins every GPU workload to that device; a comma-separated list
 	// (e.g. "/dev/dri/renderD128,/dev/dri/renderD129") balances workloads
