@@ -6484,3 +6484,239 @@ func (r *ItemRepository) MaterializeVirtualPlaybackItemWithVariants(ctx context.
 	}
 	return created, nil
 }
+
+func (r *ItemRepository) CollectionItemNeedsVirtualMaterialization(ctx context.Context, collectionID, contentID string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("item repository is not configured")
+	}
+	var needs bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT (
+			NOT EXISTS (
+				SELECT 1 FROM media_files mf
+				WHERE mf.content_id = $1
+				  AND COALESCE(mf.container, '') <> 'virtual'
+				  AND mf.file_path NOT LIKE 'virtual://%'
+			)
+			AND (
+				NOT EXISTS (
+					SELECT 1 FROM media_files mf
+					JOIN media_folders f ON f.id = mf.media_folder_id AND f.enabled IS NOT FALSE
+					WHERE mf.content_id = $1
+					  AND mf.episode_id IS NULL
+					  AND mf.container = 'virtual'
+					  AND mf.virtual_owner_installation_id IS NOT NULL
+					  AND (
+					      f.id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $2)
+					      OR f.id IN (SELECT library_id FROM library_collections WHERE id = $2)
+					  )
+				)
+				OR NOT EXISTS (
+					SELECT 1 FROM virtual_media_source_claims sc
+					WHERE sc.content_id = $1
+					  AND sc.source_key = ('collection:' || $2)
+					  AND (
+					      sc.media_folder_id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $2)
+					      OR sc.media_folder_id IN (SELECT library_id FROM library_collections WHERE id = $2)
+					  )
+				)
+				OR NOT EXISTS (
+					SELECT 1 FROM virtual_media_file_source_claims fc
+					JOIN media_files mf ON mf.content_id = fc.content_id
+					                     AND mf.media_folder_id = fc.media_folder_id
+					                     AND mf.file_path = fc.file_path
+					                     AND mf.episode_id IS NULL
+					WHERE fc.content_id = $1
+					  AND fc.source_key = ('collection:' || $2)
+					  AND (
+					      fc.media_folder_id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $2)
+					      OR fc.media_folder_id IN (SELECT library_id FROM library_collections WHERE id = $2)
+					  )
+				)
+				OR (
+					EXISTS (
+						SELECT 1 FROM media_items mi
+						WHERE mi.content_id = $1 AND mi.type = 'series'
+					)
+					AND EXISTS (
+						SELECT 1 FROM episodes ep
+						WHERE ep.series_id = $1
+						  AND ep.season_number > 0
+						  AND ep.episode_number > 0
+						  AND verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') <= statement_timestamp()
+						  AND (
+							NOT EXISTS (
+								SELECT 1 FROM media_files mf
+								JOIN media_folders f ON f.id = mf.media_folder_id AND f.enabled IS NOT FALSE
+								WHERE mf.episode_id = ep.content_id
+								  AND mf.container = 'virtual'
+								  AND mf.virtual_owner_installation_id IS NOT NULL
+								  AND (
+								      f.id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $2)
+								      OR f.id IN (SELECT library_id FROM library_collections WHERE id = $2)
+								  )
+							)
+							OR NOT EXISTS (
+								SELECT 1 FROM virtual_media_file_source_claims fc
+								WHERE fc.content_id = $1
+								  AND fc.source_key = ('collection:' || $2)
+								  AND (
+								      fc.media_folder_id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $2)
+								      OR fc.media_folder_id IN (SELECT library_id FROM library_collections WHERE id = $2)
+								  )
+								  AND fc.file_path LIKE ('virtual://series/%/' || ep.season_number || '/' || ep.episode_number || '%')
+							)
+						  )
+					)
+				)
+			)
+		)`, contentID, collectionID).Scan(&needs)
+	if err != nil {
+		return false, fmt.Errorf("check if collection item needs virtual materialization: %w", err)
+	}
+	return needs, nil
+}
+
+// CleanupUnreferencedCollectionVirtualItems releases only the claims owned by
+// collectionID. Keeping the owner in the call prevents one failed sync from
+// removing another collection's uncommitted work for the same catalog item.
+func (r *ItemRepository) CleanupUnreferencedCollectionVirtualItems(ctx context.Context, collectionID string, candidateIDs []string) (int64, error) {
+	if r == nil || r.pool == nil || strings.TrimSpace(collectionID) == "" || len(candidateIDs) == 0 {
+		return 0, nil
+	}
+	collectionSourceKey := "collection:" + strings.TrimSpace(collectionID)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin failed collection cleanup: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize with concurrent ReplaceItems/RemoveItem/Delete for this
+	// collection so a racing acceptance is either visible (and preserved) or
+	// ordered after this cleanup.
+	if _, err := tx.Exec(ctx, `SELECT id FROM library_collections WHERE id=$1 FOR UPDATE`, strings.TrimSpace(collectionID)); err != nil {
+		return 0, fmt.Errorf("lock collection for failed sync cleanup: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE IF NOT EXISTS affected_collection_virtual_items(
+			content_id text PRIMARY KEY
+		) ON COMMIT DROP`); err != nil {
+		return 0, fmt.Errorf("create failed cleanup ownership set: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO affected_collection_virtual_items(content_id)
+		SELECT DISTINCT unnest($1::text[])
+		ON CONFLICT DO NOTHING`, candidateIDs); err != nil {
+		return 0, fmt.Errorf("capture failed cleanup ownership set: %w", err)
+	}
+	// Release any collection claims for candidate items that have no surviving membership in that collection
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_file_source_claims claim
+		WHERE claim.content_id = ANY($1::text[])
+		  AND claim.source_key = $2
+		  AND NOT EXISTS (
+		      SELECT 1 FROM library_collection_items lci
+		      WHERE lci.media_item_id = claim.content_id
+		        AND lci.collection_id = $3
+		  )`, candidateIDs, collectionSourceKey, collectionID); err != nil {
+		return 0, fmt.Errorf("remove unreferenced collection file claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_source_claims claim
+		WHERE claim.content_id = ANY($1::text[])
+		  AND claim.source_key = $2
+		  AND NOT EXISTS (
+		      SELECT 1 FROM library_collection_items lci
+		      WHERE lci.media_item_id = claim.content_id
+		        AND lci.collection_id = $3
+		  )`, candidateIDs, collectionSourceKey, collectionID); err != nil {
+		return 0, fmt.Errorf("remove unreferenced collection source claims: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE failed_collection_virtual_folders ON COMMIT DROP AS
+		WITH removed AS (
+			DELETE FROM media_files mf
+			WHERE mf.content_id = ANY($1::text[])
+			  AND mf.container = 'virtual'
+			  AND mf.probe_source = 'virtual_collection'
+			  AND NOT EXISTS (
+			      SELECT 1 FROM virtual_media_file_source_claims claim
+			      WHERE claim.plugin_installation_id = mf.virtual_owner_installation_id
+			        AND claim.content_id = mf.content_id
+			        AND claim.media_folder_id = mf.media_folder_id
+			        AND claim.file_path = mf.file_path
+			  )`+virtualFileRetentionGuard+`
+			RETURNING content_id, media_folder_id
+		)
+		SELECT DISTINCT content_id, media_folder_id FROM removed`, candidateIDs); err != nil {
+		return 0, fmt.Errorf("remove failed collection virtual files: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM media_item_libraries membership
+		USING failed_collection_virtual_folders removed
+		WHERE membership.content_id = removed.content_id
+		  AND membership.media_folder_id = removed.media_folder_id
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files remaining
+		      WHERE remaining.content_id = membership.content_id
+		        AND remaining.media_folder_id = membership.media_folder_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM library_collection_items collection_item
+		      JOIN library_collection_libraries collection_library
+		        ON collection_library.collection_id = collection_item.collection_id
+		      WHERE collection_item.media_item_id = membership.content_id
+		        AND collection_library.library_id = membership.media_folder_id
+		  )`); err != nil {
+		return 0, fmt.Errorf("remove failed collection library links: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM episode_libraries el
+		WHERE el.episode_id IN (SELECT content_id FROM episodes WHERE series_id = ANY($1::text[]))
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.episode_id = el.episode_id
+		        AND mf.media_folder_id = el.media_folder_id
+		  )`, candidateIDs); err != nil {
+		return 0, fmt.Errorf("clean unreferenced episode libraries: %w", err)
+	}
+	rows, err := tx.Query(ctx, `
+		DELETE FROM media_items mi
+		WHERE mi.content_id = ANY($1::text[])
+		  AND (mi.virtual_source = 'collection' OR left(mi.virtual_source, 11) = 'collection:')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM library_collection_items lci
+		      WHERE lci.media_item_id = mi.content_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.content_id = mi.content_id
+		        AND COALESCE(mf.container, '') <> 'virtual'
+		        AND mf.file_path NOT LIKE 'virtual://%'
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_source_claims claim
+		      WHERE claim.content_id = mi.content_id
+		  )`+virtualItemRetentionGuard+`
+		RETURNING mi.content_id`, candidateIDs)
+	if err != nil {
+		return 0, fmt.Errorf("clean up candidate collection items: %w", err)
+	}
+	deletedIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("collect candidate collection cleanup ids: %w", err)
+	}
+	// Reconcile after deletions so the orphan-item predicate above observes
+	// the pre-cleanup virtual_source compatibility value.
+	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
+		return 0, err
+	}
+	if err := EnqueueSearchIndexDeletes(ctx, tx, deletedIDs); err != nil {
+		return 0, fmt.Errorf("enqueue candidate collection search deletes: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit failed collection cleanup: %w", err)
+	}
+	return int64(len(deletedIDs)), nil
+}

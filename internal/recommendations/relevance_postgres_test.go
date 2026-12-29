@@ -656,7 +656,7 @@ func TestPersonalRowsOfferOnlyRecommendableMediaTypesPostgres(t *testing.T) { //
 	open := movies[45]
 	for i := range minSimilarUsersPeerAccounts {
 		peerID, peer := newTasteTestAccount(t, f.pool, fmt.Sprintf("%speer-%d-", f.prefix, i))
-		if err := f.repo.UpsertTasteProfile(ctx, peerID, peer, axisVector(axis, nil), map[string]int{"rated_5": 3}, "", time.Now()); err != nil {
+		if err := f.repo.UpsertTasteProfile(ctx, peerID, peer, axisVector(axis, nil), EmptyTasteTerms(), map[string]int{"rated_5": 3}, "", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		for _, item := range []string{books[2], books[6], open} {

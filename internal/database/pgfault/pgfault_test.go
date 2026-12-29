@@ -56,7 +56,7 @@ func TestTransient(t *testing.T) {
 		{"server unreachable", unreachable, true},
 		{"connection dropped mid-reply", io.ErrUnexpectedEOF, true},
 		{"connection dropped during TLS setup", closedInTLS, true},
-		{"connection already closed", pgconn.ErrConnClosed, true},
+		{"connection already closed", &pgconn.PgError{Code: "08003"}, true},
 		{"write reached a demoted primary", fmt.Errorf("save: %w", &pgconn.PgError{Code: "25006"}), true},
 		{"connection exception class", &pgconn.PgError{Code: "08006"}, true},
 

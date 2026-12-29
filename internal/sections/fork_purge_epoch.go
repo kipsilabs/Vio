@@ -103,3 +103,8 @@ func ResetResolvedListCacheForTestForPurge() {
 	editorialCandidateCacheEpoch.Store(0)
 	lastSeenPurgeRevision.Store(-1)
 }
+
+// ResolvedListPurgeEpochForTest returns the current purge epoch. Test-only.
+func ResolvedListPurgeEpochForTest() uint64 {
+	return editorialCandidateCacheEpoch.Load()
+}
