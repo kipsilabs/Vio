@@ -565,7 +565,7 @@ func (r *SeasonRepository) UpdateMetadata(ctx context.Context, contentID string,
 	if upd.changesLocks() {
 		var clause string
 		clause, args = upd.lockedFieldsClause(args, func(fields []int) []int {
-			return lockableFields(fields, seasonLockedColumns)
+			return lockableFields(fields, seasonLockedColumns, seasonArtworkLocks)
 		})
 		setClauses = append(setClauses, clause)
 		argIdx = len(args) + 1
