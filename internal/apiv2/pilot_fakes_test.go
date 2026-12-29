@@ -1221,6 +1221,8 @@ func fixtureDevices() fakeDevices {
 
 // fakeSessionService stands in for the login-session seam on
 // *handlers.AuthHandler.
+var fixtureAccountCreatedAt = time.Date(2025, 3, 14, 9, 26, 53, 589793000, time.UTC)
+
 type fakeSessionService struct {
 	// sessions overrides the default live-session set; pageCalls records
 	// every ListSessionsPage query.

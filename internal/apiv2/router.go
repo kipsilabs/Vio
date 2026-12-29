@@ -557,6 +557,9 @@ type Dependencies struct {
 	AdminAuthGroupMappings         AdminAuthGroupMappingService
 	AdminSubtitleJobs              AdminSubtitleJobReader
 	AdminSubtitleJobControl        AdminSubtitleJobControl
+	// DirectCoordination enrolls devices and serves their signaling streams;
+	// nil leaves those operations unconfigured.
+	DirectCoordination DirectCoordinationService
 	// AccountRateLimit spends an account's share of a rate-limit budget
 	// (the profile-set budget); nil spends nothing.
 	AccountRateLimit func(ctx context.Context, bucket string, accountID int) ratelimit.AllowResult

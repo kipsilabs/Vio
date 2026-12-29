@@ -91,6 +91,7 @@ type DirectConnectionsCapabilitiesOutput struct {
 }
 
 func registerDirectConnections(reg *Registry) {
+	registerDirectConnectionsCoordination(reg)
 	registerDirectConnectionPeers(reg)
 	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/direct-connections/capabilities", "getAdminDirectConnectionsCapabilities", "direct-connections", "Discover direct-connection readiness operations and service configuration, independently of probe health and the hidden setting."), Class: ClassActingAdmin, ServiceBacked: true}, func(context.Context, *CapabilityInput) (*DirectConnectionsCapabilitiesOutput, error) {
 		return &DirectConnectionsCapabilitiesOutput{Body: DirectConnectionsCapabilities{
