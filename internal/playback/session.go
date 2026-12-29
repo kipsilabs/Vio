@@ -837,6 +837,31 @@ const (
 	// client waits for its startup timeout before requesting a fallback.
 	StartupSessionGrace = 90 * time.Second
 
+	// PausedStreamSlotGrace is how long a paused session keeps holding one of
+	// its user's stream slots without activity. Clients report progress every
+	// 10 seconds while paused, but a browser throttles the timers of a hidden
+	// tab to about once a minute, so this outlasts that. A paused session quiet
+	// for longer has lost its player (a closed tab, a killed app): it frees the
+	// stream slot, while cleanup still keeps it for DefaultPausedSessionGrace so
+	// a returning client can resume (#243). Its transcode slot stays held until
+	// then, because its encoder does.
+	PausedStreamSlotGrace = 2 * time.Minute
+
+	// NoProgressSlotGrace is how long a session may go without playback
+	// progress (LastPlaybackAt) before it stops holding one of its user's
+	// stream slots, paused or not and native or Jellyfin alike (#666, #5497).
+	// Progress is media reaching its client or, for a play sent as one
+	// response, its position moving forward (TouchPosition). The session is
+	// not ended: it stays resumable, and counts again once it progresses.
+	NoProgressSlotGrace = 5 * time.Minute
+
+	// NoProgressSessionGrace is how long a session may go without playback
+	// progress before it ends, under the same terms, except a native session
+	// whose last report was a pause: the paused timeout decides that one
+	// (pausedLeftToTimeout). Progress on every server counts: see
+	// SharedProgressStore and SessionExpiryCandidate.
+	NoProgressSessionGrace = 30 * time.Minute
+
 	// remoteTransportIdleGrace is the floor on the idle windows for a session
 	// whose media is served by another node. See remoteTransportGrace: it must
 	// outlast a heartbeat gap on an otherwise healthy proxy stream, while still
