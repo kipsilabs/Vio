@@ -91,6 +91,18 @@ var TypeBackupUnauthenticated = ProblemType{"backup_unauthenticated", http.Statu
 // restart the API servers first.
 var TypeNodeDeploymentManaged = ProblemType{"node_deployment_managed", http.StatusConflict, "Node managed by deployment configuration"}
 
+// What a live TV session answers beside the shared types. A stream limit
+// names which limit in errors[0].code (livetv.LimitScope): source, server,
+// account, conversion_off, conversion_limit or conversion_too_slow.
+var (
+	TypeTVStreamLimitReached = ProblemType{"tv_stream_limit_reached", http.StatusConflict, "TV stream limit reached"}
+	TypeTVSessionEnded       = ProblemType{"tv_session_ended", http.StatusGone, "TV session ended"}
+	TypeTVUnsupportedSource  = ProblemType{"tv_unsupported_source", http.StatusUnprocessableEntity, "TV source unsupported"}
+	TypeTVEpochRetired       = ProblemType{"tv_epoch_retired", http.StatusGone, "TV epoch retired"}
+	TypeTVSourceRefused      = ProblemType{"tv_source_refused", http.StatusUnprocessableEntity, "TV source refused"}
+	TypeTVStreamStopped      = ProblemType{"tv_stream_stopped", http.StatusConflict, "TV stream stopped"}
+)
+
 // ProblemType is one entry of the shared problem catalog.
 type ProblemType struct {
 	// ID is the stable identifier and the final path segment of the type URI.
@@ -153,7 +165,7 @@ var (
 	TypeFileUnavailable                         = ProblemType{"file_unavailable", http.StatusNotFound, "File unavailable"}
 	TypeFileAccessDenied                        = ProblemType{"file_access_denied", http.StatusForbidden, "File access denied"}
 	TypeFormatUnavailable                       = ProblemType{"format_unavailable", http.StatusNotAcceptable, "Format unavailable"}
-	catalog                                     = []ProblemType{TypeRangeNotSatisfiable, TypeDeviceLoginExpired, TypeUnsupportedSource, TypeMalformedRequest, TypeInvalidCursor, TypeAuthenticationRequired, TypeInvalidToken, TypeSessionExpired, TypePermissionDenied, TypeProfileVerificationRequired, TypePushInstallationKeyMismatch, TypeNotFound, TypeMethodNotAllowed, TypeNotAcceptable, TypeRequestTimeout, TypeConflict, TypeIdempotencyConflict, TypeJobNotCancelable, TypeCapabilityDisabled, TypeCapabilityNotConfigured, TypePreconditionFailed, TypePayloadTooLarge, TypeUnsupportedMediaType, TypeValidationFailed, TypePreconditionRequired, TypeRateLimited, TypeInternalError, TypeCapabilityUnsupported, TypeDependencyUnavailable, TypeClientUpgradeRequired, TypeSyncResetRequired, TypeSnapshotRequestConflict, TypeProgressSnapshotTooLarge, TypePlaybackInstallationChanged, TypePlaybackSessionEnded, TypePlaybackProgressConflict, TypePasswordChangeRequired, TypeNotPermitted, TypeAccountRequired, TypeLocalLoginDisabled, TypeProviderPasswordExpired, TypeEmailInUse, TypeIdentityLinkedElsewhere, TypeProviderAlreadyEnabled, TypeBreakGlassRequired, TypeLastSignInMethod, TypeProviderUnavailable, TypeSubtitleSourceUnavailable, TypeSubtitlePageUnavailable, TypeInvalidGrant, TypeAccountDisabled, TypeLocalPasswordRequired, TypeAlreadyLinked, TypeTokenRefreshRequired, TypeNetworkIdentityRequired, TypePreparedFileExpired, TypeDeviceBindingMismatch, TypeRestoreSetChanged, TypeBackupUnauthenticated, TypeNodeDeploymentManaged, TypeUploadLimitReached}
+	catalog                                     = []ProblemType{TypeRangeNotSatisfiable, TypeDeviceLoginExpired, TypeUnsupportedSource, TypeMalformedRequest, TypeInvalidCursor, TypeAuthenticationRequired, TypeInvalidToken, TypeSessionExpired, TypePermissionDenied, TypeProfileVerificationRequired, TypePushInstallationKeyMismatch, TypeNotFound, TypeMethodNotAllowed, TypeNotAcceptable, TypeRequestTimeout, TypeConflict, TypeIdempotencyConflict, TypeJobNotCancelable, TypeCapabilityDisabled, TypeCapabilityNotConfigured, TypePreconditionFailed, TypePayloadTooLarge, TypeUnsupportedMediaType, TypeValidationFailed, TypePreconditionRequired, TypeRateLimited, TypeInternalError, TypeCapabilityUnsupported, TypeDependencyUnavailable, TypeClientUpgradeRequired, TypeSyncResetRequired, TypeSnapshotRequestConflict, TypeProgressSnapshotTooLarge, TypePlaybackInstallationChanged, TypePlaybackSessionEnded, TypePlaybackProgressConflict, TypePasswordChangeRequired, TypeNotPermitted, TypeAccountRequired, TypeLocalLoginDisabled, TypeProviderPasswordExpired, TypeEmailInUse, TypeIdentityLinkedElsewhere, TypeProviderAlreadyEnabled, TypeBreakGlassRequired, TypeLastSignInMethod, TypeProviderUnavailable, TypeSubtitleSourceUnavailable, TypeSubtitlePageUnavailable, TypeInvalidGrant, TypeAccountDisabled, TypeLocalPasswordRequired, TypeAlreadyLinked, TypeTokenRefreshRequired, TypeNetworkIdentityRequired, TypePreparedFileExpired, TypeDeviceBindingMismatch, TypeRestoreSetChanged, TypeBackupUnauthenticated, TypeNodeDeploymentManaged, TypeUploadLimitReached, TypeTVStreamLimitReached, TypeTVSessionEnded, TypeTVUnsupportedSource, TypeTVEpochRetired, TypeTVSourceRefused, TypeTVStreamStopped}
 	defaultTypeByStatus                         = map[int]ProblemType{}
 	problemContentType                          = "application/problem+json"
 	_                         error             = (*Problem)(nil)
