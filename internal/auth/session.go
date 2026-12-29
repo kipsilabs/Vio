@@ -210,6 +210,22 @@ func (r *SessionRepository) ListByUserPage(ctx context.Context, userID int, afte
 	return scanSessions(rows)
 }
 
+// lockSessionsInOrder locks the sessions sessionWhere selects (a condition
+// on auth_sessions s, with args) in id order. Every path that ends or deletes
+// several sessions calls it, with the condition of its own write, before
+// that write: one statement updating many rows locks them in whatever order
+// it scans them, and two such statements over shared rows can each hold one
+// the other needs. A separate locking read with ORDER BY locks in id order
+// (the lock step runs above the sort), so every multi-session ender takes
+// shared rows in one order. Ending a session writes only its row, so the
+// session rows come before any request row a path writes afterwards.
+func lockSessionsInOrder(ctx context.Context, db sessionExecQuerier, sessionWhere string, args ...any) error {
+	if _, err := db.Exec(ctx, `SELECT s.id FROM auth_sessions s WHERE `+sessionWhere+` ORDER BY s.id FOR UPDATE`, args...); err != nil {
+		return fmt.Errorf("locking login sessions: %w", err)
+	}
+	return nil
+}
+
 // Revoke sets revoked_at to NOW() for the given session.
 func (r *SessionRepository) Revoke(ctx context.Context, id string) error {
 	query := `UPDATE auth_sessions SET revoked_at = NOW() WHERE id = $1`
