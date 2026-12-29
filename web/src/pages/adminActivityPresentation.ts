@@ -770,3 +770,23 @@ export function formatPlaybackPosition(
   }
   return `${position} / ${formatClock(session.file_duration)}`;
 }
+
+/**
+ * Whether the route column says anything a row's location doesn't: some
+ * session uses a non-default network, or the sessions take different routes.
+ * On a single server every row's route is the same, so the column is hidden.
+ */
+export function sessionRoutesVary(sessions: AdminSession[]): boolean {
+  const routes = new Set<string>();
+  for (const session of sessions) {
+    if (session.routing_network_provider) {
+      return true;
+    }
+    routes.add(
+      getSessionRouteNodes(session, englishText)
+        .map((node) => node.key)
+        .join(","),
+    );
+  }
+  return routes.size > 1;
+}
