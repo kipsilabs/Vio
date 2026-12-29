@@ -14,6 +14,7 @@
  */
 
 import {
+  CLAIM_CLIENT_MANAGED_CODEC_RANGE_PREFIX_V3,
   CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3,
   CLAIM_NATIVE_MP4_DEFAULT_AUDIO_V3,
   FEATURE_H264_8BIT_ONLY_V3,
@@ -244,14 +245,14 @@ function engineOriginalOverrides(
     validated_claims: [
       ...(original.validated_claims ?? []),
       CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3,
-      ...(probe.h264High10 && !engine.hdrVideoCodecs.includes("h264")
+      ...(probe.h264High10 && !(engine.hdrVideoCodecs ?? []).includes("h264")
         ? ["native_only_h264_high10_v1"]
         : []),
       ...(probe.codecsVideo.includes("hevc") && !engine.videoCodecs.includes("hevc")
         ? ["native_only_hevc_v1"]
         : []),
       ...(engine.hdr && (!probe.hdr || (probe.graphicsHDR && engine.hdrOutput))
-        ? engine.hdrVideoCodecs.map(
+        ? (engine.hdrVideoCodecs ?? []).map(
             (codec) => `${CLAIM_CLIENT_MANAGED_CODEC_RANGE_PREFIX_V3}${codec}_v1`,
           )
         : []),
