@@ -25,6 +25,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/pathscope"
 	"github.com/Silo-Server/silo-server/internal/requestlock"
+	"net/url"
 )
 
 // Sentinel errors for item repository operations.
@@ -189,6 +190,12 @@ const (
 	fuzzyRerankMaxTitleTokens = 64
 	fuzzyRerankMaxTokenRunes  = 64
 	fuzzyRerankMaxTitleBytes  = 1024
+
+	// maxVirtualEpisodeReconciliationBatch caps the number of episode
+	// candidates evaluated per reconciliation pass to bound the lock and
+	// override-capture batch size. Episodes beyond the budget wait for the
+	// next reconciliation cycle.
+	maxVirtualEpisodeReconciliationBatch = 500
 )
 
 // trgmWordSimilarityThreshold pins pg_trgm.strict_word_similarity_threshold
@@ -4872,6 +4879,18 @@ func (r *ItemRepository) TouchVirtualEpisodeAttempt(ctx context.Context, content
 		return fmt.Errorf("touch virtual episode attempt: %w", err)
 	}
 	return nil
+}
+
+type collectionVirtualSeriesBase struct {
+	folderID    int
+	ownerID     int
+	filePath    string
+	resolution  string
+	codecVideo  string
+	codecAudio  string
+	hdr         bool
+	editionRaw  string
+	probeSource string
 }
 
 func materializeVirtualPlaybackEpisodesTx(ctx context.Context, tx pgx.Tx, seriesID string) error {
