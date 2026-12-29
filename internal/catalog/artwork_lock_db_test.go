@@ -53,6 +53,7 @@ func newArtworkLockFixture(t *testing.T, name string) *artworkLockFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	batchEquivExec(t, pool, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, f.seriesID, folder)
 	if err := f.seasons.Upsert(ctx, &models.Season{
 		ContentID: f.seriesID + "-s1", SeriesID: f.seriesID, SeasonNumber: 1, PosterPath: f.path("old-season"),
 	}); err != nil {
