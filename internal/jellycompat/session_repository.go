@@ -233,6 +233,16 @@ func (r *SessionRepository) DeleteByToken(ctx context.Context, token string) err
 // PseudoUserTokens returns the tokens of up to limit unexpired compat
 // sessions signed in as the pseudo-user id, the most recently extended first.
 // The caller checks each one's login session.
+// PurgeProfile deletes a profile's compat sessions.
+func (r *SessionRepository) PurgeProfile(ctx context.Context, userID int, profileID string) error {
+	if _, err := r.pool.Exec(ctx,
+		`DELETE FROM jellycompat_sessions WHERE streamapp_user_id = $1 AND profile_id = $2`,
+		userID, profileID); err != nil {
+		return fmt.Errorf("delete compat sessions for user %d profile %s: %w", userID, profileID, err)
+	}
+	return nil
+}
+
 func (r *SessionRepository) PseudoUserTokens(ctx context.Context, id uuid.UUID, now time.Time, limit int) ([]string, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT token

@@ -230,6 +230,13 @@ func demoAllows(ctx context.Context, settings apimw.DemoSettingsReader) bool {
 	return err == nil && !restricted
 }
 
+// demoRestrictedProblem is demoGate's refusal, for an operation that demo
+// mode restricts only in part (deleteSession may still end the caller's own
+// session), so its handler decides.
+func demoRestrictedProblem() *Problem {
+	return NewProblem(TypePermissionDenied, "This action is not available in demo mode.")
+}
+
 func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) (bool, error) {
 	if claims := claimsFrom(ctx); claims != nil && claims.Role == models.RoleAdmin {
 		return false, nil
