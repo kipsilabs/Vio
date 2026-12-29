@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/api/client";
 import type {
+  EpisodeListItem,
   EpisodesResponse,
   FileVersion,
   ItemDetail,
@@ -63,6 +64,19 @@ export async function fetchCatalogItemVersions(
     signal: signalOf(options),
   });
   return versions.items.map(fileVersionFromV2);
+}
+
+export async function fetchCatalogItemUnavailableEpisodes(
+  id: string,
+  libraryId?: number,
+  options?: ReadOptions,
+): Promise<EpisodesResponse> {
+  const episodes = await v2("GET /api/v2/catalog/items/{id}/unavailable-episodes", {
+    path: { id },
+    query: { ...libraryQuery(libraryId), ...artworkQuery("episodes") },
+    signal: signalOf(options),
+  });
+  return { episodes: episodes.items.map(episodeFromV2) };
 }
 
 export async function fetchCatalogItemEpisodes(
@@ -258,6 +272,28 @@ export function useMangaSeriesFiles(id: string | undefined, enabled: boolean) {
     queryFn: ({ signal }) => fetchMangaSeriesFiles(id!, { signal }),
     enabled: !!id && enabled,
   });
+}
+
+const NO_UNAVAILABLE_EPISODES: EpisodeListItem[] = [];
+
+/**
+ * A season's dated episodes with no file: those still to air and the aired
+ * ones missing. Empty when the server does not offer the list, and when the
+ * list fails, even if an earlier answer is cached: the cards are extra, and a
+ * stale one would offer a request the season may no longer need.
+ */
+export function useCatalogItemUnavailableEpisodes(
+  id: string | undefined,
+  libraryId?: number,
+): EpisodeListItem[] {
+  const available = useUnavailableEpisodesAvailable(!!id);
+  const list = useQuery({
+    queryKey: catalogKeys.itemUnavailableEpisodes(id!, libraryId),
+    queryFn: ({ signal }) => fetchCatalogItemUnavailableEpisodes(id!, libraryId, { signal }),
+    enabled: !!id && available,
+  });
+  if (!available || list.isError) return NO_UNAVAILABLE_EPISODES;
+  return list.data?.episodes ?? NO_UNAVAILABLE_EPISODES;
 }
 
 export function useCatalogItemEpisodes(id: string | undefined, libraryId?: number) {
