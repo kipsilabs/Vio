@@ -333,13 +333,17 @@ type Session struct {
 	StartedAt                  time.Time
 	UpdatedAt                  time.Time
 	LastActivityAt             time.Time
-	PlanCommittedAt            time.Time
-	sharedStartupUntil         time.Time
-	reconstructionClaim        *SharedClaim
-	replacement                *replacementReservation
-	activeTransportCount       int
-	replacementPlayMethod      PlayMethod
-	streamRevision             uint64
+	LastPlaybackAt             time.Time
+	progress                   savedProgress
+	// ExpiredStalled marks a copy the sweep ended for lack of shared progress.
+	ExpiredStalled        bool
+	PlanCommittedAt       time.Time
+	sharedStartupUntil    time.Time
+	reconstructionClaim   *SharedClaim
+	replacement           *replacementReservation
+	activeTransportCount  int
+	replacementPlayMethod PlayMethod
+	streamRevision        uint64
 	// autoFallback and autoFallbackSet record whether this session may fail
 	// over to another media version when its source dies or is unplayable. It
 	// is set from the viewer's auto selection at start (an explicit pick turns
@@ -699,8 +703,11 @@ type SessionManager struct {
 	acquireAccount AccountAcquirer
 	// sharedAdmission reserves capacity on other replicas at start and
 	// replacement; nil admits locally only. See shared_admission.go.
-	sharedAdmission SharedAdmission
-	sharedRelease   func(context.Context, *Session)
+	sharedAdmission      SharedAdmission
+	sharedRelease        func(context.Context, *Session)
+	sharedProgress       SharedProgressStore
+	sharedProgressStopID func(sessionID string) string
+	unheld               map[string]*unheldProgress
 }
 
 // OtherStreams counts an account's streams of another kind, and how many of
@@ -1785,6 +1792,9 @@ func (m *SessionManager) updateProgress(sessionID string, position float64, isPa
 	s.streamRevision++
 	m.touchSessionLocked(s)
 	s.PositionAt = time.Now()
+	if !isPaused {
+		s.progressLocked(s.PositionAt)
+	}
 	return nil
 }
 
@@ -4059,26 +4069,34 @@ func (m *SessionManager) CleanStale() []*Session {
 // provided grace period. Sessions with an active media transport request are
 // preserved even if they have not emitted a recent heartbeat yet.
 func (m *SessionManager) CleanInactive(activeIdle, pausedIdle time.Duration) []*Session {
-	m.refreshDeliveryActivity(activeIdle, pausedIdle, 0)
+	unread := m.refreshDeliveryActivity(activeIdle, pausedIdle, 0)
 	protected := m.refreshCompatActivity(activeIdle, pausedIdle, 0)
+	// Save what this server knows before any play is judged by shared progress.
+	m.saveProgress()
+	m.refreshSharedProgress()
+	over := m.expireStalled(activeIdle, pausedIdle, 0, unread)
 	m.mu.Lock()
 
 	now := time.Now()
-	claimed := m.claimCompatExpiryLocked(now, activeIdle, pausedIdle, 0, protected)
+	claimed := m.claimCompatExpiryLocked(now, activeIdle, pausedIdle, 0, protected, unread)
 	var expired []*Session
 	for id, s := range m.sessions {
-		if protected[s] || s.IsJellyfinCompat && claimed != nil && !claimed[id] {
+		idle := !protected[s] && m.idleLocked(s, now, activeIdle, pausedIdle, 0)
+		// Without a shared store or claim, this server's own copy decides.
+		stalled := !unread[s] && !protected[s] && playbackStalled(s, now, NoProgressSessionGrace)
+		ends := idle || over[s] || stalled && m.sharedProgress == nil && !pausedLeftToTimeout(s)
+		if s.IsJellyfinCompat {
+			ends = (idle || stalled) && (claimed == nil || claimed[id])
+		}
+		if !ends {
 			continue
 		}
-		if s.activeTransportCount > 0 {
-			continue
-		}
-		activeIdle, pausedIdle := remoteTransportGrace(s, activeIdle, pausedIdle)
-		if m.sessionIsInactiveLocked(s, now, activeIdle, pausedIdle) {
-			cp := *s
-			expired = append(expired, &cp)
-			delete(m.sessions, id)
-		}
+		// A play that made no progress can still have a response open.
+		m.stopTransportsLocked(id)
+		cp := *s
+		cp.ExpiredStalled = over[s] || stalled && !idle
+		expired = append(expired, &cp)
+		delete(m.sessions, id)
 	}
 	hooks := append([]func(*Session){}, m.expireHooks...)
 	m.mu.Unlock()
@@ -4089,6 +4107,14 @@ func (m *SessionManager) CleanInactive(activeIdle, pausedIdle time.Duration) []*
 		}
 	}
 	return expired
+}
+
+func playbackStalled(s *Session, now time.Time, grace time.Duration) bool {
+	return s != nil && !s.LastPlaybackAt.IsZero() && !s.LastPlaybackAt.Add(grace).After(now)
+}
+
+func pausedLeftToTimeout(s *Session) bool {
+	return s != nil && !s.IsJellyfinCompat && s.IsPaused
 }
 
 func (m *SessionManager) touchSessionLocked(s *Session) {
