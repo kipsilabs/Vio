@@ -42,7 +42,7 @@
     "embla-carousel-wheel-gestures": "^8.1.0",
     "foliate-js": "file:vendor/foliate-js",
     "framer-motion": "^12.38.0",
-    "hls.js": "^1.6.15",
+    "hls.js": "^1.7.5",
     "jassub": "^2.5.6",
     "lucide-react": "^0.576.0",
     "mediabunny": "1.62.1",

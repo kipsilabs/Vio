@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useRef, type ChangeEvent } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef, type ChangeEvent } from "react";
 import { joinList } from "@/lib/appLocale";
 import { Check, Loader2, AlertCircle, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { ItemDetail, RemoteImage } from "@/api/types";
+import { useReportUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { useItemImages, useApplyItemImage, useUploadItemImage } from "@/hooks/queries/items";
 import { numberText, useT, type MessageKey } from "@/i18n";
 
@@ -60,15 +61,34 @@ interface ImageSelectorTabProps {
   item: ItemDetail;
   enabled: boolean;
   onImageApplied?: () => void;
+  /** Applied/dropped from the floating save bar instead of a button below it. */
+  inline?: boolean;
+  /** When set, the host drives the shown tab (ArtworkOverview slots). */
+  controlledTab?: ImageTab;
+  /** Reports an unapplied selection so a host rail can confirm before switching. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export default function ImageSelectorTab({ item, enabled, onImageApplied }: ImageSelectorTabProps) {
+export default function ImageSelectorTab({ item, enabled, inline = false, controlledTab, onDirtyChange, onImageApplied }: ImageSelectorTabProps) {
   const t = useT();
   const availableTabs = item.type === "season" ? SEASON_TABS : IMAGE_TABS;
-  const [activeTab, setActiveTab] = useState<ImageTab>("poster");
+  const [ownTab, setOwnTab] = useState<ImageTab>(controlledTab ?? "poster");
+  const activeTab = controlledTab ?? ownTab;
+  const setActiveTab = setOwnTab;
   const [textlessOnly, setTextlessOnly] = useState(false);
   // null shows every provider's choices.
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
+  const [seenControlledTab, setSeenControlledTab] = useState(controlledTab);
+  if (controlledTab !== seenControlledTab) {
+    setSeenControlledTab(controlledTab);
+    setSelectedImage(null);
+    setTextlessOnly(false);
+    setProviderFilter(null);
+  }
+  useReportUnsavedChanges(inline && selectedImage !== null);
+  useEffect(() => {
+    onDirtyChange?.(selectedImage !== null);
+  }, [onDirtyChange, selectedImage]);
   const [selectedImage, setSelectedImage] = useState<RemoteImage | null>(null);
   // Track which images were applied in this session (original_url per type).
   const [appliedImages, setAppliedImages] = useState<Record<string, string>>({});
