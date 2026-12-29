@@ -1312,6 +1312,12 @@
           "audio_transcode_allowed": {
             "type": "boolean"
           },
+          "conditional_live_streams": {
+            "description": "Live streams of each member, besides the reserved ones set on the account; -1 means unlimited, 0 none",
+            "format": "int64",
+            "minimum": -1,
+            "type": "integer"
+          },
           "created_at": {
             "description": "RFC 3339 instant in UTC with millisecond precision",
             "format": "date-time",
@@ -1410,6 +1416,7 @@
           "transcode_allowed",
           "audio_transcode_allowed",
           "max_streams",
+          "conditional_live_streams",
           "max_transcodes",
           "max_remote_stream_bitrate_kbps",
           "max_local_stream_bitrate_kbps",
@@ -1520,6 +1527,12 @@
           "audio_transcode_allowed": {
             "type": "boolean"
           },
+          "conditional_live_streams": {
+            "description": "Live streams of each member, besides the reserved ones set on the account; -1 means unlimited, 0 none",
+            "format": "int64",
+            "minimum": -1,
+            "type": "integer"
+          },
           "created_at": {
             "description": "RFC 3339 instant in UTC with millisecond precision",
             "format": "date-time",
@@ -1623,6 +1636,7 @@
           "transcode_allowed",
           "audio_transcode_allowed",
           "max_streams",
+          "conditional_live_streams",
           "max_transcodes",
           "max_remote_stream_bitrate_kbps",
           "max_local_stream_bitrate_kbps",
@@ -20437,6 +20451,11 @@
               "null"
             ]
           },
+          "end_position_seconds": {
+            "description": "Position the play ended at, in seconds: how far into the media it got, not how long it was watched. A play resumed partway through ends past its resume point; played_seconds is the watch time",
+            "format": "double",
+            "type": "number"
+          },
           "end_reason": {
             "description": "Why the attempt ended: stopped by the viewer's client, terminated by an administrator, expired after the client went quiet, aborted by the server, or replaced by a new session for the same play (a Jellyfin client switched play method). Null when unknown, which includes every attempt recorded before it existed and a server teardown the client never recovered from",
             "enum": [
@@ -20621,6 +20640,7 @@
           "started_at",
           "ended_at",
           "watched_seconds",
+          "end_position_seconds",
           "duration_seconds",
           "completed",
           "played_seconds",
@@ -29422,6 +29442,17 @@
             ],
             "type": "boolean"
           },
+          "conditional_live_streams": {
+            "description": "Conditional live streams override; null inherits, -1 means unlimited, 0 none",
+            "examples": [
+              2
+            ],
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "created_at": {
             "description": "RFC 3339 instant in UTC with millisecond precision",
             "examples": [
@@ -29517,6 +29548,16 @@
               "array",
               "null"
             ]
+          },
+          "live_stream_priority": {
+            "description": "Decides between two reserved or two conditional live streams when a source is full: the higher goes first. No access group sets it",
+            "examples": [
+              50
+            ],
+            "format": "int64",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
           },
           "max_local_stream_bitrate_kbps": {
             "description": "Local per-stream bitrate override in kbps; null inherits, 0 means unlimited",
@@ -29626,6 +29667,15 @@
               "null"
             ]
           },
+          "reserved_live_streams": {
+            "description": "Live streams that are given a connection first when a source is full, besides the conditional ones; 0 means none. No access group sets it",
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "role": {
             "enum": [
               "admin",
@@ -29673,6 +29723,9 @@
           "library_ids",
           "max_playback_quality",
           "max_streams",
+          "reserved_live_streams",
+          "conditional_live_streams",
+          "live_stream_priority",
           "max_transcodes",
           "max_remote_stream_bitrate_kbps",
           "max_local_stream_bitrate_kbps",
@@ -40750,6 +40803,15 @@
             ],
             "type": "boolean"
           },
+          "conditional_live_streams": {
+            "description": "Live streams beyond the reserved ones, stopped first when a source is full; -1 means unlimited, 0 none",
+            "examples": [
+              2
+            ],
+            "format": "int64",
+            "minimum": -1,
+            "type": "integer"
+          },
           "download_allowed": {
             "examples": [
               true
@@ -40866,6 +40928,7 @@
           "library_ids",
           "max_playback_quality",
           "max_streams",
+          "conditional_live_streams",
           "max_transcodes",
           "max_remote_stream_bitrate_kbps",
           "max_local_stream_bitrate_kbps",

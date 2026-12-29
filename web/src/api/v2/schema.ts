@@ -14887,6 +14887,11 @@ export interface components {
       allowed_permissions: string[] | null;
       audio_transcode_allowed: boolean;
       /**
+       * Format: int64
+       * @description Live streams of each member, besides the reserved ones set on the account; -1 means unlimited, 0 none
+       */
+      conditional_live_streams: number;
+      /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision
        */
@@ -14959,6 +14964,11 @@ export interface components {
     AdminAccessGroupListItem: {
       allowed_permissions: string[] | null;
       audio_transcode_allowed: boolean;
+      /**
+       * Format: int64
+       * @description Live streams of each member, besides the reserved ones set on the account; -1 means unlimited, 0 none
+       */
+      conditional_live_streams: number;
       /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision
@@ -22866,6 +22876,11 @@ export interface components {
        */
       duration_seconds: number | null;
       /**
+       * Format: double
+       * @description Position the play ended at, in seconds: how far into the media it got, not how long it was watched. A play resumed partway through ends past its resume point; played_seconds is the watch time
+       */
+      end_position_seconds: number;
+      /**
        * @description Why the attempt ended: stopped by the viewer's client, terminated by an administrator, expired after the client went quiet, aborted by the server, or replaced by a new session for the same play (a Jellyfin client switched play method). Null when unknown, which includes every attempt recorded before it existed and a server teardown the client never recovered from
        * @enum {string|null}
        */
@@ -26284,6 +26299,12 @@ export interface components {
        */
       break_glass: boolean;
       /**
+       * Format: int64
+       * @description Conditional live streams override; null inherits, -1 means unlimited, 0 none
+       * @example 2
+       */
+      conditional_live_streams: number | null;
+      /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision
        * @example 2026-01-02T03:04:05.678Z
@@ -26332,6 +26353,12 @@ export interface components {
        *     ]
        */
       library_ids: string[] | null;
+      /**
+       * Format: int64
+       * @description Decides between two reserved or two conditional live streams when a source is full: the higher goes first. No access group sets it
+       * @example 50
+       */
+      live_stream_priority: number;
       /**
        * Format: int64
        * @description Local per-stream bitrate override in kbps; null inherits, 0 means unlimited
@@ -26389,6 +26416,12 @@ export interface components {
        * @example false
        */
       requests_allowed: boolean | null;
+      /**
+       * Format: int64
+       * @description Live streams that are given a connection first when a source is full, besides the conditional ones; 0 means none. No access group sets it
+       * @example 1
+       */
+      reserved_live_streams: number;
       /**
        * @example user
        * @enum {string}
@@ -30858,6 +30891,12 @@ export interface components {
     EffectivePolicy: {
       /** @example false */
       audio_transcode_allowed: boolean;
+      /**
+       * Format: int64
+       * @description Live streams beyond the reserved ones, stopped first when a source is full; -1 means unlimited, 0 none
+       * @example 2
+       */
+      conditional_live_streams: number;
       /** @example true */
       download_allowed: boolean;
       /** @example false */
