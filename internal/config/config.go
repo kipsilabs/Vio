@@ -654,29 +654,6 @@ type Config struct {
 	SyncEnabled bool `json:"-"`
 }
 
-// dayRegexp matches duration strings with "d" suffix (e.g., "30d").
-var dayRegexp = regexp.MustCompile(`^(\d+)d$`)
-
-const playbackTranscodeDirSettingKey = "playback.transcode_dir"
-const downloadArtifactDirSettingKey = "download.artifact_dir"
-
-// Prepared-download retention settings.
-const (
-	DownloadArtifactCacheHoursSettingKey      = "download.artifact_cache_hours"
-	DownloadArtifactDiskCeilingSettingKey     = "download.artifact_disk_ceiling_percent"
-	DefaultDownloadArtifactCacheHours         = 72
-	MaxDownloadArtifactCacheHours             = 720
-	DefaultDownloadArtifactDiskCeilingPercent = 85
-	// The ceiling stays at or below the 95% scratch fill at which a node stops
-	// taking playback sessions, so prepared files alone never trip it.
-	MinDownloadArtifactDiskCeilingPercent = 50
-	MaxDownloadArtifactDiskCeilingPercent = 95
-)
-
-// DefaultTranscodeDir is the fallback playback.transcode_dir; download
-// artifacts default to a sibling directory (see EffectiveDownloadArtifactDir).
-const DefaultTranscodeDir = "/tmp/silo-transcode"
-
 // EffectiveDownloadArtifactDir resolves the shared prepared-download artifact
 // root. Keeping this path rule in config lets API and transcode-node processes
 // independently derive the same destination from the same live settings.
