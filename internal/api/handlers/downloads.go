@@ -143,8 +143,7 @@ const (
 	proxyPreflightCacheTTL = 5 * time.Second
 )
 
-// GrantedDownloadDevicePrefix starts the device ID that a connected app's
-// download carries, so its writes stay in its own device's rows.
+// GrantedDownloadDevicePrefix starts the device ID a connected app's download carries.
 const GrantedDownloadDevicePrefix = "silo-app-"
 
 // downloadRequest represents the JSON body for POST /downloads.
