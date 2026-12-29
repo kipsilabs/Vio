@@ -5190,15 +5190,15 @@ func v2Dependencies(
 	settings serversettings.SettingsStore,
 ) apiv2.Dependencies {
 	out := apiv2.Dependencies{
-		Auth:            auth,
-		ViewerAccess:    viewer,
-		ActingAdmin:     actingAdmin,
+		Auth:                   auth,
+		ViewerAccess:           viewer,
+		ActingAdmin:            actingAdmin,
 		PermissionGates:        map[string]func(http.Handler) http.Handler{},
 		PermissionLibraryGates: map[string]func(http.Handler) http.Handler{},
-		ArtworkStore:    deps.Blobs.Assets,
-		ArtworkBackend:  deps.ArtworkBackend,
-		ArtworkSigner:   deps.ArtworkSigner,
-		ArtworkRepair:   deps.ArtworkRepair,
+		ArtworkStore:           deps.Blobs.Assets,
+		ArtworkBackend:         deps.ArtworkBackend,
+		ArtworkSigner:          deps.ArtworkSigner,
+		ArtworkRepair:          deps.ArtworkRepair,
 	}
 	if viewer != nil && deps.UserStoreProvider != nil {
 		// The same household rule v1 mounts on its profile-optional viewer

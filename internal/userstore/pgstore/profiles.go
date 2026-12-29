@@ -79,6 +79,10 @@ func createProfile(
 		p.IsPrimary = false
 	}
 
+	excludedTags := p.ExcludedTags
+	if excludedTags == nil {
+		excludedTags = []string{}
+	}
 	_, err := exec.Exec(ctx, `
 		INSERT INTO user_profiles (
 			id, user_id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, max_advisory_age,
@@ -89,7 +93,7 @@ func createProfile(
 			show_forced_subtitles, max_playback_quality, created_at, updated_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9::smallint, 0), $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
 		p.ID, userID, p.Name, p.Avatar, p.PINHash, p.IsChild, p.IsPrimary, p.MaxContentRating, p.MaxAdvisoryAge,
-		p.RequireAdvisoryAge, p.RequestsBlocked, p.ExcludedTags,
+		p.RequireAdvisoryAge, p.RequestsBlocked, excludedTags,
 		p.QualityPreference, p.Language, p.PreferredMetadataLanguage, p.SubtitleLanguage, p.SubtitleMode,
 		p.AutoSkipIntro, p.AutoSkipCredits, p.AutoSkipRecap, p.AutoPlayNextPreview,
 		p.LibraryRestrictionsEnabled,

@@ -1879,7 +1879,6 @@ func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, event 
 const reservedScrobbleActions = `'stop_confirming','stop_retry','stop_confirmed',
 	'party_start_pending','party_start_sending','party_stop_pending','party_stop_sending','party_stop_abandoned'`
 
-
 func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event ScrobbleEvent, connectionID string, action string) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO watch_provider_scrobble_sessions (
