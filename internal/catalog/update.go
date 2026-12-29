@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -68,18 +69,21 @@ type MetadataUpdate struct {
 	// cleared field's pointer stays nil.
 	Clear []string
 
-	Title              *string
-	SortTitle          *string
-	OriginalTitle      *string
-	Overview           *string
-	Tagline            *string
-	ContentRating      *string
-	Year               *int
-	Runtime            *int
-	Genres             *[]string
-	Studios            *[]string
-	Networks           *[]string
-	Countries          *[]string
+	Title         *string
+	SortTitle     *string
+	OriginalTitle *string
+	Overview      *string
+	Tagline       *string
+	ContentRating *string
+	Year          *int
+	Runtime       *int
+	Genres        *[]string
+	Studios       *[]string
+	Networks      *[]string
+	Countries     *[]string
+	// CustomTags replaces a movie's or series' custom tags, already
+	// normalized (access.NormalizeTags). No provider writes them.
+	CustomTags         *[]string
 	ReleaseDate        *string
 	FirstAirDate       *string
 	LastAirDate        *string
@@ -115,6 +119,26 @@ type MetadataUpdate struct {
 	// LockedFields replaces the whole list; an update sets one form or the other.
 	LockFields   []int
 	UnlockFields []int
+}
+
+// touchesSearchDocument reports whether the update changes anything but the
+// artwork fields and the locked fields, which the search document never reads.
+// It zeroes those fields on a copy and asks reflect whether any field is left,
+// so a field added to MetadataUpdate later counts as touching the document until
+// it is listed here. An empty Clear counts as no Clear; a Clear that names a
+// rating column also deletes a rating source, which feeds popularity, so any
+// entry in it counts.
+func (u *MetadataUpdate) touchesSearchDocument() bool {
+	rest := *u
+	if len(rest.Clear) == 0 {
+		rest.Clear = nil
+	}
+	rest.LockedFields, rest.LockFields, rest.UnlockFields = nil, nil, nil
+	rest.PosterPath, rest.PosterSourcePath, rest.PosterThumbhash = nil, nil, nil
+	rest.BackdropPath, rest.BackdropSourcePath, rest.BackdropThumbhash = nil, nil, nil
+	rest.LogoPath, rest.LogoSourcePath = nil, nil
+	rest.StillPath, rest.StillSourcePath, rest.StillThumbhash = nil, nil, nil
+	return !reflect.ValueOf(rest).IsZero()
 }
 
 // changesLocks reports whether the update writes the lock list.

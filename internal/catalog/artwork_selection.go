@@ -369,6 +369,13 @@ func imagesLockedSQL(lockedFields string) string {
 	return fmt.Sprintf("%d = ANY(%s)", fieldImagesLocked, lockedFields)
 }
 
+// itemSlotLockedSQL holds when an item's slot, named by its lock field, keeps
+// its image: the slot's own lock or FieldImages is set in the locked_fields
+// column named by lockedFields.
+func itemSlotLockedSQL(lockedFields string, slotField int) string {
+	return fmt.Sprintf("(%s OR %d = ANY(%s))", imagesLockedSQL(lockedFields), slotField, lockedFields)
+}
+
 // seriesImagesLockedSQL holds when the series of the table row being written
 // has FieldImages locked, which is where an admin pick of a season poster or
 // episode still sets the lock.

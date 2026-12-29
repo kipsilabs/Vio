@@ -73,6 +73,24 @@ func (r *SearchIndexEventRepository) disabledByActiveProvider() bool {
 	return r != nil && r.activeProviderKnown && r.activeProvider != SearchProviderMeilisearch
 }
 
+// enqueueKnownDisabled reports, without a query, that enqueues on ctx are
+// no-ops: the repository, the process latch, or ctx's provider memo already
+// resolved a provider other than Meilisearch. A write that queues no event can
+// then skip the transaction it would otherwise share with the event.
+func (r *SearchIndexEventRepository) enqueueKnownDisabled(ctx context.Context) bool {
+	if r == nil {
+		return false
+	}
+	if r.activeProviderKnown {
+		return r.activeProvider != SearchProviderMeilisearch
+	}
+	if provider, ok := globalActiveSearchProvider.Load().(string); ok {
+		return provider != SearchProviderMeilisearch
+	}
+	enabled, known := searchIndexProviderMemoFrom(ctx).load()
+	return known && !enabled
+}
+
 // globalActiveSearchProvider latches the resolved catalog search provider for
 // the process. catalog.search.provider is restart-keyed, so the value cannot
 // change while the process runs; latching it lets the package-level
