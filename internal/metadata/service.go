@@ -7148,7 +7148,7 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 				dbSeason.PosterSourcePath = existingSeason.PosterSourcePath
 				dbSeason.PosterThumbhash = existingSeason.PosterThumbhash
 			}
-			if !isCanonicalWrite {
+			if !writesBase {
 				dbSeason.Title = existingSeason.Title
 				dbSeason.Overview, dbSeason.OverviewLanguage = existingSeason.Overview, existingSeason.OverviewLanguage
 				dbSeason.DefaultMetadataLanguage = existingSeason.DefaultMetadataLanguage
@@ -7158,7 +7158,6 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 				dbSeason.PosterPath = existingSeason.PosterPath
 				dbSeason.PosterSourcePath = existingSeason.PosterSourcePath
 				dbSeason.PosterThumbhash = existingSeason.PosterThumbhash
-				dbSeason.DefaultMetadataLanguage = existingSeason.DefaultMetadataLanguage
 			}
 		} else {
 			sid, genErr := deriveSeasonContentID(seriesID, providerSeason.SeasonNumber)
@@ -7713,10 +7712,13 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 					dbEp.StillSourcePath = existingEpisode.StillSourcePath
 					dbEp.StillThumbhash = existingEpisode.StillThumbhash
 				}
-				if !isCanonicalWrite {
+				if !writesBase {
 					dbEp.Title = existingEpisode.Title
 					dbEp.Overview, dbEp.OverviewLanguage = existingEpisode.Overview, existingEpisode.OverviewLanguage
 					dbEp.DefaultMetadataLanguage = existingEpisode.DefaultMetadataLanguage
+				}
+				if !writesBase || (!isCanonicalWrite && !replaceableArtworkSource(existingEpisode.StillSourcePath)) ||
+					(isCanonicalWrite && keepsLentArtwork(language, baseLanguage, existingEpisode.StillPath, existingEpisode.StillSourcePath, dbEp.StillSourcePath)) {
 					dbEp.StillPath = existingEpisode.StillPath
 					dbEp.StillSourcePath = existingEpisode.StillSourcePath
 					dbEp.StillThumbhash = existingEpisode.StillThumbhash
