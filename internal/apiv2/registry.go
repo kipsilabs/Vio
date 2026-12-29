@@ -268,6 +268,8 @@ type Registry struct {
 	mu                      sync.Mutex
 	ops                     []Declared
 	origins                 map[string]OriginDecisions
+	permissionOps           map[string][]string
+	sameOriginPaths         []string
 	routes                  map[routeKey]struct{}
 	publicCapabilitySchemas map[string]bool
 
@@ -329,6 +331,7 @@ func (reg *Registry) Declared() []Declared {
 func Register[I, O any](reg *Registry, op Operation, handler func(context.Context, *I) (*O, error)) {
 	handler = prepareCapabilityOperation(&op, handler)
 	reg.recordOrigins(op.OperationID, op.Origins)
+	reg.recordPermission(op.Permission, op.OperationID)
 	if op.Audited {
 		audited := handler
 		handler = func(ctx context.Context, in *I) (*O, error) {
