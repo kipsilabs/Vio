@@ -3782,6 +3782,15 @@ func (m *SessionManager) TranscodeCount(userID int) int {
 	return m.transcodeCountLocked(userID)
 }
 
+// PlaybackCounts counts an account's playback sessions alone, as admission
+// counts them, without its other streams: what live TV admission adds its
+// own sessions to.
+func (m *SessionManager) PlaybackCounts(userID int) (streams, transcodes int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.activeCountExcludingLocked(userID, ""), m.transcodeCountExcludingLocked(userID, "")
+}
+
 // activeCountLocked counts active sessions for a user. Caller must hold the lock.
 func (m *SessionManager) activeCountLocked(userID int) int {
 	return m.activeCountExcludingLocked(userID, "")
