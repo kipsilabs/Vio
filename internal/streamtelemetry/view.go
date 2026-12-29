@@ -47,6 +47,8 @@ type SessionView struct {
 	DeviceIDsOverflowed         bool
 	ClientVariants              []ClientVariant
 	ClientVariantsOverflowed    bool
+	Transports                  []Transport
+	TransportsOverflowed        bool
 	UserAgents                  []string
 	UserAgentsOverflowed        bool
 	TokenIssuedAts              []time.Time
@@ -91,6 +93,7 @@ type Snapshot struct {
 	CapturedAt               time.Time
 	Sessions                 []SessionView
 	Transfers                []TransferView
+	TransportsOverflowed     bool
 	Truncated                bool
 	DroppedObservations      int64
 	DroppedBytes             int64
