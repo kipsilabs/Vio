@@ -20,6 +20,7 @@ type BandwidthManager struct {
 	serverLimiter *rate.Limiter // nil when no server cap
 	userLimiters  sync.Map      // map[int]*rate.Limiter
 	shared        *redis.Client
+	source        BudgetSource // optional lease-paying budget; see budget_lease.go
 	rates         func(context.Context) (int64, int64, error)
 	serverBPS     int64
 	userBPS       int64
