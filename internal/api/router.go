@@ -1473,6 +1473,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 			// Ebook reading data lives there too.
 			profileHandler.EbookReaderPurger = handlers.NewPGEbookReaderProgressStore(deps.DB)
 			profileHandler.Connections = &connectionstore.Store{Pool: deps.DB}
+			// A profile set applies in one transaction only where the
+			// profiles live in that database too.
+			if shared, ok := deps.UserStoreProvider.(interface{ StoresAccountsIn(*pgxpool.Pool) bool }); ok {
+				profileHandler.ProfileSetAvailable = shared.StoresAccountsIn(deps.DB)
+			}
 		}
 		if watchlistRequestWithdrawer != nil {
 			profileHandler.WatchlistRequestWithdrawer = watchlistRequestWithdrawer

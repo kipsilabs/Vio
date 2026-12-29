@@ -36,6 +36,9 @@ type ProfileHandler struct {
 	UserRepo       interface {
 		GetByID(ctx context.Context, id int) (*models.User, error)
 	}
+	// ProfileSetAvailable reports whether a profile set can apply in one
+	// transaction (profiles live in the account database).
+	ProfileSetAvailable bool
 	// AccessGroups resolves the profile limit an account inherits from its
 	// access group. Nil resolves every account as ungrouped.
 	AccessGroups   access.GroupPolicyProvider
