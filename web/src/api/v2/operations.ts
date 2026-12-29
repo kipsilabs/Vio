@@ -57,6 +57,7 @@ export const v2Operations = {
   "DELETE /api/v2/admin/tv/sources/{source_id}": "deleteAdminTVSource",
   "DELETE /api/v2/admin/users/{id}": "deleteAdminUser",
   "DELETE /api/v2/admin/users/{id}/identities/{identity_id}": "deleteAdminUserIdentity",
+  "DELETE /api/v2/admin/users/{id}/profile-set/hidden/{sync_id}": "clearAdminUserHiddenProfile",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}": "deleteAdminUserProfile",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections/{collection_id}":
     "disallowAdminUserProfileCollection",
@@ -67,6 +68,8 @@ export const v2Operations = {
     "undismissAdminUserProfileHomeItem",
   "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
     "resetAdminUserProfileSectionOverrides",
+  "DELETE /api/v2/admin/users/{id}/profiles/{profile_id}/settled-edits/{field}":
+    "dismissAdminUserSettledProfileEdit",
   "DELETE /api/v2/admin/users/{id}/settings/values/{key}": "deleteAdminUserSettingValue",
   "DELETE /api/v2/admin/users/{user_id}/device-preapprovals/{id}":
     "revokeAdminUserDevicePreapproval",
@@ -406,6 +409,7 @@ export const v2Operations = {
   "GET /api/v2/admin/users/{id}/downloads/summary": "getAdminUserDownloadSummary",
   "GET /api/v2/admin/users/{id}/identities": "listAdminUserIdentities",
   "GET /api/v2/admin/users/{id}/ips": "listAdminUserIPs",
+  "GET /api/v2/admin/users/{id}/profile-set/edits": "listAdminUserProfileSetEdits",
   "GET /api/v2/admin/users/{id}/profiles": "listAdminUserProfiles",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}": "getAdminUserProfile",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-collections":
@@ -444,6 +448,7 @@ export const v2Operations = {
   "GET /api/v2/auth/oauth/{install_id}/callback": "finishOAuthCallback",
   "GET /api/v2/auth/oauth/{install_id}/native/start": "startNativeOAuthLogin",
   "GET /api/v2/auth/oauth/{install_id}/start": "startOAuthLogin",
+  "GET /api/v2/auth/password-policy": "getPasswordPolicy",
   "GET /api/v2/auth/provider-logout": "getProviderLogout",
   "GET /api/v2/auth/providers": "listAuthProviders",
   "GET /api/v2/auth/sessions": "listSessions",
@@ -465,6 +470,7 @@ export const v2Operations = {
   "GET /api/v2/capabilities/ratings": "getRatingsCapability",
   "GET /api/v2/capabilities/title-allowances": "getTitleAllowanceCapability",
   "GET /api/v2/capabilities/trailers": "getTrailersCapability",
+  "GET /api/v2/capabilities/unavailable-episodes": "getUnavailableEpisodesCapability",
   "GET /api/v2/capabilities/virtual-library": "getVirtualLibraryCapabilities",
   "GET /api/v2/capabilities/watch-companion": "getWatchCompanionCapability",
   "GET /api/v2/catalog": "listCatalogItems",
@@ -479,8 +485,10 @@ export const v2Operations = {
   "GET /api/v2/catalog/items/{id}/collections": "listCatalogItemCollections",
   "GET /api/v2/catalog/items/{id}/episodes": "listCatalogItemEpisodes",
   "GET /api/v2/catalog/items/{id}/manga-files": "listCatalogItemMangaFiles",
+  "GET /api/v2/catalog/items/{id}/request-state": "getCatalogItemRequestState",
   "GET /api/v2/catalog/items/{id}/themes/{theme_id}/audio": "getThemeSongAudio",
   "GET /api/v2/catalog/items/{id}/title-allowances": "listTitleAllowanceProfiles",
+  "GET /api/v2/catalog/items/{id}/unavailable-episodes": "listCatalogItemUnavailableEpisodes",
   "GET /api/v2/catalog/items/{id}/versions": "listCatalogItemVersions",
   "GET /api/v2/catalog/people": "listPeople",
   "GET /api/v2/catalog/people/{id}": "getPerson",
@@ -777,6 +785,8 @@ export const v2Operations = {
   "PATCH /api/v2/admin/tv/settings": "updateAdminTVSettings",
   "PATCH /api/v2/admin/tv/sources/{source_id}": "updateAdminTVSource",
   "PATCH /api/v2/admin/users/{id}/profiles/{profile_id}": "updateAdminUserProfile",
+  "PATCH /api/v2/admin/users/{id}/profiles/{profile_id}/overrides/{field}":
+    "clearAdminUserProfileOverride",
   "PATCH /api/v2/collections/groups/{id}": "updateCollectionGroup",
   "PATCH /api/v2/collections/{id}": "updateCollection",
   "PATCH /api/v2/devices/{device_id}": "updateDevice",
