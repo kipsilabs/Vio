@@ -261,17 +261,18 @@ type MediaRequestCollection struct {
 // MediaRequestCreate is the createRequest body: the media as the client saw
 // it on a discovery or search card.
 type MediaRequestCreate struct {
-	MediaType    string `json:"media_type" enum:"movie,series" example:"movie"`
-	TMDBID       int    `json:"tmdb_id" minimum:"1" doc:"TMDB identifier (external, not a Vio ID)" example:"949"`
-	TVDBID       *int   `json:"tvdb_id,omitempty" minimum:"1" doc:"TVDB identifier (external, not a Vio ID)"`
-	IMDbID       string `json:"imdb_id,omitempty" example:"tt0113277"`
-	Title        string `json:"title" minLength:"1" example:"Heat"`
-	Year         *int   `json:"year,omitempty" example:"1995"`
-	Overview     string `json:"overview,omitempty"`
-	PosterPath   string `json:"poster_path,omitempty" doc:"TMDB image path"`
-	BackdropPath string `json:"backdrop_path,omitempty" doc:"TMDB image path"`
-	Seasons      []int  `json:"seasons,omitempty" maxItems:"200" doc:"Series only: the season numbers to request, starting at 1 (a season below 1 is refused). Omitted: every aired season not yet complete in the library" example:"[2,3]"`
-	SeasonSource string `json:"season_source,omitempty" enum:"tvdb,tmdb" doc:"Series only: use TVDB or TMDB season numbering. Omitted: the server prefers TVDB" example:"tvdb"`
+	MediaType       string `json:"media_type" enum:"movie,series" example:"movie"`
+	TMDBID          int    `json:"tmdb_id" minimum:"1" doc:"TMDB identifier (external, not a Vio ID)" example:"949"`
+	TVDBID          *int   `json:"tvdb_id,omitempty" minimum:"1" doc:"TVDB identifier (external, not a Vio ID)"`
+	IMDbID          string `json:"imdb_id,omitempty" example:"tt0113277"`
+	Title           string `json:"title" minLength:"1" example:"Heat"`
+	Year            *int   `json:"year,omitempty" example:"1995"`
+	Overview        string `json:"overview,omitempty"`
+	PosterPath      string `json:"poster_path,omitempty" doc:"TMDB image path"`
+	BackdropPath    string `json:"backdrop_path,omitempty" doc:"TMDB image path"`
+	Seasons         []int  `json:"seasons,omitempty" maxItems:"200" doc:"Series only: the season numbers to request, starting at 1 (a season below 1 is refused). Omitted: every aired season not yet complete in the library" example:"[2,3]"`
+	SeasonSource    string `json:"season_source,omitempty" enum:"tvdb,tmdb" doc:"Series only: use TVDB or TMDB season numbering. Omitted: the server prefers TVDB" example:"tvdb"`
+	CatalogSeasonID string `json:"catalog_season_id,omitempty" doc:"Season item ID supplied by getCatalogItemRequestState. Send it unchanged with the offered title and season. A changed mapping returns 409. Omit for discovery requests."`
 }
 
 // MediaRequestCreateInput is the createRequest request.
@@ -527,6 +528,20 @@ func (reg *Registry) createRequest(ctx context.Context, in *MediaRequestCreateIn
 	svc, viewer, p := reg.requestViewer(ctx)
 	if p != nil {
 		return nil, p
+	}
+	if id := in.Body.CatalogSeasonID; id != "" {
+		season, p := reg.catalogSeasonTitle(ctx, id, "")
+		if p != nil && p.Status != http.StatusNotFound {
+			return nil, p
+		}
+		if season == nil || season.Order.Renumbered || !reg.unavailableEpisodesShown(ctx) || in.Body.MediaType != "series" ||
+			season.TMDBID != in.Body.TMDBID || len(in.Body.Seasons) != 1 || in.Body.Seasons[0] != season.Season {
+			return nil, NewProblem(TypeConflict, "The season request has changed. Refresh the season and try again.")
+		}
+		// Routers may use the TVDB ID alone. Take secondary identifiers from
+		// the current match even if the card predates a correction.
+		in.Body.TVDBID, in.Body.IMDbID = season.TVDBID, season.IMDbID
+		in.Body.Title, in.Body.Year = season.Title, season.Year
 	}
 	req, err := svc.CreateRequest(ctx, viewer, mediarequests.CreateRequestInput{
 		MediaType:    mediarequests.MediaType(in.Body.MediaType),

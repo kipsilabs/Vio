@@ -70,7 +70,7 @@ func (reg *Registry) getCatalogItemRequestState(ctx context.Context, in *Catalog
 	}
 	state, err := requests.SeasonRequestState(ctx, requestViewer, *title)
 	if err != nil {
-		return nil, requestProblem(err)
+		return nil, requestProblem(ctx, err)
 	}
 	out.Body.State = string(state.State)
 	out.Body.RequestedByViewer, out.Body.Following, out.Body.TMDBID = state.RequestedByViewer, state.Following, state.TMDBID
