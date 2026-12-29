@@ -54,8 +54,8 @@ const proxyRangeHeader = "Range"
 // Server is the HTTP handler for proxy mode.
 type Server struct {
 	probeLimiter *bandwidthprobe.Limiter
-	watcher      *nodeconfig.Watcher
-	tracker      *nodesessions.Tracker
+	watcher      RuntimeConfig
+	tracker      SessionTracker
 	// nodeRowID resolves this proxy's stable stream_nodes identity. Production
 	// uses the config watcher; tests replace it to model sibling proxies.
 	nodeRowID  func() (int, bool)
@@ -78,6 +78,9 @@ type Server struct {
 	// session: whether the core stopped, expired, or terminated it. Nil
 	// denies none.
 	admission PlaybackAdmission
+	// openStreams are the media responses this proxy is still writing. A deny
+	// or a revoked login session ends them mid-write; nil ends none.
+	openStreams *playback.OpenStreams
 	// coreStatus reports the proxy's dealings with the core for /status;
 	// see SetCoreStatus. Nil reports nothing.
 	coreStatus func() CoreStatus
@@ -178,7 +181,7 @@ type remoteArtifactMissReporter interface {
 
 // NewServer creates a new proxy server backed by a config watcher and session
 // tracker.
-func NewServer(watcher *nodeconfig.Watcher, tracker *nodesessions.Tracker) *Server {
+func NewServer(watcher RuntimeConfig, tracker SessionTracker) *Server {
 	server := &Server{
 		watcher:    watcher,
 		tracker:    tracker,
@@ -193,6 +196,14 @@ func NewServer(watcher *nodeconfig.Watcher, tracker *nodesessions.Tracker) *Serv
 		server.nodeRowID = watcher.NodeRowID
 	}
 	return server
+}
+
+// SetOpenStreams installs the registry of media responses in flight, which
+// the revocation sync cuts: by playback session, and by the login session of
+// a /stream/v3 response. It must be called during construction, before the server begins
+// handling requests. A nil registry ends no response early.
+func (s *Server) SetOpenStreams(streams *playback.OpenStreams) {
+	s.openStreams = streams
 }
 
 // SetMediaGrantAuthority wires the two dependencies the credential-free
@@ -1188,7 +1199,7 @@ func (s *Server) touchTranscodeSession(r *http.Request, claims *streamtoken.Clai
 
 // sessionInfo builds the node-session tracker record for a verified token,
 // copying the numeric ownership keys the node-session tracker needs.
-func sessionInfo(tr *nodesessions.Tracker, claims *streamtoken.Claims, kind string) nodesessions.SessionInfo {
+func sessionInfo(tr SessionTracker, claims *streamtoken.Claims, kind string) nodesessions.SessionInfo {
 	startedAt, source := claims.StartedAt()
 	if source == streamtoken.StartedAtSourceNone {
 		startedAt = time.Now().UTC()

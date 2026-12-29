@@ -1347,7 +1347,7 @@ func main() {
 			os.Exit(1)
 		}
 
-		tracker := nodesessions.NewTracker(redisClient, nodeURL, nodeName, mode)
+		tracker := nodesessions.NewReportingTracker(nodeURL, nodeName, mode)
 		tracker.StartRefresh(appCtx)
 		defer func() {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
