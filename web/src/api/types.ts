@@ -295,7 +295,7 @@ export interface UpdateWebhookSyncProfileMappingsRequest {
   mappings: Array<{
     external_user_id: string;
     external_user_name: string;
-    silo_profile_id: string | null;
+    vio_profile_id: string | null;
   }>;
 }
 
@@ -432,8 +432,8 @@ export interface CreateHistoryImportMappingRequest {
   source_id: number;
   external_user_id: string;
   external_user_name: string;
-  silo_user_id: number;
-  silo_profile_id: string;
+  vio_user_id: number;
+  vio_profile_id: string;
 }
 
 export interface UpdateHistoryImportMappingRequest {
@@ -1109,6 +1109,30 @@ export interface ItemExtra {
  */
 export type DisplayRating = V2Components["schemas"]["CatalogRating"];
 
+/** A library collection containing an item, as the detail page's "Also in" row carries it. */
+export interface ItemCollectionView {
+  id: string;
+  item_count: number;
+  poster_thumbhash?: string;
+  poster_url: string;
+  title: string;
+}
+
+/** A user collection as the server shows it to any viewer. */
+export interface ServerVisibleUserCollection {
+  collection_type: string;
+  created_at: string;
+  creator_profile_id: string;
+  description?: string;
+  id: string;
+  item_count: number;
+  name: string;
+  poster_is_collage: boolean;
+  poster_thumbhash?: string;
+  poster_url?: string;
+  updated_at: string;
+}
+
 export interface ItemDetail {
   themes?: {
     owner_id: string;
@@ -1118,6 +1142,9 @@ export interface ItemDetail {
   play_content_id?: string;
   /** The season of `play_content_id` when it is an episode. */
   play_season_number?: number;
+  has_virtual_source?: boolean;
+  release_state?: "upcoming" | "released";
+  collections?: ItemCollectionView[];
   type: "movie" | "series" | "season" | "episode" | "audiobook" | "ebook" | "manga" | "podcast";
   status?: "pending" | "matched" | "unmatched" | "ambiguous";
 
@@ -1305,6 +1332,7 @@ export interface EpisodeListItem {
   still_is_episode_still?: boolean;
   still_url: string;
   still_thumbhash: string;
+  release_state?: "upcoming" | "released";
   user_data?: LeafItemUserData;
   files: EpisodeFile[];
   overlay_summary?: OverlaySummary | null;
@@ -3199,6 +3227,7 @@ export interface AdminPlaybackHistoryItem {
   completed: boolean;
   /** Measured watch time; null for a play recorded before it was measured. */
   played_seconds: number | null;
+  watched_seconds: number;
   measured?: boolean;
   start_position_seconds?: number | null;
   paused_seconds?: number | null;

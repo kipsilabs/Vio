@@ -72,6 +72,7 @@ export function adminUserFromV2(user: AdminUserV2): AdminUser {
           : user.effective_policy.library_ids.map(numericID),
       max_playback_quality: user.effective_policy.max_playback_quality,
       max_streams: user.effective_policy.max_streams,
+      conditional_live_streams: user.effective_policy.conditional_live_streams,
       max_transcodes: user.effective_policy.max_transcodes,
       max_remote_stream_bitrate_kbps: user.effective_policy.max_remote_stream_bitrate_kbps,
       max_local_stream_bitrate_kbps: user.effective_policy.max_local_stream_bitrate_kbps,
@@ -258,6 +259,7 @@ function policyDefaultLayer(layer: PolicyDefaultLayerV2): AdminPolicyDefaultLaye
   return {
     ...layer,
     library_ids: layer.library_ids === null ? null : layer.library_ids.map(numericID),
+    conditional_live_streams: layer.conditional_live_streams ?? null,
   };
 }
 /** The server's built-in policy for admins and for regular accounts with no group. */
