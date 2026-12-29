@@ -156,6 +156,12 @@ type MediaFile struct {
 	MultiplePPSScanMtime *time.Time `json:"-"`
 	ProbeSource          string     // arrs, local
 	ProbeUpdatedAt       *time.Time
+	// ProbedFormatSize is ffprobe's format.size for the bytes a virtual probe
+	// actually read, in bytes. It is in-memory only and never serialized: the
+	// playback probe path compares it against the row's declared FileSize to
+	// detect a provider serving a different release under the row's URL. Zero
+	// means the probe did not report a size (or the row was never probed).
+	ProbedFormatSize int64 `json:"-"`
 	// VirtualExpectedRuntimeMinutes is the catalog runtime, in minutes, of the
 	// item whose bytes a playback-time probe is validating. It is in-memory
 	// only and never serialized: the playback handler stamps it on the probe
@@ -172,7 +178,11 @@ type MediaFile struct {
 	// stream-open (corrupted NZB, dead provider URL). A fresh listing clears
 	// it; the auto-pick skips failed candidates while the dropdown still
 	// shows them for a manual retry.
-	FailedAt            *time.Time
+	FailedAt *time.Time
+	FailedAt *time.Time
+	// LastDeliveredAt is the last time this virtual candidate delivered media
+	// bytes to a client. It is the durable known-good evidence the delivery
+	// grace and the optimistic start path read; nil means never delivered.
 	ProviderVideoHash   string `json:"-"`
 	ProviderGUID        string `json:"-"`
 	ProviderReleaseName string `json:"-"`
