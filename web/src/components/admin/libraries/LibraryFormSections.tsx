@@ -40,6 +40,7 @@ import {
 } from "./realtimeMonitoring";
 import { contentLevelLabel } from "./useLibraryForm";
 import type { LevelChainItem, LibraryFormController } from "./useLibraryForm";
+import type { LibrarySettingsController } from "./useLibrarySettings";
 import { LibraryDialogueCard } from "./LibraryDialogueCard";
 import { LibraryTranslatePanel } from "./LibraryTranslatePanel";
 
@@ -397,7 +398,7 @@ function boxSetMinMovieOptions(current: number): number[] {
   return [...new Set<number>([...BOX_SET_MIN_MOVIE_OPTIONS, current])].sort((a, b) => a - b);
 }
 
-function BoxSetFields({ form }: { form: LibraryFormController }) {
+function BoxSetFields({ form }: { form: LibrarySettingsController }) {
   const t = useT();
   return (
     <div className="border-border bg-surface rounded-xl border p-3.5">
@@ -478,11 +479,19 @@ function BoxSetFields({ form }: { form: LibraryFormController }) {
   );
 }
 
-export function MetadataFields({ form }: { form: LibraryFormController }) {
+export function MetadataFields({
+  form,
+  withLanguage = true,
+}: {
+  form: LibrarySettingsController;
+  /** False where the language is asked elsewhere on the page. */
+  withLanguage?: boolean;
+}) {
   const t = useT();
   return (
     <div className="space-y-5">
-      <div className="space-y-1.5">
+      {withLanguage ? (
+        <div className="space-y-1.5">
         <Label>{t("web.admin.common.libraryEditor.metadata.language")}</Label>
         <Select value={form.metadataLanguage} onValueChange={form.setMetadataLanguage}>
           <SelectTrigger className="w-full data-[size=default]:h-11 sm:w-64 sm:data-[size=default]:h-9">
@@ -496,10 +505,11 @@ export function MetadataFields({ form }: { form: LibraryFormController }) {
             ))}
           </SelectContent>
         </Select>
-        <p className="text-muted-foreground text-xs">
-          {t("web.admin.common.libraryEditor.metadata.languageHelp")}
-        </p>
-      </div>
+          <p className="text-muted-foreground text-xs">
+            {t("web.admin.common.libraryEditor.metadata.languageHelp")}
+          </p>
+        </div>
+      ) : null}
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 space-y-0.5">
           <Label htmlFor="auto-translate-metadata">
@@ -617,11 +627,14 @@ export function AdvancedFields({
   form,
   chapterThumbnailsSupported,
   trickplaySupported,
+  trickplaySidecarsSupported,
 }: {
-  form: LibraryFormController;
+  form: LibrarySettingsController;
   chapterThumbnailsSupported: boolean;
   /** Undefined when the server does not offer seek previews. */
   trickplaySupported?: boolean;
+  /** The server imports sidecar previews and takes trickplay_generate. */
+  trickplaySidecarsSupported?: boolean;
 }) {
   const t = useT();
   return (
@@ -667,6 +680,21 @@ export function AdvancedFields({
             checked={form.trickplayEnabled}
             disabled={!trickplaySupported && !form.trickplayEnabled}
             onCheckedChange={form.setTrickplayEnabled}
+          />
+        </SettingCard>
+      )}
+      {form.settingSupport.trickplay && form.trickplayEnabled && trickplaySidecarsSupported && (
+        <SettingCard
+          htmlFor="trickplay-generate-switch"
+          title={t("web.admin.common.libraryEditor.advanced.trickplayGenerate")}
+          description={t("web.admin.common.libraryEditor.advanced.trickplayGenerateDescription")}
+        >
+          <Switch
+            id="trickplay-generate-switch"
+            aria-describedby={settingDescriptionId("trickplay-generate-switch")}
+            className={SWITCH_TOUCH_TARGET}
+            checked={form.trickplayGenerate}
+            onCheckedChange={form.setTrickplayGenerate}
           />
         </SettingCard>
       )}
