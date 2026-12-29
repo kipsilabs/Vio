@@ -140,7 +140,7 @@ export interface ShortVersionLabelSource {
 
 /**
  * Display-only short label for AltMount-style virtual releases, e.g.
- * "ALT4K - MULTI French - FLUX - DV HDR". Internal identity and the stored
+ * "⚡ ALT-4K - MULTI French - FLUX - DV HDR". Internal identity and the stored
  * raw label are untouched: callers keep the raw text for tooltips/details
  * and render this compact form in version lists. Returns undefined for
  * rows that are not AltMount-shaped releases, so ordinary edition labels
@@ -158,7 +158,7 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
   const namedTier = Number.isFinite(vertical)
     ? vertical >= 2000
       ? isAltMount
-        ? "ALT4K"
+        ? "ALT-4K"
         : "4K"
       : vertical >= 900
         ? isAltMount
@@ -182,7 +182,10 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
     audioLabels.length > 1 ||
     audioLabels.some((label) => /^multi/i.test(label)) ||
     /\bMULTI\b|\bDUAL\b/i.test(scan);
-  const audio = [isMulti ? "MULTI" : "", hasFrench ? "French" : ""].filter(Boolean).join(" ");
+  const atmos = /\bATMOS\b/i.test(scan) ? "Atmos" : "";
+  const audio = [isMulti ? "MULTI" : "", hasFrench ? "French" : "", atmos]
+    .filter(Boolean)
+    .join(" ");
   let group = source.release_group?.trim();
   if (!group) {
     const text = source.release_name || source.file_name || raw;
@@ -196,7 +199,9 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
   }
   const range = videoRangeLabel(source);
   const quality = range || (source.hdr ? "HDR" : source.codec_video?.toUpperCase());
-  return [tier, audio, group, quality].filter(Boolean).join(" - ");
+  const repack = /\bREPACK\b/i.test(scan) ? "REPACK" : /\bPROPER\b/i.test(scan) ? "PROPER" : "";
+  const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
+  return cached + [tier, audio, group, repack, quality].filter(Boolean).join(" - ");
 }
 
 /** The version fields a detail line reads. Both version shapes satisfy it. */
