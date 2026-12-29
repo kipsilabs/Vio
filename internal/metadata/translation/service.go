@@ -18,7 +18,6 @@ import (
 	aitranslate "github.com/Silo-Server/silo-server/internal/ai/translate"
 	"github.com/Silo-Server/silo-server/internal/ai/usage"
 	"github.com/Silo-Server/silo-server/internal/lang"
-	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // Config holds the runtime configuration for metadata translation. The shared
