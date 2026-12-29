@@ -1102,7 +1102,7 @@ func (r *Repo) UpsertTasteProfile(ctx context.Context, userID int, profileID str
 		return fmt.Errorf("marshaling taste terms: %w", err)
 	}
 
-	_, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO user_taste_profiles
 			(user_id, profile_id, embedding, signal_counts, max_content_rating, updated_at, taste_terms)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)

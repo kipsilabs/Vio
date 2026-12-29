@@ -3484,11 +3484,12 @@ type ExternalIDLookupCandidate struct {
 }
 
 type ExternalIDMatchRow struct {
-	QueryTMDBID     string
-	MediaID         string
-	MatchedProvider string
-	LibraryID       string
-	Title           string
+	QueryTMDBID           string
+	MediaID               string
+	MatchedProvider       string
+	LibraryID             string
+	Title                 string
+	SeasonNumberingSource string
 }
 
 // LookupTMDBIDs returns one row per matching media item that has its tmdb_id
