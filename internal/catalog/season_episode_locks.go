@@ -91,8 +91,7 @@ var (
 
 func lockedAssignments(table string, columns []childLockedColumn) string {
 	return joinColumns(columns, ",\n", func(c childLockedColumn) string {
-		return fmt.Sprintf("%[1]s = CASE WHEN %[2]d = ANY(%[3]s.locked_fields) THEN %[3]s.%[1]s ELSE EXCLUDED.%[1]s END",
-			c.column, c.field, table)
+		return fmt.Sprintf("%[1]s = %[2]s", c.column, lockedExpression(table, c))
 	})
 }
 
