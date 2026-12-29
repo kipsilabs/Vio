@@ -492,49 +492,6 @@ type CarriedCredentials struct {
 	AppKeys SettledAppKeys
 }
 
-// carryCredentials replaces the restored database's credentials with the
-// live server's (liveURL), or with none when liveURL is "", and prints
-// what it kept and dropped.
-func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL string, out io.Writer) (bool, error) {
-	carriedRows, err := loader.CarryCredentials(ctx, dbURL, liveURL)
-	if err != nil {
-		return false, fmt.Errorf("replacing the restored %s: %w", carriedKinds, err)
-	}
-	if liveURL == "" {
-		_, _ = fmt.Fprintf(out, "Left out the backup's %s; create new ones after Silo starts.\n", carriedKinds)
-		return carriedRows.pluginProvisionRestricted, nil
-	}
-	if len(carriedRows.Absent) > 0 {
-		_, _ = fmt.Fprintf(out, "The backup's schema predates %s; this server's rows of them are not carried.\n", strings.Join(carriedRows.Absent, ", "))
-	}
-	var kept []string
-	for _, t := range secretTablesHandled(secretCarried) {
-		if n := carriedRows.Kept[t.name]; n > 0 {
-			kept = append(kept, fmt.Sprintf("%s (%d)", t.why, n))
-		}
-	}
-	if len(kept) == 0 {
-		kept = append(kept, "none")
-	}
-	_, _ = fmt.Fprintf(out, "Kept this server's %s in place of the backup's: %s.\n", carriedKinds, strings.Join(kept, ", "))
-	if len(carriedRows.Dropped) > 0 {
-		_, _ = fmt.Fprintf(out, "Dropped %d whose owner is not in the backup, is another account there with the same id, or has more authority there than here, or that the backup's older schema cannot hold beside another account's: %s\n",
-			len(carriedRows.Dropped), strings.Join(carriedRows.Dropped, ", "))
-	}
-	if len(carriedRows.Cleared) > 0 {
-		_, _ = fmt.Fprintf(out, "Cleared the credentials of %d connections to outside services this server does not have, and turned them off; enter them again to use them: %s\n",
-			len(carriedRows.Cleared), strings.Join(carriedRows.Cleared, ", "))
-	}
-	if len(carriedRows.Limited) > 0 {
-		_, _ = fmt.Fprintf(out, "Kept %d with less than they had: %s\n", len(carriedRows.Limited), strings.Join(carriedRows.Limited, "; "))
-	}
-	if len(carriedRows.Stricter) > 0 {
-		kept := counted(len(carriedRows.Stricter), "security switch as this server has it", "security switches as this server has them")
-		_, _ = fmt.Fprintf(out, "Kept %s, stricter than the backup: %s\n", kept, strings.Join(carriedRows.Stricter, ", "))
-	}
-	return carriedRows.pluginProvisionRestricted, nil
-}
-
 // tablesPresent says which of tables the database has.
 func tablesPresent(ctx context.Context, tx pgx.Tx, tables []secretTable) (map[string]bool, error) {
 	names := make([]string, len(tables))
