@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -158,10 +159,7 @@ func hostZoneNamesAreRefused(t *testing.T) {
 // `go generate ./internal/settingscontract` with the toolchain go.mod names
 // and commit timezones_gen.go.
 func TestTimeZoneNamesAreTheToolchains(t *testing.T) {
-	goroot, err := exec.Command("go", "env", "GOROOT").Output()
-	if err != nil {
-		t.Skipf("no go command to ask for the toolchain's root: %v", err)
-	}
+	goroot := runtime.GOROOT()
 	archive, err := zip.OpenReader(filepath.Join(strings.TrimSpace(string(goroot)), "lib", "time", "zoneinfo.zip"))
 	if err != nil {
 		t.Skipf("this toolchain ships no time zone database to compare with: %v", err)
