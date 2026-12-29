@@ -181,6 +181,9 @@ type UserView struct {
 	Impersonation   *ImpersonationView `json:"impersonation,omitempty"`
 	// PasswordChangeRequired is v2-only: the frozen v1 body does not carry it.
 	PasswordChangeRequired bool `json:"-"`
+	// CreatedAt is v2-only (TokenPair.account_created_at): when the
+	// account was made. Not serialized in this view.
+	CreatedAt time.Time `json:"-"`
 	// PolicyPermissions is v2-only (Account.permissions): the permissions
 	// after the access-group mask, without the admin role grant that the
 	// frozen v1 Permissions list keeps (v1AccountPermissions).
@@ -723,6 +726,7 @@ func buildUserResponse(user *models.User, policy accountPolicy, impersonatorUser
 		DownloadAllowed: policy.DownloadAllowed,
 		// An impersonating administrator is not restricted (auth.Service.Refresh).
 		PasswordChangeRequired: user.PasswordChangeRequired && impersonatorUserID == nil,
+		CreatedAt:              user.CreatedAt,
 		PolicyPermissions:      policy.Permissions,
 	}
 	if resp.PolicyPermissions == nil {

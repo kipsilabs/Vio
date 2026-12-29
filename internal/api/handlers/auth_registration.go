@@ -134,6 +134,19 @@ func (h *AuthHandler) ListSessions(ctx context.Context, userID int) ([]*models.A
 // (created_at DESC, id DESC) and strictly after the key; the bool reports
 // whether at least one more follows. The repository applies every filter
 // before the limit, so has_more is decided on rows the page could emit.
+// ListSessionsPageByID is ListSessionsPage in ascending id order, strictly
+// after afterID: the listing a session limited to itself is served.
+func (h *AuthHandler) ListSessionsPageByID(ctx context.Context, userID int, afterID string, limit int) ([]*models.AuthSession, bool, error) {
+	sessions, err := h.service.GetSessionsPageByID(ctx, userID, afterID, limit+1)
+	if err != nil {
+		return nil, false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
+	}
+	if len(sessions) > limit {
+		return sessions[:limit], true, nil
+	}
+	return sessions, false, nil
+}
+
 func (h *AuthHandler) ListSessionsPage(ctx context.Context, userID int, after *auth.SessionKey, limit int) ([]*models.AuthSession, bool, error) {
 	sessions, err := h.service.GetSessionsPage(ctx, userID, after, limit+1)
 	if err != nil {

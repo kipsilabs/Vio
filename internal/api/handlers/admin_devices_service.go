@@ -3,6 +3,7 @@ package handlers
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -269,4 +270,57 @@ func (h *AdminHandler) ReadAdminUserDevices(ctx context.Context, userID int) ([]
 
 func (h *AdminHandler) AdminDevicesAvailable() bool {
 	return h != nil && h.userRepo != nil && h.storeProv != nil
+}
+
+// AdminAccountPeerNames is what a peer row of the direct-connection list shows
+// of one account: its username and the name of each of its devices by device ID.
+// A device with no name is absent from DeviceNames or holds an empty name.
+type AdminAccountPeerNames struct {
+	Username    string
+	DeviceNames map[string]string
+}
+
+// ErrPeerNamesIncomplete is returned with the names ReadAdminPeerNames did read
+// when an account or its devices could not be read.
+var ErrPeerNamesIncomplete = errors.New("peer names are incomplete")
+
+// ReadAdminPeerNames reads the names of several accounts for the peer list,
+// each equal to what ReadAdminUserDevices and the account's username give. An
+// account that does not exist has no entry. An account whose devices cannot be
+// read keeps an entry with its username and no device names, and an account
+// whose read fails has none; either way the call returns the names it read
+// together with ErrPeerNamesIncomplete. (Fork-shaped: per-account reads only;
+// upstream's shared-database batch read is a follow-up.)
+func (h *AdminHandler) ReadAdminPeerNames(ctx context.Context, userIDs []int) (map[int]AdminAccountPeerNames, error) {
+	if h.userRepo == nil || h.storeProv == nil {
+		return nil, apiError(http.StatusInternalServerError, "internal_error", "Device settings not configured")
+	}
+	names := make(map[int]AdminAccountPeerNames, len(userIDs))
+	incomplete := false
+	for _, userID := range userIDs {
+		user, err := h.userRepo.GetByID(ctx, userID)
+		if err != nil || user == nil {
+			if err != nil && !errors.Is(err, auth.ErrNotFound) {
+				slog.WarnContext(ctx, "peer name account read failed", "component", "api", "user_id", userID, "error", err)
+				incomplete = true
+			}
+			continue
+		}
+		views, err := h.ReadAdminUserDevices(ctx, userID)
+		if err != nil {
+			slog.WarnContext(ctx, "peer name device read failed", "component", "api", "user_id", userID, "error", err)
+			names[userID] = AdminAccountPeerNames{Username: user.Username}
+			incomplete = true
+			continue
+		}
+		entry := AdminAccountPeerNames{Username: user.Username, DeviceNames: make(map[string]string, len(views))}
+		for _, view := range views {
+			entry.DeviceNames[view.DeviceID] = view.DeviceName
+		}
+		names[userID] = entry
+	}
+	if incomplete {
+		return names, ErrPeerNamesIncomplete
+	}
+	return names, nil
 }
