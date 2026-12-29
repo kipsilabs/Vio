@@ -82,6 +82,8 @@ type TokenPair struct {
 	// User is the account read while an OAuth completion opens its session.
 	// Other token-pair paths return their account separately.
 	User *models.User
+	// GrantedApp marks a pair whose session another app's key opened.
+	GrantedApp bool
 }
 
 // SettingsGetter retrieves server settings by key.
