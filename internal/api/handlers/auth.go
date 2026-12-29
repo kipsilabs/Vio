@@ -34,6 +34,26 @@ type AuthHandler struct {
 	checkPrimaryProfile  apimw.PrimaryProfileChecker
 }
 
+// DirectRevoker withdraws the direct-connection enrollments that a sign-out, a
+// device removal or a profile delete ends. It reports no error: a store failure is its own to log,
+// and the enrollment then lapses at its lease end.
+type DirectRevoker interface {
+	// RevokeSession withdraws every entry of the account that the login session
+	// last enrolled or renewed, whatever device ID the entry names.
+	RevokeSession(ctx context.Context, userID int, sessionID string)
+	// RevokeSessions withdraws several of the account's sessions from one
+	// read of its entries, and stops when ctx ends; unlike a RevokeSession
+	// per session it carries on past an entry that keeps changing
+	// (directconn.Coordination.RevokeSessions).
+	RevokeSessions(ctx context.Context, userID int, sessionIDs []string)
+	// RevokeProfileDevice withdraws the account's entry for one device ID when
+	// it belongs to the profile.
+	RevokeProfileDevice(ctx context.Context, userID int, deviceID, profileID string)
+	// RevokeProfile withdraws every entry of the account that records the
+	// profile, whichever device holds it.
+	RevokeProfile(ctx context.Context, userID int, profileID string)
+}
+
 type accountPasswordService interface {
 	PasswordChangeAvailable(ctx context.Context, userID int) (bool, error)
 	ChangePassword(ctx context.Context, userID int, sessionID, currentPassword, newPassword string, signOutOtherSessions bool) error

@@ -689,6 +689,54 @@ type SessionManager struct {
 	// transportStops holds the stop channels of media transports this replica
 	// is currently serving, keyed by session ID. See WatchTransportStop.
 	transportStops map[string]map[chan struct{}]struct{}
+	// otherStreams counts an account's streams of another kind (live TV
+	// channels); see SetOtherStreams.
+	otherStreams   OtherStreams
+	acquireAccount AccountAcquirer
+}
+
+// OtherStreams counts an account's streams of another kind, and how many of
+// them are charged a transcode, so that one stream limit counts them all.
+// It is called with the manager's lock held and must not block.
+type OtherStreams func(ctx context.Context, userID int) (streams, transcodes int, err error)
+
+// SetOtherStreams makes admission count an account's other streams with its
+// playback sessions: live TV channels
+// (docs/architecture/tv-live-contract.md, "Admission and channel switches").
+// Nil counts none. A count that fails counts none.
+func (m *SessionManager) SetOtherStreams(count OtherStreams) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.otherStreams = count
+}
+
+// OtherStreams counts the account's streams that are not playback sessions,
+// for a caller that quotes the account's room before a start. Like admission,
+// it takes a count that fails for none.
+func (m *SessionManager) OtherStreams(ctx context.Context, userID int) int {
+	m.mu.RLock()
+	count := m.otherStreams
+	m.mu.RUnlock()
+	if count == nil {
+		return 0
+	}
+	streams, _, err := count(ctx, userID)
+	if err != nil {
+		return 0
+	}
+	return streams
+}
+
+// AccountAcquirer locks admission for an account and returns the number
+// of active streams and transcodes on the other replicas. The manager
+// releases the account once its local decision is visible to those peers.
+type AccountAcquirer func(ctx context.Context, userID int, excludeSessionID string) (streams, transcodes int, release func(), err error)
+
+// SetAcquireAccount installs the coordinator shared with live TV admission.
+func (m *SessionManager) SetAcquireAccount(acquire AccountAcquirer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.acquireAccount = acquire
 }
 
 // SessionLimits stores per-user admission limits. Zero values mean unlimited.
