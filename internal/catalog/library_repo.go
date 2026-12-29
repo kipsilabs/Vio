@@ -486,7 +486,7 @@ func (r *LibraryItemRepository) Delete(ctx context.Context, contentID string, fo
 // its surviving media_files rows and syncPresentLibraryState re-inserts the
 // membership from those rows.
 func (r *LibraryItemRepository) ReconcileFolderMembership(ctx context.Context, folderID int, protectedPathPrefixes []string) (int, int, []string, error) {
-	return r.reconcileMemberships(ctx, folderID, nil, protectedPathPrefixes, false)
+	return r.reconcileMemberships(ctx, folderID, nil, protectedPathPrefixes, false, nil)
 }
 
 // ReconcileItemMemberships removes stale memberships and orphaned items only
@@ -497,7 +497,7 @@ func (r *LibraryItemRepository) ReconcileItemMemberships(ctx context.Context, fo
 	if len(contentIDs) == 0 {
 		return 0, 0, nil, nil
 	}
-	return r.reconcileMemberships(ctx, folderID, contentIDs, protectedPathPrefixes, false)
+	return r.reconcileMemberships(ctx, folderID, contentIDs, protectedPathPrefixes, false, nil)
 }
 
 // ReconcileRelinkedItems cleans up after code outside the scanner relinks
