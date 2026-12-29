@@ -941,9 +941,14 @@ func listItemPrimaryImageSeedParts(item upstreamListItem) (string, string) {
 }
 
 func imageTagSeed(routeID, imageType, size, rawPath, thumbhash string, updatedAt time.Time) string {
+	// The stored path names the bytes, so the tag changes only when the
+	// image does. updatedAt is not seeded: list, detail and hint responses
+	// read it from different projections (some leave it zero), and one
+	// image must carry one tag in every response.
+	_ = updatedAt
 	rawPath = strings.TrimSpace(rawPath)
 	thumbhash = strings.TrimSpace(thumbhash)
-	if rawPath == "" && thumbhash == "" && updatedAt.IsZero() {
+	if rawPath == "" && thumbhash == "" {
 		return ""
 	}
 	parts := []string{
@@ -952,9 +957,6 @@ func imageTagSeed(routeID, imageType, size, rawPath, thumbhash string, updatedAt
 		normalizeImageCacheSize(size),
 		rawPath,
 		thumbhash,
-	}
-	if !updatedAt.IsZero() {
-		parts = append(parts, updatedAt.UTC().Format(time.RFC3339Nano))
 	}
 	return strings.Join(parts, "\x00")
 }
