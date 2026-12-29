@@ -16,6 +16,12 @@ const (
 	LearnedLimitIgnoreV3                = "ignore"
 	LearnedLimitClearV3                 = "clear"
 
+	// MediaTransportRegularV3 and MediaTransportDirectV3 are the closed values
+	// of media_transport: the transport a client asks for on start and replan,
+	// and the one a plan reports.
+	MediaTransportRegularV3 = "regular"
+	MediaTransportDirectV3  = "direct"
+
 	ProtocolV3                               = 3
 	FeatureBufferingQualityV1                = "buffering_quality_v1"
 	FeatureConnectionSpeedV1                 = "connection_speed_v1"
@@ -1024,30 +1030,75 @@ type StartRequestV3 struct {
 	QualityPreference         string `json:"quality_preference"`
 	// False pins the source file through start and every replan. Encoding and
 	// delivery can still adapt to the viewer without changing the timeline.
-	AllowAlternateVersions     *bool                     `json:"allow_alternate_versions,omitempty"`
-	SubtitleFidelityPreference SubtitleFidelityV3        `json:"subtitle_fidelity_preference"`
-	StartPosition              *float64                  `json:"start_position,omitempty"`
-	ProgressPersistence        ProgressPersistenceV3     `json:"progress_persistence,omitempty"`
-	AudioTrackID               string                    `json:"audio_track_id,omitempty"`
-	CarriedAudioTrackID        string                    `json:"carried_audio_track_id,omitempty"`
-	FileSelection              FileSelectionV3           `json:"file_selection,omitempty"`
-	ForceRelink                bool                      `json:"force_relink,omitempty"`
-	OfferedVirtualURI          string                    `json:"offered_virtual_uri,omitempty"`
-	AudioTrackIndex            *int                      `json:"audio_track_index,omitempty"`
-	SubtitleTrackID            string                    `json:"subtitle_track_id,omitempty"`
-	SubtitleTrackIndex         *int                      `json:"subtitle_track_index,omitempty"`
-	Metered                    bool                      `json:"metered"`
-	BandwidthEstimateKbps      *int                      `json:"bandwidth_estimate_kbps,omitempty"`
-	BandwidthEstimateSource    string                    `json:"bandwidth_estimate_source,omitempty"`
-	ObservedThroughputKbps     *int                      `json:"observed_throughput_kbps,omitempty"`
-	LearnedLimit               string                    `json:"learned_limit,omitempty"`
-	BandwidthCapKbps           *int                      `json:"bandwidth_cap_kbps,omitempty"`
-	Capabilities               ClientCodecCapabilitiesV3 `json:"client_capabilities"`
-	ClientPlaybackContext      ClientPlaybackContextV3   `json:"client_playback_context"`
+	AllowAlternateVersions     *bool                 `json:"allow_alternate_versions,omitempty"`
+	SubtitleFidelityPreference SubtitleFidelityV3    `json:"subtitle_fidelity_preference"`
+	StartPosition              *float64              `json:"start_position,omitempty"`
+	ProgressPersistence        ProgressPersistenceV3 `json:"progress_persistence,omitempty"`
+	// Origin says what the play came from: library, or tv for a play a
+	// client started from a TV channel. Omitted means library. It is a label
+	// for the admin views, except as FollowsSchedule says.
+	Origin                  PlayOriginV3    `json:"origin,omitempty"`
+	AudioTrackID            string          `json:"audio_track_id,omitempty"`
+	CarriedAudioTrackID     string          `json:"carried_audio_track_id,omitempty"`
+	FileSelection           FileSelectionV3 `json:"file_selection,omitempty"`
+	ForceRelink             bool            `json:"force_relink,omitempty"`
+	OfferedVirtualURI       string          `json:"offered_virtual_uri,omitempty"`
+	AudioTrackIndex         *int            `json:"audio_track_index,omitempty"`
+	SubtitleTrackID         string          `json:"subtitle_track_id,omitempty"`
+	SubtitleTrackIndex      *int            `json:"subtitle_track_index,omitempty"`
+	Metered                 bool            `json:"metered"`
+	BandwidthEstimateKbps   *int            `json:"bandwidth_estimate_kbps,omitempty"`
+	BandwidthEstimateSource string          `json:"bandwidth_estimate_source,omitempty"`
+	ObservedThroughputKbps  *int            `json:"observed_throughput_kbps,omitempty"`
+	LearnedLimit            string          `json:"learned_limit,omitempty"`
+	BandwidthCapKbps        *int            `json:"bandwidth_cap_kbps,omitempty"`
+	// MediaTransport is the transport the client asks the media to use:
+	// regular or direct. Omitted means regular. Only /api/v2 honors it.
+	MediaTransport        string                    `json:"media_transport,omitempty"`
+	Capabilities          ClientCodecCapabilitiesV3 `json:"client_capabilities"`
+	ClientPlaybackContext ClientPlaybackContextV3   `json:"client_playback_context"`
 }
 
 func (r StartRequestV3) AllowsAlternateVersions() bool {
 	return r.AllowAlternateVersions == nil || *r.AllowAlternateVersions
+}
+
+// FollowsSchedule reports a play that a TV channel's schedule places: the slot
+// was laid out for the length of the file the start names, so another version
+// stands in best when it is as long.
+func (r StartRequestV3) FollowsSchedule() bool {
+	return r.Origin == PlayOriginTVV3
+}
+
+// PlayOriginV3 is what a client says a play came from. It labels the session
+// for an administrator. No access, concurrency, quality or transcode decision
+// reads it. The search for another version does, only to prefer versions as
+// long as the requested one and to move the position so that the others end when
+// it would. A client that claims tv for any file gains nothing by it.
+//
+// The value is declared by the client and never verified: the server does
+// not check that a tune preceded a start that says tv, or that none preceded
+// one that says library. So nothing may use it to leave a play out of a view
+// or a count, or to hide one: not Insights, not a parental view, not a
+// history filter that someone relies on. A client that wanted a play missing
+// from such a view would only have to send the other value. A feature that
+// needs to know a play came from a channel needs a source the server
+// verified, such as a tune it recorded.
+type PlayOriginV3 string
+
+const (
+	PlayOriginLibraryV3 PlayOriginV3 = "library"
+	PlayOriginTVV3      PlayOriginV3 = "tv"
+)
+
+// NormalizePlayOrigin reads a stored or declared origin: tv, and library
+// for everything else, which includes the empty origin of a play that
+// declared none.
+func NormalizePlayOrigin(origin string) PlayOriginV3 {
+	if origin == string(PlayOriginTVV3) {
+		return PlayOriginTVV3
+	}
+	return PlayOriginLibraryV3
 }
 
 // ProgressPersistenceV3 declares which side owns durable item resume/history.

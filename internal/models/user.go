@@ -90,14 +90,17 @@ type CreateUserInput struct {
 	// and local password sign-in off. Password must be empty, and
 	// LocalPasswordLoginEnabled nil or false.
 	NoPassword                 bool
-	PasswordChangeRequired     bool // Password is temporary; see User.PasswordChangeRequired
+	PasswordChangeRequired     bool  // Password is temporary; see User.PasswordChangeRequired
+	Enabled                    *bool // nil defaults to true (enabled)
 	LocalPasswordLoginEnabled  *bool
 	Role                       string // e.g. "admin", "user"
 	Permissions                []string
 	LibraryIDs                 []int
 	MaxPlaybackQuality         *string
 	MaxStreams                 *int
+	ReservedLiveStreams        *int
 	ConditionalLiveStreams     *int
+	LiveStreamPriority         *int // nil = DefaultLiveStreamPriority
 	MaxTranscodes              *int
 	MaxRemoteStreamBitrateKbps *int
 	MaxLocalStreamBitrateKbps  *int
