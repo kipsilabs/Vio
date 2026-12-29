@@ -393,6 +393,9 @@ type Dependencies struct {
 	AdminAccessGroups    AdminAccessGroupService
 	// AdminPlaybackHistory pages the finalized playback log for administrators (*handlers.AdminHandler).
 	AdminPlaybackHistory AdminPlaybackHistoryService
+	// AdminMediaTransfers is set only while stream telemetry, which feeds the
+	// transfer log, is enabled.
+	AdminMediaTransfers AdminMediaTransferService
 	// AdminAccountDevices lists one account's devices (*handlers.AdminHandler).
 	AdminAccountDevices AdminAccountDeviceService
 	// AdminWatchSummary totals one account's finalized plays (*handlers.AdminHandler).
