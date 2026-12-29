@@ -19,7 +19,7 @@ type olderSchemaLoader struct {
 	advanced *[]string
 }
 
-func (l olderSchemaLoader) CarryCredentials(context.Context, string, string) (CarriedCredentials, error) {
+func (l olderSchemaLoader) CarryCredentials(context.Context, string, string, AppKeyCarry) (CarriedCredentials, error) {
 	*l.carries++
 	if *l.carries == 1 {
 		return CarriedCredentials{}, &pgconn.PgError{Code: "42703", Message: `column "is_owner" does not exist`}

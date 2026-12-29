@@ -1702,7 +1702,7 @@ func TestServerSpecificSettingsComeFromTheLiveServerDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (PGLoader{}).CarryServerSpecificSettings(ctx, restoredURL, liveURL); err != nil {
+	if _, err := (PGLoader{}).CarryServerSpecificSettings(ctx, restoredURL, liveURL, false); err != nil {
 		t.Fatal(err)
 	}
 	var fromLive []string
