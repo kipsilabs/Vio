@@ -259,6 +259,16 @@ const FeatureHLSVariableSubstitutionV3 = "hls_variable_substitution_v1"
 // features list.
 const FeatureCodecChannelCeilingsV3 = "codec_channel_ceilings_v1"
 
+// FeaturePausedTimeoutV3 is the client's statement that it handles the
+// playback_session_paused_timeout problem: a session the server ended after
+// it stayed paused past the administrator's timeout answers progress, replan
+// and control-ticket requests 410 with that type, and the client leaves the
+// player the way an administrator stop makes it, with its paused-timeout
+// notice. A client without it gets playback_session_ended for the same end.
+// It is attempt-sticky (see AttemptStickyFeaturesV3). It exists only on
+// /api/v2 (see NativeServerFeaturesV3).
+const FeaturePausedTimeoutV3 = "paused_timeout_v1"
+
 // Worker transport features are protocol capabilities rather than media
 // transformations. They let route planning exclude an older worker before a
 // client is handed a URL that worker cannot serve.
@@ -427,7 +437,7 @@ func ServerFeaturesV3() []string {
 // advertises and honors only on /api/v2. They postdate the /api/v1 freeze, so
 // the frozen surface neither advertises nor negotiates them.
 func NativeServerFeaturesV3() []string {
-	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureLiveInventoryV3, FeatureSourceCommittedV3, FeatureInventoryUpdatedV3, FeatureDeferredTrackInventoryV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureSubtitleSelectionRejectedV3, FeatureSubtitleInventoryUnavailableV3)
+	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureLiveInventoryV3, FeatureSourceCommittedV3, FeatureInventoryUpdatedV3, FeatureDeferredTrackInventoryV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureSubtitleSelectionRejectedV3, FeatureSubtitleInventoryUnavailableV3, FeaturePausedTimeoutV3)
 }
 
 // HLSVariableSubstitutionV3 reports whether the request's hls delivery
@@ -2471,7 +2481,7 @@ func HasFeatureV3(features []string, wanted string) bool {
 //
 // Stop/start is the explicit boundary for changing any of them.
 func AttemptStickyFeaturesV3() []string {
-	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureDefaultAudioReconcileResponseV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3}
+	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureDefaultAudioReconcileResponseV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3, FeaturePausedTimeoutV3}
 }
 
 // PinAttemptStickyFeaturesV3 returns requested with every attempt-sticky

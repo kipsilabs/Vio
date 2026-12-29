@@ -294,3 +294,99 @@ func (s *PushDeviceService) RetireAndroidPush(ctx context.Context, cmd AndroidPu
 	}
 	return store.RetireAndroidPush(ctx, cmd)
 }
+
+// AndroidPushReset asks to drop an Android installation's binding so the
+// account that owns it can register again from scratch. InstallationKey is the
+// caller's current key: an installation already bound to it is left alone, so
+// a reset retried after its response was lost cannot undo the registration
+// that followed it.
+type AndroidPushReset struct {
+	UserID          int
+	DeviceID        string
+	InstallationKey string
+}
+
+// ResetAndroidPushInstallation clears an installation the caller's account
+// owns so its next registration binds a new key at any generation, as after a
+// reinstall or a cleared app storage. It deletes the installation's Android
+// rows, whose pending attempts cascade, under the installation lock. The row
+// itself is cleared rather than deleted, so a registration waiting on the lock
+// reads a cleared installation instead of a vanished one. The row keeps its
+// account, so no other account can bind the device_id before the owner
+// registers again. It also keeps the hash of the reset's key, which a
+// session-less retirement must match to store a fence, so a later reset with
+// another key replaces that hash even before the owner registers. It reports
+// false, writing nothing, for an installation with no ordered record or one
+// already bound to, or reset with, the caller's key. An installation another
+// account owns returns ErrPushInstallationProof.
+func (r *PushDeviceRepository) ResetAndroidPushInstallation(ctx context.Context, cmd AndroidPushReset) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, ErrPushDeviceUnavailable
+	}
+	if cmd.UserID <= 0 || cmd.DeviceID == "" || cmd.DeviceID != strings.TrimSpace(cmd.DeviceID) || len(cmd.DeviceID) > 128 {
+		return false, ErrPushDeviceInvalid
+	}
+	if !validInstallationKey(cmd.InstallationKey) {
+		return false, ErrPushInstallationProof
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	// Rolling back also drops the placeholder row the lock inserts for an
+	// unknown installation.
+	defer func() { _ = tx.Rollback(ctx) }()
+	generation, err := lockAndroidPushInstallation(ctx, tx, cmd.DeviceID)
+	if err != nil {
+		return false, err
+	}
+	var storedKey string
+	var storedUser int
+	if err = tx.QueryRow(ctx, `SELECT installation_key_hash,user_id FROM android_push_installations WHERE device_id=$1`, cmd.DeviceID).Scan(&storedKey, &storedUser); err != nil {
+		return false, err
+	}
+	if generation == 0 && storedUser == 0 {
+		return false, nil
+	}
+	if storedUser != cmd.UserID {
+		return false, ErrPushInstallationProof
+	}
+	if hmac.Equal([]byte(storedKey), []byte(pushDigest([]byte(cmd.InstallationKey)))) {
+		return false, nil
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM push_devices WHERE device_id=$1 AND platform=$2`, cmd.DeviceID, PushPlatformAndroid); err != nil {
+		return false, err
+	}
+	// The reset's key stays as the only proof a session-less retirement can
+	// give before the owner registers again; generation 0 still lets the next
+	// registration bind with any key.
+	if _, err = tx.Exec(ctx, `UPDATE android_push_installations SET installation_key_hash=$2,generation=0,profile_id='',intent_hash='',registration_id='',server_device_id='',push_mode='',removed=false WHERE device_id=$1`, cmd.DeviceID, pushDigest([]byte(cmd.InstallationKey))); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+type androidPushResettingStore interface {
+	ResetAndroidPushInstallation(context.Context, AndroidPushReset) (bool, error)
+}
+
+// AndroidPushResetAvailable reports whether ordered Android storage can reset
+// an installation for its owning account.
+func (s *PushDeviceService) AndroidPushResetAvailable() bool {
+	if !s.Available() {
+		return false
+	}
+	_, ok := s.store.(androidPushResettingStore)
+	return ok
+}
+
+func (s *PushDeviceService) ResetAndroidPushInstallation(ctx context.Context, cmd AndroidPushReset) (bool, error) {
+	if !s.Available() {
+		return false, ErrPushDeviceUnavailable
+	}
+	store, ok := s.store.(androidPushResettingStore)
+	if !ok {
+		return false, ErrPushDeviceUnavailable
+	}
+	return store.ResetAndroidPushInstallation(ctx, cmd)
+}
