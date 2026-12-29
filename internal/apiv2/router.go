@@ -555,6 +555,7 @@ type Dependencies struct {
 	NodePairings                   NodePairingService
 	AdminAuthGroupMappings         AdminAuthGroupMappingService
 	AdminSubtitleJobs              AdminSubtitleJobReader
+	AdminSubtitleJobControl        AdminSubtitleJobControl
 	AdminSignInRisk                AdminSignInRiskService
 	CustomOverlays                 CustomOverlayService
 	// AppKeys stores app keys; nil reports the capability not_configured.

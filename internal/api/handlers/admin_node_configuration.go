@@ -22,6 +22,11 @@ func (h *NodeHandler) SetConfigurationStore(store AdminNodeConfigurationStore) {
 	h.configurationWake = make(chan struct{}, 1)
 }
 
+// NodePaired wakes configuration readers after a pairing enrolled a node.
+func (h *NodeHandler) NodePaired(ctx context.Context, nodeID int) {
+	h.configurationChanged()
+}
+
 func (h *NodeHandler) configurationChanged() {
 	select {
 	case h.configurationWake <- struct{}{}:
