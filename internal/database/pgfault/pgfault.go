@@ -39,9 +39,10 @@ func Transient(err error) bool {
 	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
 	}
+	// Fork pins pgx v5.9, which has no pgconn.ErrConnClosed sentinel: a
+	// closed connection surfaces through the net/EOF checks above and below.
 	return errors.Is(err, io.EOF) || // closed while TLS was being set up
 		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, pgconn.ErrConnClosed) ||
 		// Only standbys reachable, for a URL that asks for read-write or primary.
 		errors.Is(err, pgconn.ErrReadOnlyConnection) ||
 		errors.Is(err, pgconn.ErrStandbyConnection)
