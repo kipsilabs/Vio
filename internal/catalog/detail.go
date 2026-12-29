@@ -2115,6 +2115,8 @@ func (s *DetailService) GetItemDetailWithOptions(ctx context.Context, contentID 
 const (
 	detailTypeAudiobook = "audiobook"
 	detailTypeEbook     = "ebook"
+	detailTypeEpisode   = "episode"
+	detailTypeExtra     = "extra"
 )
 
 // ItemVersionsOptions shapes what GetItemVersionsWithOptions answers.
@@ -6665,4 +6667,19 @@ func variantContainsFileID(v PlaybackVariant, fileID int) bool {
 		}
 	}
 	return false
+}
+
+func variantFirstPartFile(v PlaybackVariant) (FileVersion, bool) {
+	if len(v.Parts) == 0 || len(v.Parts[0].Versions) == 0 {
+		return FileVersion{}, false
+	}
+	part := v.Parts[0]
+	if part.DefaultFileID > 0 {
+		for _, version := range part.Versions {
+			if version.FileID == part.DefaultFileID {
+				return version, true
+			}
+		}
+	}
+	return part.Versions[0], true
 }
