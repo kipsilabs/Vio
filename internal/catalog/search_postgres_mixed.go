@@ -18,6 +18,79 @@ func searchPlanArgs(args []any) []any {
 	return append([]any{pgx.QueryExecModeCacheDescribe}, args...)
 }
 
+func buildSearchItemsByIDsWithAccessSQL(
+	contentIDs []string,
+	filter AccessFilter,
+	mediaSelect string,
+	episodeSelect string,
+) (string, []any) {
+	args := []any{contentIDs}
+	argIdx := 2
+	mediaConditions := []string{"hydrated_mi.content_id = ANY($1)"}
+	ApplyListedLibraryAccessFilter("hydrated_mi.content_id", filter, &mediaConditions, &args, &argIdx)
+	applyAccessFilter("hydrated_mi", AccessFilter{
+		MaturityLimits:     filter.MaturityLimits,
+		ExcludedMediaTypes: filter.ExcludedMediaTypes,
+	}, &mediaConditions, &args, &argIdx)
+
+	episodeConditions := []string{"mi.content_id = ANY($1)"}
+	ApplyEpisodeLibraryAccessFilter("mi.content_id", filter, &episodeConditions, &args, &argIdx)
+	appendEpisodeParentLibraryAccessByEpisodeID("mi.content_id", filter, &episodeConditions, &args, &argIdx)
+	applyEpisodeRelationAccessFilter("mi", AccessFilter{
+		MaturityLimits:     filter.MaturityLimits,
+		ExcludedMediaTypes: filter.ExcludedMediaTypes,
+	}, &episodeConditions, &args, &argIdx)
+
+	query := fmt.Sprintf(`
+		SELECT %s
+		FROM media_items hydrated_mi
+		WHERE %s
+		UNION ALL
+		SELECT %s
+		FROM %s
+		WHERE %s`,
+		mediaSelect, strings.Join(mediaConditions, " AND "),
+		episodeSelect, episodeCatalogBaseRelation, strings.Join(episodeConditions, " AND "))
+	return query, args
+}
+
+// FilterAccessibleSearchIDs returns the subset of mixed media-item and episode
+// content IDs that pass filter, projecting only content_id.
+func (r *ItemRepository) FilterAccessibleSearchIDs(
+	ctx context.Context,
+	contentIDs []string,
+	filter AccessFilter,
+) (map[string]bool, error) {
+	if len(contentIDs) == 0 || (filter.AllowedLibraryIDs != nil && len(filter.AllowedLibraryIDs) == 0) {
+		return map[string]bool{}, nil
+	}
+
+	query, args := buildSearchItemsByIDsWithAccessSQL(
+		contentIDs,
+		filter,
+		"hydrated_mi.content_id",
+		"mi.content_id",
+	)
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("filtering accessible search ids: %w", err)
+	}
+	defer rows.Close()
+
+	available := make(map[string]bool, len(contentIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning accessible search id: %w", err)
+		}
+		available[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating accessible search ids: %w", err)
+	}
+	return available, nil
+}
+
 // GetSearchItemsByIDsWithAccess hydrates mixed search hits in one round trip.
 // Meilisearch IDs are only candidates: both branches reapply the effective
 // access filter, and callers restore provider order after this method returns.
