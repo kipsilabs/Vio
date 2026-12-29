@@ -870,6 +870,14 @@ func (r *ItemRepository) CustomTags(ctx context.Context, contentID string) ([]st
 }
 
 // GetByID retrieves a media item by its content ID.
+// GetByTitleYearType finds a media item by exact title, year, and type match.
+// Used for dedup when external IDs are not available.
+// Returns ErrItemNotFound if no match.
+func (r *ItemRepository) GetByTitleYearType(ctx context.Context, title string, year int, itemType string) (*models.MediaItem, error) {
+	query := `SELECT ` + itemColumns + ` FROM media_items WHERE title = $1 AND year = $2 AND type = $3 LIMIT 1`
+	return scanItem(r.pool.QueryRow(ctx, query, title, year, itemType))
+}
+
 func (r *ItemRepository) GetByID(ctx context.Context, contentID string) (*models.MediaItem, error) {
 	query := `SELECT ` + itemColumns + ` FROM media_items WHERE content_id = $1`
 	return scanItem(r.pool.QueryRow(ctx, query, contentID))
