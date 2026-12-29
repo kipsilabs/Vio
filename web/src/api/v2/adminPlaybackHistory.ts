@@ -5,7 +5,7 @@ import {
   type ProfileRequestContextSnapshot,
 } from "@/api/client";
 import type { AdminPlaybackHistoryItem } from "@/api/types";
-import { v2, type V2Query, type V2Result } from "./request";
+import { V2ProblemError, v2, type V2Query, type V2Result } from "./request";
 import { t } from "@/i18n";
 
 export type AdminPlaybackHistoryQuery = V2Query<"GET /api/v2/admin/playback-history">;
@@ -125,3 +125,34 @@ export async function listAdminPlaybackHistory(
     nextCursor: body.page.next_cursor ?? null,
   };
 }
+/** Reads one finalized playback session by ID; returns null on 404. */
+export async function getAdminPlaybackHistoryEntry(
+  sessionId: string,
+  scope: string,
+  signal?: AbortSignal,
+): Promise<AdminPlaybackHistoryItem | null> {
+  const context = captureProfileRequestContext();
+  if (!context || adminPlaybackHistoryScope() !== scope) throw new StaleApiRequestContextError();
+  try {
+    const entry = await v2("GET /api/v2/admin/playback-history/{session_id}", {
+      path: { session_id: sessionId },
+      profileContext: context,
+      signal,
+    });
+    if (!isCapturedProfileAuthorityActive(context) || adminPlaybackHistoryScope() !== scope) {
+      throw new StaleApiRequestContextError();
+    }
+    if (!isEntry(entry)) {
+      throw new Error(t("web.admin.errors.playbackHistoryInvalid"));
+    }
+    return adminPlaybackHistoryItemFromV2(entry);
+  } catch (err) {
+    if (err instanceof V2ProblemError && err.status === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Reads one page of the finalized playback log under the authority captured

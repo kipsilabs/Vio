@@ -17,6 +17,7 @@ import {
 import { createPortal } from "react-dom";
 import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
 import { useT } from "@/i18n";
+import type { IssueTarget, IssueTargetKind } from "@/lib/issueText";
 import { useLocation, useNavigate } from "react-router";
 import {
   type LucideIcon,
@@ -349,6 +350,15 @@ export interface ActionBarProps {
   onShowMediaInfo?: () => void;
   /** Library item type for playback history links. */
   historyType?: ItemDetail["type"];
+  /**
+   * Library item type for playback history and issue reports. Set it even
+   * when the viewer cannot report issues. The fork's ActionBar renders no
+   * report action yet (issues UI is named backlog); the prop is carried so
+   * MediaUserActionBar's report subject wiring type-checks.
+   */
+  reportKind?: IssueTargetKind;
+  /** What a report would name as being reported. */
+  reportSubject?: IssueTarget;
   isAdmin?: boolean;
   canCurateMetadata?: boolean;
   /** Enables the "Edit Markers" action (playable items only: movies/episodes). */

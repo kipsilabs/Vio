@@ -15,7 +15,6 @@ import {
   useTitleAllowanceProfiles,
 } from "@/hooks/queries/titleAllowances";
 import { useT } from "@/i18n";
-import { episodeName } from "@/lib/episodeCardLabels";
 
 import ActionBar, { type ActionBarProps } from "./ActionBar";
 
