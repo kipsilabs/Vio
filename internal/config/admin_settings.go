@@ -67,6 +67,7 @@ const ChapterThumbnailSoftwareToneMapSettingKey = "playback.chapter_thumbnail_so
 // deployment may execute.
 const (
 	PlaybackTranscodeHardwareToneMapSettingKey = "playback.transcode_hardware_tone_map_enabled"
+	PlaybackTranscodeVPPToneMapSettingKey      = "playback.transcode_vpp_tone_map_enabled"
 	PlaybackTranscodeSoftwareToneMapSettingKey = "playback.transcode_software_tone_map_enabled"
 )
 
