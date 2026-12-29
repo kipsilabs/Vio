@@ -224,6 +224,7 @@ type metadataItemLocalizationRepo interface {
 	Get(ctx context.Context, contentID, language string) (*models.MediaItemLocalization, error)
 	UpsertForIdentity(ctx context.Context, loc *models.MediaItemLocalization, identity catalog.ItemIdentity) (bool, error)
 	UpsertDescriptionsForIdentity(ctx context.Context, contentID string, descriptions []catalog.LocalizedDescription, identity catalog.ItemIdentity) error
+	UpsertTitlesForIdentity(ctx context.Context, contentID string, titles []catalog.LocalizedTitle, identity catalog.ItemIdentity) error
 	ClearMatchText(ctx context.Context, contentID string, keepTitle, keepText bool) error
 }
 

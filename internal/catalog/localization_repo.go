@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -805,6 +806,71 @@ func (r *MediaItemLocalizationRepository) UpsertDescriptionsForIdentity(ctx cont
 	}
 	if err := r.pool.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("upserting media item localized descriptions: %w", err)
+	}
+	return nil
+}
+
+// LocalizedTitle is an item's title in one language. Replace overwrites a
+// stored title; without it only an empty one is filled.
+type LocalizedTitle struct {
+	Language, Title, SortTitle string
+	Replace                    bool
+}
+
+// UpsertTitlesForIdentity stores an item's titles in several languages,
+// leaving each row's other fields alone. Like UpsertForIdentity it lands only
+// while the item still holds identity, and it also stays out while the item's
+// title is locked.
+//
+// A title equal to the item's own is not stored, and empties one that was: the
+// row falls back to the item's title, and most languages share it.
+func (r *MediaItemLocalizationRepository) UpsertTitlesForIdentity(ctx context.Context, contentID string, titles []LocalizedTitle, identity ItemIdentity) error {
+	if len(titles) == 0 {
+		return nil
+	}
+	languages := make([]string, len(titles))
+	names := make([]string, len(titles))
+	sortTitles := make([]string, len(titles))
+	replace := make([]bool, len(titles))
+	for i, title := range titles {
+		languages[i], names[i], sortTitles[i], replace[i] = title.Language, title.Title, title.SortTitle, title.Replace
+	}
+	_, err := r.pool.Exec(ctx, `
+		WITH item AS (
+			SELECT content_id, title
+			FROM media_items
+			WHERE content_id = $1 AND tmdb_id = $6 AND tvdb_id = $7 AND imdb_id = $8
+			  AND NOT `+itemFieldLockedSQL(fieldNameLocked)+`
+			FOR SHARE
+		), incoming AS (
+			SELECT item.content_id, n.language,
+			       CASE WHEN n.title = item.title THEN '' ELSE n.title END AS title,
+			       CASE WHEN n.title = item.title THEN '' ELSE n.sort_title END AS sort_title,
+			       n.replace
+			FROM item, unnest($2::text[], $3::text[], $4::text[], $5::bool[]) AS n(language, title, sort_title, replace)
+		)
+		INSERT INTO media_item_localizations AS loc (
+			content_id, language, title, sort_title, overview, tagline,
+			poster_path, poster_source_path, poster_thumbhash,
+			backdrop_path, backdrop_source_path, backdrop_thumbhash,
+			logo_path, logo_source_path
+		)
+		SELECT i.content_id, i.language, i.title, i.sort_title, '', '', '', '', '', '', '', '', '', ''
+		FROM incoming i
+		LEFT JOIN media_item_localizations stored USING (content_id, language)
+		-- Only rows that change, so an unchanged refresh writes nothing.
+		WHERE COALESCE(stored.title, '') <> i.title
+		  AND (i.replace OR COALESCE(stored.title, '') = '')
+		ORDER BY i.language
+		ON CONFLICT (content_id, language) DO UPDATE SET
+			title = EXCLUDED.title,
+			sort_title = EXCLUDED.sort_title,
+			updated_at = NOW()
+		WHERE COALESCE(loc.title, '') = ''
+		   OR (SELECT i.replace FROM incoming i WHERE i.language = EXCLUDED.language)
+	`, contentID, languages, names, sortTitles, replace, identity.Tmdb, identity.Tvdb, identity.Imdb)
+	if err != nil {
+		return fmt.Errorf("upserting media item localized titles: %w", err)
 	}
 	return nil
 }
