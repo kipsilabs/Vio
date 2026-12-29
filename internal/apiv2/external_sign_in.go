@@ -25,6 +25,7 @@ type ExternalSignInService interface {
 	IdentitiesAvailable() bool
 	ConnectionTestAvailable() bool
 	ListIdentities(ctx context.Context, userID int) ([]handlers.ExternalIdentityView, error)
+	ListLocalPasswordOffAccounts(ctx context.Context, q auth.LocalPasswordOffQuery) (auth.LocalPasswordOffPage, error)
 	CanUnlinkAccountIdentity(ctx context.Context, userID int) (bool, error)
 	// MayUnlinkAccountIdentity applies the household-manager rule to
 	// disconnecting an identity: (account, acting profile, PIN verifier).
@@ -628,4 +629,6 @@ func registerExternalSignIn(reg *Registry) {
 		}
 		return out, nil
 	})
+
+	registerLocalPasswordOffAccounts(reg)
 }
