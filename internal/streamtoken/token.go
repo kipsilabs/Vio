@@ -87,9 +87,15 @@ type Claims struct {
 	CopyAudioCodec          string  `json:"cac,omitempty"`
 	HLSVariableSubstitution bool    `json:"hlsvs,omitempty"`
 	AudioChannels           int     `json:"ach,omitempty"`
-	AudioTrackIndex         int     `json:"ati,omitempty"`
-	RequireAudioTrack       bool    `json:"rat,omitempty"`
-	AudioOnly               bool    `json:"ao,omitempty"`
+	// ProxyNodeID binds a download or bandwidth-probe token to the media
+	// proxy it was issued for, by that proxy's stream_nodes row id, the
+	// identity routed playback binds its egress to. A proxy refuses a token
+	// bound to another proxy. Zero is a token from a server that predates the
+	// binding; proxies accept it until its short lifetime ends.
+	ProxyNodeID       int  `json:"pxnid,omitempty"`
+	AudioTrackIndex   int  `json:"ati,omitempty"`
+	RequireAudioTrack bool `json:"rat,omitempty"`
+	AudioOnly         bool `json:"ao,omitempty"`
 	// DVProfile is the file's Dolby Vision profile (0 = none); remux nodes
 	// use it to strip dangling profile 7 RPUs. Absent in older tokens, which
 	// decodes as 0 (no strip — the pre-existing behavior).
