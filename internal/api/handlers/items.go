@@ -2782,6 +2782,35 @@ func (h *ItemsHandler) ContextAccessFilter(ctx context.Context, opts AccessFilte
 type ItemViewer struct {
 	Access    catalog.AccessFilter
 	ProfileID string
+	// UserID is the account whose view the read answers when it is not the
+	// caller's own: an administrator reading one profile of another account
+	// sets it, with Access built from that profile's scope. Watch state,
+	// marks, ratings and file-path visibility then come from that account,
+	// never from the identity on the context. Zero answers for the caller.
+	UserID int
+	// IncludeCardAvailability runs the season/series presence lookup for
+	// poster badges. Only /api/v2 sets it, and only for a profile that draws
+	// the availability badge (access.Scope.CardAvailability): Availability is
+	// json:"-" on the frozen v1 card and season shapes, and nobody else shows
+	// the counts, so neither pays for the aggregation.
+	IncludeCardAvailability bool
+	// SkipWatchlistPromotion keeps the read from moving the profile's
+	// watchlist title entries onto its library watchlist, which item detail
+	// and a watchlist-source browse otherwise do first. An administrator
+	// reading another account's profile sets it, since a read must not
+	// change the profile's watchlist; in_watchlist and the watchlist source
+	// then report the stored library watchlist only. Browse carries it onto
+	// the catalog request (catalog.CatalogRequest.SkipWatchlistPromotion).
+	SkipWatchlistPromotion bool
+}
+
+// accountID is the account whose per-viewer state the read reports: UserID
+// when set, otherwise the authenticated account.
+func (v ItemViewer) accountID(ctx context.Context) int {
+	if v.UserID != 0 {
+		return v.UserID
+	}
+	return apimw.GetUserID(ctx)
 }
 
 // viewerFromRequest pairs an already-resolved access filter with the
