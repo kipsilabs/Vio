@@ -22,6 +22,16 @@ export interface PickerCard {
   poster_url?: string;
   poster_thumbhash?: string;
   library_id?: number;
+  series_id?: string;
+  series_title?: string;
+  season_number?: number | null;
+  episode_number?: number | null;
+  air_date?: string | null;
+  position_seconds?: number;
+  duration_seconds?: number;
+  poster_is_episode_still?: boolean;
+  /** A series' episode labels: "air_date" labels its episodes by date. */
+  episode_labels?: string;
 }
 
 export function PosterTile({

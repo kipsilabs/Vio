@@ -199,7 +199,10 @@ describe("item query helpers", () => {
 
   it("warns when the refresh succeeded but artwork caching did not finish", async () => {
     const invalidateQueries = vi.fn().mockResolvedValue(undefined);
-    mocks.useQueryClient.mockReturnValue({ invalidateQueries });
+    mocks.useQueryClient.mockReturnValue({
+      invalidateQueries,
+      resetQueries: vi.fn().mockResolvedValue(undefined),
+    });
 
     useRefreshItemMetadata();
     const options = mocks.useMutation.mock.calls[

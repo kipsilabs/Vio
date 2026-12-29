@@ -10,6 +10,12 @@ import { isPlaybackSessionEndedError } from "../player-fetch";
 import { toMediaTime } from "../utils/mediaTimeline";
 
 /**
+ * The video has no position that stands for what the viewer sees: it has none yet, or it has not
+ * caught up with the playhead on screen.
+ */
+export class PlaybackPositionError extends Error {}
+
+/**
  * Reports watch progress to the server every 10 seconds.
  * Reads currentTime and paused state from the video element.
  * An optional streamOriginRef maps player-local time back onto the original

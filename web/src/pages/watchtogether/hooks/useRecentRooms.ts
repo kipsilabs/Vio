@@ -158,10 +158,6 @@ export function leaveRecentRoom(room: RecentRoomIdentity) {
   );
 }
 
-export function forgetRecentRoom(room: RecentRoomIdentity) {
-  const key = recentRoomKey(room);
-  writeAll(readAll().filter((entry) => recentRoomKey(entry) !== key));
-}
 
 /** Playing a long movie outlives the recent-room window. Refresh only this
  * connection's existing entry, never a room left or replaced in another tab. */

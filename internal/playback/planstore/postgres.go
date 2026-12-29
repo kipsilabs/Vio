@@ -739,7 +739,11 @@ func (s *Postgres) ApplyProgress(ctx context.Context, sessionID string, sample p
 		return playback.ProgressReceiptV3{}, err
 	}
 	if result.RowsAffected() == 1 {
-		receipt := playback.ProgressReceiptV3{Outcome: playback.ProgressAppliedV3, Accepted: &sample}
+		var wasPaused bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((last_sample->>'is_paused')::boolean, FALSE) FROM playback_v3_attempts WHERE session_id = $1::uuid`, sessionID).Scan(&wasPaused); err != nil {
+			return playback.ProgressReceiptV3{}, err
+		}
+		receipt := playback.ProgressReceiptV3{Outcome: playback.ProgressAppliedV3, Accepted: &sample, PauseChanged: sample.IsPaused != wasPaused}
 		if err := tx.QueryRow(ctx, `
 			UPDATE playback_v3_attempts
 			SET last_sequence = $2, last_sample = $3::jsonb || jsonb_build_object('accepted_at', clock_timestamp()), updated_at = NOW()

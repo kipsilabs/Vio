@@ -74,6 +74,10 @@ type ProgressReceiptV3 struct {
 	// caller's sample when applied or replayed, the newer stored sample when
 	// stale, nil when nothing has been applied yet.
 	Accepted *ProgressSampleV3
+	// PauseChanged is whether an applied sample's pause state differs from the
+	// accepted sample before it, or from playing when it is the first. The store
+	// orders the samples of every server, so each change is reported once.
+	PauseChanged bool
 	// Lifecycle is the pause or resume the applied sample made to the
 	// session's announced lifecycle state, committed with the sample; nil
 	// when the state did not change or the store keeps no lifecycle.

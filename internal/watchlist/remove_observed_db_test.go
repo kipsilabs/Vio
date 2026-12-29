@@ -3,7 +3,6 @@ package watchlist
 import (
 	"context"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 

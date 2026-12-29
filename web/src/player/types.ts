@@ -5,6 +5,7 @@
 
 import type { PlaybackNetworkTier } from "./bandwidth-probe";
 import type { BufferingMode } from "./buffering-quality";
+import type { ReactNode } from "react";
 
 /** Subtitle display mode. */
 export type SubtitleMode = "off" | "auto" | "always";
@@ -368,12 +369,97 @@ export interface PlayerPictureInPictureChange {
   playbackContinues: boolean;
 }
 
+/** Why a channel's play did not start, or stopped. */
+export interface PlayerStartFailure {
+  /**
+   * The same play may work in a moment: the server could not be reached or
+   * failed, or it said its refusal is worth repeating (`retryable`).
+   */
+  transient: boolean;
+  /** The server's reason for refusing the plan, when it refused one. */
+  reason?: string;
+  /** Why, in words for the viewer, as a library title's error card says it. */
+  message?: string;
+  /** How long the server asked to wait first (`Retry-After`), when it said. */
+  retryAfterSeconds?: number;
+}
+
+/** What the player tells a channel's overlay each time it draws it. */
+export interface PlayerLiveOverlayState {
+  controlsVisible: boolean;
+  playing: boolean;
+  /**
+   * The browser refused to start the picture without a press (its autoplay
+   * rule, as on a channel address opened directly): the play waits, paused,
+   * for the viewer.
+   */
+  playBlocked: boolean;
+  /** Seconds into the file the picture is at. */
+  position: number;
+  /** The video's width over its height; 0 until its metadata loads. */
+  pictureAspect: number;
+  /** How the picture is fitted to the player. */
+  videoFit: VideoFitMode;
+  /** Toggles the same play from the picture or its dock. */
+  onPlayPause: () => void;
+}
+
+/**
+ * Channel mode: the player shows a tuned TV channel, not a library title.
+ *
+ * The channel moves on while the viewer pauses or rewinds, so the player lets
+ * them fall behind it and never seek past it, whatever asks for the seek. It
+ * plays what the schedule says from where the schedule is, so everything that
+ * belongs to a library title is off: skip prompts and marker editing, episode
+ * navigation, resume, the version and speed pickers, picture-in-picture and
+ * minimize.
+ */
+export interface PlayerLiveMode {
+  /** Keep controls available for focus return from the guide or channel list. */
+  browsing?: boolean;
+  /** Seconds into the file where the channel is at the moment of the call. */
+  livePosition: () => number;
+  /** Drawn over the picture, above the controls' scrims. */
+  renderOverlay?: (state: PlayerLiveOverlayState) => ReactNode;
+  /**
+   * Which channel this is and what it shows, drawn at the head of the bottom
+   * controls in place of their own title. It shows and hides with them.
+   */
+  renderHeader?: () => ReactNode;
+  /** The channel's live status and the way back to its current position. */
+  renderLiveAction?: () => ReactNode;
+  /**
+   * The IANA zone the channel's times are shown in. The controls' own clock
+   * time ("Ends 9:16 PM") uses it, so it agrees with the header's.
+   */
+  timeZone?: string;
+  /**
+   * That zone in a few letters ("CET"), written after the controls' clock
+   * time: a viewer whose device is in another zone sees whose clock it is.
+   */
+  timeZoneLabel?: string;
+  /**
+   * The play did not start. The host shows the channel's own state in place
+   * of the library player's error card and decides when to try again.
+   */
+  onStartFailed?: (failure: PlayerStartFailure) => void;
+  /**
+   * A play that had started lost its picture and the player cannot bring it
+   * back: its stream failed, the server refused the plan that would replace
+   * it, or the connection stayed lost. The host decides when to try again, so
+   * the library player's "Go back" card never ends a channel.
+   */
+  onPlaybackFailed?: (failure: PlayerStartFailure) => void;
+}
+
 export interface PlayerPlaybackStateChange {
   currentTime: number;
   duration: number;
   playing: boolean;
   /** The end is no longer current after a replay or a seek back, even while paused. */
   ended?: boolean;
+  /** The file playing now, once the player has chosen one. */
+  fileId?: number;
 }
 
 export interface PlayerPlaybackTransport {

@@ -73,7 +73,7 @@ type Repository interface {
 	UpsertDroppedSyncStates(ctx context.Context, states []DroppedSyncState) error
 	DeleteDroppedSyncStates(ctx context.Context, connectionID, providerAccountID string, seriesIDs []string) error
 	ClearDroppedSyncStates(ctx context.Context, connectionID, keepAccountID string) error
-	ListScrobbleConnections(ctx context.Context, userID int, profileID string) ([]Connection, error)
+	ListScrobbleConnections(ctx context.Context, event ScrobbleEvent, confirm bool) ([]Connection, error)
 	UpsertScrobbleSession(ctx context.Context, event ScrobbleEvent, connectionID string, action string) error
 	PrepareConfirmedScrobbleStop(ctx context.Context, event ScrobbleEvent, connectionID string, staleBefore time.Time) (confirmedStopPreparation, time.Time, error)
 	CompleteConfirmedScrobbleStop(ctx context.Context, playbackSessionID string, connectionID string, progress float64, historyID string, claimVersion time.Time, stopSentAt time.Time) error
@@ -1840,14 +1840,24 @@ func (r *PostgresRepository) updateListItemState(ctx context.Context, connection
 	return nil
 }
 
-func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, userID int, profileID string) ([]Connection, error) {
+func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, event ScrobbleEvent, confirm bool) ([]Connection, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+connectionColumns+`
-		FROM watch_provider_connections
+		FROM watch_provider_connections c
 		WHERE user_id = $1 AND profile_id = $2 AND scrobble_enabled = true
 			AND (rate_limited_until IS NULL OR rate_limited_until <= now())
+			-- A reconnect may reuse the connection ID. Never route later
+			-- playback to a different account, or overwrite an active lease
+			-- with an asynchronous pause or resume.
+			AND NOT EXISTS (
+				SELECT 1 FROM watch_provider_scrobble_sessions p
+				WHERE p.playback_session_id=$3 AND p.connection_id=c.id AND (
+					p.party_provider_account_id<>c.provider_account_id OR p.last_action='party_stop_abandoned'
+					OR (NOT $4 AND p.last_action IN (`+reservedScrobbleActions+`))
+				)
+			)
 		ORDER BY provider
-	`, userID, profileID)
+	`, event.UserID, event.ProfileID, event.PlaybackSessionID, confirm)
 	if err != nil {
 		return nil, fmt.Errorf("list scrobble connections: %w", err)
 	}
@@ -1865,6 +1875,10 @@ func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, userID
 	}
 	return conns, nil
 }
+
+const reservedScrobbleActions = `'stop_confirming','stop_retry','stop_confirmed',
+	'party_start_pending','party_start_sending','party_stop_pending','party_stop_sending','party_stop_abandoned'`
+
 
 func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event ScrobbleEvent, connectionID string, action string) error {
 	_, err := r.pool.Exec(ctx, `

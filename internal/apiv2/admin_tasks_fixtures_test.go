@@ -21,6 +21,10 @@ func adminTasksFixtureCases() []fixtureCase {
 	}
 }
 
+func adminTaskReadFixture(name, operation, path, schema, scenario string) fixtureCase {
+	return fixtureCase{name: name, operationID: operation, method: "GET", path: path, headers: bearer(adminToken), status: 200, assertHeaders: []string{"Content-Type"}, schema: "#/components/schemas/" + schema, scenario: scenario}
+}
+
 func adminSubtitleJobFixtureCases() []fixtureCase {
 	get := adminTaskReadFixture
 	return []fixtureCase{

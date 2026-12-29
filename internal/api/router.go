@@ -4394,6 +4394,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	if itemRepo != nil {
 		v2deps.AdminCatalogItems = itemRepo
+		v2deps.AdminMetadataItems = itemRepo
 	}
 	// Vio does not wire the admin poster URL routes on the v1 router; the
 	// fork's artwork paths stay on the catalog image handlers.
@@ -5192,7 +5193,8 @@ func v2Dependencies(
 		Auth:            auth,
 		ViewerAccess:    viewer,
 		ActingAdmin:     actingAdmin,
-		PermissionGates: map[string]func(http.Handler) http.Handler{},
+		PermissionGates:        map[string]func(http.Handler) http.Handler{},
+		PermissionLibraryGates: map[string]func(http.Handler) http.Handler{},
 		ArtworkStore:    deps.Blobs.Assets,
 		ArtworkBackend:  deps.ArtworkBackend,
 		ArtworkSigner:   deps.ArtworkSigner,

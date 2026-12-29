@@ -3,6 +3,8 @@ import { audioTrackAtmosEvidence, mapAudioLabel } from "@/lib/mediaFormat";
 import { versionAudioAtmosEvidence } from "./versionFormatUtils";
 
 const RESOLUTION_RANK: Record<string, number> = {
+  "8k": 5,
+  "4320p": 5,
   "4k": 4,
   "2160p": 4,
   "1440p": 3,
@@ -24,11 +26,11 @@ const AUDIO_RANK: Record<string, number> = {
 };
 
 export function resolutionScore(res: string): number {
-  return RESOLUTION_RANK[res.toLowerCase()] ?? -1;
+  return RESOLUTION_RANK[(res ?? "").trim().toLowerCase()] ?? -1;
 }
 
 export function audioScore(codec: string): number {
-  const lower = codec.toLowerCase();
+  const lower = (codec ?? "").toLowerCase();
   for (const [key, score] of Object.entries(AUDIO_RANK)) {
     if (lower.includes(key)) return score;
   }
