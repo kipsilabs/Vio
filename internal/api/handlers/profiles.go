@@ -183,6 +183,7 @@ type ProfileUpdateRequest struct {
 	MaxAdvisoryAge *int `json:"-"`
 	// RequireAdvisoryAge: nil leaves it untouched. v2-only (json:"-").
 	RequireAdvisoryAge         *bool   `json:"-"`
+	RequestsBlocked            *bool   `json:"requests_blocked,omitempty"`
 	QualityPreference          *string `json:"quality_preference,omitempty"`
 	Language                   *string `json:"language,omitempty"`
 	PreferredMetadataLanguage  *string `json:"preferred_metadata_language,omitempty"`

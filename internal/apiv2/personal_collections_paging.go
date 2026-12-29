@@ -164,7 +164,7 @@ func (reg *Registry) libraryCollectionPage(ctx context.Context, c *Cursors, in *
 	}
 	shown := ""
 	if len(v.Items) > 0 {
-		shown = v.Items[len(v.Items)-1].MediaItemID
+		shown = v.Items[len(v.Items)-1].ContentID
 	}
 	next, e := collectionPageNext(c, scope, v.HasMore, v.Revision, v.Last, v.Query, shown)
 	if e != nil {
