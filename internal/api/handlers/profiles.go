@@ -21,6 +21,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
+	"github.com/Silo-Server/silo-server/internal/blobstore"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
@@ -86,6 +87,17 @@ type ProfileHandler struct {
 	// profile and cached recommendations, which live in Postgres whichever
 	// store holds the profile.
 	RecommendationsPurger interface {
+		PurgeProfile(ctx context.Context, userID int, profileID string) error
+	}
+	// ArtworkStore holds personal collection artwork; a profile delete
+	// removes the artwork of the collections it deleted.
+	ArtworkStore blobstore.Store
+	// DirectRevoker, when set, withdraws the direct-connection enrollments a
+	// deleted profile made.
+	DirectRevoker DirectRevoker
+	// JellyfinSessionPurger signs out the Jellyfin-compatible sessions of a
+	// deleted profile, which live in Postgres whichever store holds it.
+	JellyfinSessionPurger interface {
 		PurgeProfile(ctx context.Context, userID int, profileID string) error
 	}
 	// WatchlistRequestWithdrawer cancels the unsent requests a deleted
