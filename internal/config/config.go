@@ -654,14 +654,6 @@ type Config struct {
 	SyncEnabled bool `json:"-"`
 }
 
-var validModes = map[string]bool{
-	"integrated": true,
-	"api":        true,
-	"proxy":      true,
-	"transcode":  true,
-	"frontend":   true,
-}
-
 // dayRegexp matches duration strings with "d" suffix (e.g., "30d").
 var dayRegexp = regexp.MustCompile(`^(\d+)d$`)
 
