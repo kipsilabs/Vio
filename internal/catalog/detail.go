@@ -901,6 +901,10 @@ type SeasonUserData struct {
 	LastHDR         *bool   `json:"last_hdr,omitempty"`
 	LastCodecVideo  *string `json:"last_codec_video,omitempty"`
 	LastEditionKey  *string `json:"last_edition_key,omitempty"`
+	// FilePositionSeconds is the position inside LastFileID for a multipart
+	// item (see userstore.WatchProgress). The Jellyfin layer places the resume
+	// part by it, and a title page withholds the resume point of a saved part.
+	FilePositionSeconds *float64 `json:"-"`
 }
 
 // WatchDetail is the playback-oriented payload for /watch/{id}.
@@ -934,6 +938,7 @@ type WatchDetail struct {
 	EffectiveVersionHDR             *bool                             `json:"effective_version_hdr,omitempty"`
 	EffectiveVersionCodecVideo      *string                           `json:"effective_version_codec_video,omitempty"`
 	EffectiveVersionEditionKey      *string                           `json:"effective_version_edition_key,omitempty"`
+	EditionAliases                  EditionAliases                    `json:"-"`
 	// Artwork is mapped explicitly by v2; the frozen v1 JSON omits it.
 	PosterURL         string `json:"-"`
 	PosterThumbhash   string `json:"-"`
@@ -6515,4 +6520,109 @@ func appendLibraryAudiobookAccessConditions(
 	}
 	ApplySectionAccessFilter(alias, AccessFilter{MaturityLimits: filter.MaturityLimits}, conditions, args, argIdx)
 	return true
+}
+
+// OrderPlaybackVariants sorts variants in place so variants[0] is the server's
+// recommended edition/presentation for this viewer:
+//  1. A variant containing selectedFileID (explicit ?file_id= scope), when set.
+//  2. The viewer's remembered edition, trying in priority order and falling
+//     through when a hint matches no accessible variant: effectiveEditionKey,
+//     then userData.LastEditionKey (including "" for the unnamed edition), then
+//     the variant containing userData.LastFileID.
+//  3. EditionPreferenceRank (unnamed/standard, then theatrical, then others).
+//  4. First-part default version quality (higher resolution, then HDR; file
+//     size is not compared across cuts), preserving existing order on ties.
+func OrderPlaybackVariants(variants []PlaybackVariant, selectedFileID int, effectiveEditionKey *string, userData *SeasonUserData) {
+	if len(variants) < 2 {
+		return
+	}
+	hasEditionKey := func(target string) bool {
+		for _, v := range variants {
+			if strings.ToLower(strings.TrimSpace(v.EditionKey)) == target {
+				return true
+			}
+		}
+		return false
+	}
+	var matchedRememberedKey *string
+	for _, candidate := range []*string{
+		effectiveEditionKey,
+		func() *string {
+			if userData == nil {
+				return nil
+			}
+			return userData.LastEditionKey
+		}(),
+	} {
+		if candidate == nil {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(*candidate))
+		if hasEditionKey(k) {
+			matchedRememberedKey = &k
+			break
+		}
+	}
+	rememberedFileID := 0
+	if userData != nil && userData.LastFileID != nil && *userData.LastFileID > 0 {
+		rememberedFileID = *userData.LastFileID
+	}
+	isRemembered := func(v PlaybackVariant) bool {
+		if matchedRememberedKey != nil {
+			return strings.ToLower(strings.TrimSpace(v.EditionKey)) == *matchedRememberedKey
+		}
+		if rememberedFileID > 0 {
+			return variantContainsFileID(v, rememberedFileID)
+		}
+		return false
+	}
+
+	slices.SortStableFunc(variants, func(a, b PlaybackVariant) int {
+		if selectedFileID > 0 {
+			aSel, bSel := variantContainsFileID(a, selectedFileID), variantContainsFileID(b, selectedFileID)
+			if aSel != bSel {
+				if aSel {
+					return -1
+				}
+				return 1
+			}
+		}
+		if aRem, bRem := isRemembered(a), isRemembered(b); aRem != bRem {
+			if aRem {
+				return -1
+			}
+			return 1
+		}
+		aPref, bPref := EditionPreferenceRank(a.EditionKey, a.EditionRaw), EditionPreferenceRank(b.EditionKey, b.EditionRaw)
+		if aPref != bPref {
+			if aPref < bPref {
+				return -1
+			}
+			return 1
+		}
+		aFile, aOK := variantFirstPartFile(a)
+		bFile, bOK := variantFirstPartFile(b)
+		if aOK != bOK {
+			if aOK {
+				return -1
+			}
+			return 1
+		}
+		if !aOK {
+			return 0
+		}
+		if q := access.CompareQuality(aFile.Resolution, bFile.Resolution); q != 0 {
+			if q > 0 {
+				return -1
+			}
+			return 1
+		}
+		if aFile.HDR != bFile.HDR {
+			if aFile.HDR {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 }

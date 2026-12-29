@@ -2367,6 +2367,21 @@ func applyEffectiveEditionPreference(userData *catalog.SeasonUserData, target **
 	}
 }
 
+func projectEditionPreference(aliases catalog.EditionAliases, userData *catalog.SeasonUserData, effective **string) {
+	if userData != nil && userData.LastEditionKey != nil {
+		key := *userData.LastEditionKey
+		if grouped := aliases.Key(key); grouped != key {
+			userData.LastEditionKey = new(grouped)
+		}
+	}
+	if *effective != nil {
+		key := **effective
+		if grouped := aliases.Key(key); grouped != key {
+			*effective = new(grouped)
+		}
+	}
+}
+
 func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, episodes []*models.Episode) *catalog.SeasonUserData {
 	if len(episodes) == 0 {
 		return nil
