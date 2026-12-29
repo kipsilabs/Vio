@@ -488,6 +488,7 @@ export interface DeviceProfileTabsProps {
    * mutation handler has the right (userId, deviceId) keys to call.
    */
   showAllSettings?: boolean;
+  manifestRevision: number | undefined;
   /**
    * Every value the device's owner stores, at any scope. Rows the device does
    * not override show what they resolve to from these — the profile's own
@@ -544,6 +545,7 @@ export function deviceSettingKeysForPlatform(
 function buildRenderedRows(
   profile: DeviceProfileTabEntry,
   showAllSettings: boolean,
+  manifestRevision: number | undefined,
   device?: DeviceProfileTabsProps["device"],
   storedSettings: readonly AdminUserSettingEntry[] = [],
 ): RenderedRow[] {
@@ -555,7 +557,7 @@ function buildRenderedRows(
   if (!showAllSettings || !device) return overridden;
 
   const seen = new Set(overridden.map((r) => r.setting.key));
-  const offered = new Set<string>(deviceSettingKeysForPlatform(device.devicePlatform));
+  const offered = new Set<string>(deviceSettingKeysForPlatform(device.devicePlatform, manifestRevision));
   const profileAllEntries = storedSettings.filter(
     (entry) => entry.profile_id === profile.profileId,
   );
@@ -603,6 +605,7 @@ export function DeviceProfileTabs({
   profiles,
   initialProfileId,
   showAllSettings = false,
+  manifestRevision,
   storedSettings,
   device,
   deviceStaleDays = null,
@@ -622,8 +625,11 @@ export function DeviceProfileTabs({
     [activeId, profiles],
   );
   const rows = useMemo(
-    () => (active ? buildRenderedRows(active, showAllSettings, device, storedSettings) : []),
-    [active, device, showAllSettings, storedSettings],
+    () =>
+      active
+        ? buildRenderedRows(active, showAllSettings, manifestRevision, device, storedSettings)
+        : [],
+    [active, device, showAllSettings, manifestRevision, storedSettings],
   );
   // Conflicts depend on the active profile's settings as a whole. Memoize
   // by the active profile's reference + a content hash via the rendered

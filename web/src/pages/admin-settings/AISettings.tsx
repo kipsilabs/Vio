@@ -40,6 +40,7 @@ import {
 import { ChatGPTConnection } from "./ChatGPTConnection";
 import { UnderstoryModel } from "./UnderstoryModel";
 import { UNDERSTORY_MODEL_KEYS } from "./understoryModelKeys";
+import { useWatchCompanionCapability } from "@/player/companion/useWatchCompanion";
 
 // ---------------------------------------------------------------------------
 // Setting keys

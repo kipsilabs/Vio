@@ -62,7 +62,7 @@ function useBrokenSettingsBadges(): Record<string, ReactNode> {
   const t = useT();
   const badges: Record<string, ReactNode> = {};
   for (const item of useSettingsAttention()) {
-    if (item.state !== "warn" || !item.action) continue;
+    if (item.state !== "warn" || !item.action || !("page" in item.action)) continue;
     badges[adminSettingsHref(item.action.page)] = (
       <SideNavAttentionDot
         label={t("web.admin.shell.sidebar.settingAttention", {
