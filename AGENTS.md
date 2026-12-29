@@ -22,9 +22,10 @@ libraries from Home sections.
 
 ## Non-goals
 
-Read [non-goals](docs/non-goals.md) before work near these boundaries. Exclude live TV,
-tuners, IPTV, EPG/XMLTV guide feeds, DVR, `.strm` and equivalent remote shortcuts across core,
-plugins and clients. Silo reads media. Leave deletion, moves and renames to other tools.
+Read [non-goals](docs/non-goals.md) before work near these boundaries. Vio ships upstream's
+Live TV stack (adopted from `Silo-Server/silo-server`): live TV, tuners, IPTV, EPG/XMLTV and
+DVR are in scope. Still excluded across core, plugins and clients: `.strm` and equivalent
+remote shortcuts. Silo reads media. Leave deletion, moves and renames to other tools.
 
 ## Gotchas
 
