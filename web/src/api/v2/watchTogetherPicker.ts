@@ -29,6 +29,7 @@ export interface PickerEntry {
   item: PickerItem;
   members: PickerMember[];
   next_up?: PickerNextUp;
+  resume_position_seconds?: number;
 }
 
 export interface RoomPickerResponse {
@@ -57,6 +58,7 @@ function entryOf(entry: components["schemas"]["WatchTogetherPickerEntry"]): Pick
       duration_seconds: member.duration_seconds,
     })),
     next_up: entry.next_up,
+    resume_position_seconds: entry.resume_position_seconds,
   };
 }
 
@@ -81,6 +83,8 @@ export async function readRoomPicker(
   return {
     members: result.members,
     continue_together: result.continue_together.map(entryOf),
+    shared_history: result.shared_history?.map(entryOf),
+    hidden_personal: result.hidden_personal,
     watchlist_union: result.watchlist_union.map(entryOf),
   };
 }

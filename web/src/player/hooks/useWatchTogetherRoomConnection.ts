@@ -4,7 +4,7 @@ import {
 } from "@/api/v2/watchTogetherSourceFallback";
 import { useOptionalAuth } from "@/hooks/useAuth";
 import { useT } from "@/i18n";
-import { mintRoomSocketTicket, roomSocketURL } from "@/api/v2/watchTogetherSocket";
+import { mintRoomSocketTicket, roomSocketURL, writePickerVisibility } from "@/api/v2/watchTogetherSocket";
 import type { SuggestionCreationDraft } from "@/api/v2/watchTogetherSuggestionCreate";
 import { V2ProblemError } from "@/api/v2/request";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -57,6 +57,13 @@ interface SendRoomMessageResult {
 }
 
 export interface WatchTogetherRoomConnectionResult {
+  partyUpgrades?: boolean;
+  activities?: unknown[];
+  setPickerHidden?: (
+    type: "hide_personal" | "hide_together",
+    contentId: string,
+    hidden: boolean,
+  ) => Promise<boolean | null>;
   connectionState: WatchTogetherConnectionState;
   room: WatchTogetherRoomSnapshot | null;
   suggestions: WatchTogetherSuggestion[];
@@ -820,7 +827,19 @@ export function useWatchTogetherRoomConnection({
     [roomId, roomToken, fallbackAuthority, applyHTTPRoomSnapshot],
   );
 
+  const setPickerHidden = useCallback<
+    NonNullable<WatchTogetherRoomConnectionResult["setPickerHidden"]>
+  >(
+    async (type, id, hidden) => {
+      const socket = socketRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      return writePickerVisibility(socket, type, id, hidden);
+    },
+    [],
+  );
+
   return {
+    setPickerHidden,
     connectionState,
     room,
     suggestions,

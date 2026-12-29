@@ -1,6 +1,4 @@
 import { useMemo, useState } from "react";
-// useMemo is used by DeviceProfileTabs to memoize the conflict + anomaly
-// maps; useState by the tab-active state.
 import {
   AlertTriangle,
   Monitor,
@@ -501,10 +499,7 @@ export interface DeviceProfileTabsProps {
     deviceName: string;
     devicePlatform: string;
   };
-  /**
-   * Days the device has been dormant. When > 30 we propagate "stale" as a
-   * per-row anomaly so overrides on dormant devices read as suspect.
-   */
+  /** Days the device has been dormant; > 30 annotates each row as stale. */
   deviceStaleDays?: number | null;
   onResetProfile: (profileId: string, profileName: string) => void;
   /** Forwarded to {@link DeviceOverrideRow.onEditJson}. */

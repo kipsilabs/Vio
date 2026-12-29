@@ -16,10 +16,11 @@ import { hasMachineTranslation } from "@/pages/ItemDetail/components/machineTran
 import { useEpisodeSpoilerPrefs } from "@/hooks/useEpisodeSpoilerPrefs";
 import { codeNumber, useT, type Translate } from "@/i18n";
 import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
+import { formatEpisodeNumberRange } from "@/lib/episodeRange";
 import { isEpisodeStill, isEpisodeUnwatched, SPOILER_IMAGE_CLASS } from "@/lib/episodeSpoilers";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { cn } from "@/lib/utils";
-import { countRegularSeasons } from "@/lib/seasonLabels";
+import { countRegularSeasons, getSeasonDisplayTitle } from "@/lib/seasonLabels";
 import type { EpisodeListItem, Season } from "@/api/types";
 import type { ItemMemberState } from "@/api/v2/watchTogetherMemberState";
 import type { WatchTogetherRoomMember } from "@/lib/watchTogether";
@@ -101,12 +102,6 @@ function seasonProgressLabel(season: Season, t: Translate) {
   return t("web.watchTogether.series.watchedOf", { seen: seen, total: total });
 }
 
-function seasonName(season: Season, t: Translate) {
-  return season.is_specials
-    ? t("web.watchTogether.common.specials")
-    : t("web.watchTogether.common.season", { number: season.season_number });
-}
-
 function EpisodeStill({ episode, hidden }: { episode: EpisodeListItem; hidden: boolean }) {
   const [loaded, setLoaded] = useState(false);
   const thumbhash = episode.still_thumbhash ? decodeThumbhash(episode.still_thumbhash) : "";
@@ -143,6 +138,8 @@ export function SeriesDrilldown({
   onEpisodeIds,
   actionLabel,
   initialSeason,
+  initialEpisodeId,
+  onUnpick,
   picked = null,
   risk = null,
   replaces,
@@ -159,6 +156,8 @@ export function SeriesDrilldown({
   onEpisodeIds: (ids: string[]) => void;
   actionLabel: string;
   initialSeason?: number;
+  initialEpisodeId?: string;
+  onUnpick?: () => void;
   /** The episode awaiting confirmation, shown in the panel's own footer. */
   picked?: EpisodePick | null;
   risk?: { names: string[]; episodeNumber: number } | null;
@@ -216,17 +215,30 @@ export function SeriesDrilldown({
     () => (memberStates.size > 0 ? nextUpForRoom(episodes, members, memberStates) : null),
     [episodes, members, memberStates],
   );
-  // Bring the suggested episode into view once per season so a long season
-  // opens where the room is, not at E1.
+  // Prefer the exact card (including an episode covered by a combined
+  // file), then the viewer's play target. The group badge remains a hint.
+  const targetId = initialEpisodeId ?? item?.play_content_id;
+  const focusId =
+    episodes.find(
+      (episode) =>
+        episode.content_id === targetId ||
+        episode.spanned_episodes?.some((part) => part.content_id === targetId),
+    )?.content_id ??
+    nextUp?.episode.content_id ??
+    (memberStates.size ? episodes[0]?.content_id : undefined);
+  const viewerMoved = useRef(false);
   const listRef = useRef<HTMLUListElement | null>(null);
   const scrolledForRef = useRef<string | null>(null);
   useEffect(() => {
-    const target = nextUp?.episode.content_id;
-    if (!target || scrolledForRef.current === target) return;
-    scrolledForRef.current = target;
-    const row = listRef.current?.querySelector<HTMLElement>(`[data-episode="${target}"]`);
-    row?.scrollIntoView?.({ block: "center" });
-  }, [nextUp?.episode.content_id]);
+    if (!focusId || scrolledForRef.current || viewerMoved.current) return;
+    const row = Array.from(listRef.current?.children ?? []).find(
+      (child) => child.getAttribute("data-episode") === focusId,
+    );
+    if (!row) return;
+    scrolledForRef.current = focusId;
+    row.querySelector("button")?.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: "center" });
+  }, [focusId]);
 
   const [backdropLoaded, setBackdropLoaded] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
@@ -250,14 +262,19 @@ export function SeriesDrilldown({
     t("web.watchTogether.series.pickLabel", {
       action: actionLabel,
       season: season ?? episode.season_number,
-      episode: episode.episode_number,
+      episode: formatEpisodeNumberRange(episode),
     });
   const seasonHeading = currentSeason
-    ? seasonName(currentSeason, t)
+    ? getSeasonDisplayTitle(currentSeason)
     : t("web.watchTogether.series.episodes");
 
   return (
-    <div className="surface-panel-subtle @container relative flex max-h-[min(78vh,56rem)] min-h-0 flex-col overflow-hidden rounded-xl">
+    <div
+      onFocusCapture={() => {
+        viewerMoved.current = true;
+      }}
+      className="surface-panel-subtle @container relative flex max-h-[min(78vh,56rem)] min-h-0 flex-col overflow-hidden rounded-xl"
+    >
       <div className="relative shrink-0">
         {item?.backdrop_url ? (
           <img
@@ -301,12 +318,14 @@ export function SeriesDrilldown({
               <p className="text-muted-foreground mt-1 text-xs">{meta.join(" · ")}</p>
             ) : null}
             {item?.overview ? (
-              <p className="text-muted-foreground mt-1 line-clamp-2 max-w-3xl text-xs leading-relaxed">
-                {item.overview}
+              <ClampedText
+                text={item.overview}
+                className="text-muted-foreground mt-1 line-clamp-2 max-w-3xl text-xs leading-relaxed"
+              >
                 {hasMachineTranslation(item.machine_translated_fields) && (
                   <MachineTranslatedLabel compact className="ms-1.5 align-middle" />
                 )}
-              </p>
+              </ClampedText>
             ) : detail.isLoading ? (
               <Skeleton className="mt-1.5 h-3 w-64 rounded" />
             ) : null}
@@ -337,17 +356,22 @@ export function SeriesDrilldown({
               <button
                 key={s.season_number}
                 type="button"
-                onClick={() => setSeason(s.season_number)}
+                onClick={() => {
+                  onUnpick?.();
+                  setSeason(s.season_number);
+                }}
                 aria-pressed={active}
                 className={`flex shrink-0 flex-col rounded-lg px-3 py-1.5 text-start transition-colors @2xl:w-full ${
                   active
-                    ? "bg-foreground text-background"
+                    ? "bg-foreground/10 text-foreground"
                     : "text-muted-foreground hover:text-foreground hover:bg-white/[0.05]"
                 }`}
               >
-                <span className="text-xs font-semibold whitespace-nowrap">{seasonName(s, t)}</span>
+                <span className="text-xs font-semibold whitespace-nowrap">
+                  {getSeasonDisplayTitle(s)}
+                </span>
                 {progress ? (
-                  <span className={`text-[0.625rem] ${active ? "text-background/70" : ""}`}>
+                  <span className="text-muted-foreground text-[0.625rem]">
                     {t("web.watchTogether.series.youProgress", { progress })}
                   </span>
                 ) : null}
@@ -385,13 +409,23 @@ export function SeriesDrilldown({
                   const isNext = nextUp?.episode.content_id === episode.content_id;
                   const isPicked = picked?.episode.content_id === episode.content_id;
                   const unwatched = isEpisodeUnwatched(episode.user_data);
+                  // The fetched detail carries the series' episode labels when
+                  // the card it was opened from does not, so the staged pick
+                  // keeps naming a date-labeled game by its date.
                   const pick = () =>
-                    onPick({ episode, series, seasonNumber: season ?? episode.season_number }, episodes);
+                    onPick(
+                      {
+                        episode,
+                        series: { ...series, episode_labels: episodeLabels },
+                        seasonNumber: season ?? episode.season_number,
+                      },
+                      episodes,
+                    );
                   return (
                     <li
                       key={episode.content_id}
                       data-episode={episode.content_id}
-                      className={`group/row flex items-start gap-3 rounded-lg p-2 transition-colors ${
+                      className={`group/row focus-within:outline-primary flex items-start gap-3 rounded-lg p-2 transition-colors focus-within:outline-2 focus-within:outline-offset-1 ${
                         isPicked
                           ? "ring-primary/60 bg-white/[0.06] ring-1"
                           : isNext
@@ -424,9 +458,11 @@ export function SeriesDrilldown({
                           ) : null}
                           <span className="flex items-baseline gap-2">
                             <span className="text-muted-foreground shrink-0 text-xs font-semibold tabular-nums">
-                              {t("web.watchTogether.common.episodeNumber", {
-                                number: codeNumber(episode.episode_number),
-                              })}
+                              {/* A date-labeled series (sports) names the game by its date. */}
+                              {episodeAirDateLabel(episodeLabels, episode.air_date) ??
+                                t("web.watchTogether.common.episodeNumber", {
+                                  number: formatEpisodeNumberRange(episode),
+                                })}
                             </span>
                             <span dir="auto" className="bidi-text truncate text-sm font-medium">
                               {episodeName(t, episode.episode_number, episode.title)}
@@ -446,9 +482,11 @@ export function SeriesDrilldown({
                               )}
                           </span>
                           {episode.overview && !(spoilerPrefs.hideOverviews && unwatched) ? (
-                            <span className="text-muted-foreground mt-0.5 line-clamp-2 text-xs leading-relaxed">
-                              {episode.overview}
-                            </span>
+                            <ClampedText
+                              as="span"
+                              text={episode.overview}
+                              className="text-muted-foreground mt-0.5 line-clamp-2 text-xs leading-relaxed"
+                            />
                           ) : null}
                           <span className="mt-1.5 block">
                             <EpisodeStateDots
@@ -517,7 +555,7 @@ export function SeriesDrilldown({
               </p>
             ) : null}
           </div>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
+          <Button type="button" variant="ghost" onClick={onUnpick ?? onClose} disabled={busy}>
             {t("common.cancel")}
           </Button>
           <Button type="button" onClick={onConfirm} disabled={busy}>
