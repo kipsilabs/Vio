@@ -9,6 +9,6 @@ export interface MetadataActionRequest {
 }
 
 /** Opens Edit Metadata or Match Item for a card; MetadataActionProvider shows it. */
-export const MetadataActionContext = createContext<(request: MetadataActionRequest) => void>(
-  () => undefined,
-);
+export const MetadataActionContext = createContext<
+  ((request: MetadataActionRequest) => void) | null
+>(null);
