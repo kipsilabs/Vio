@@ -125,12 +125,6 @@ type SessionExpiryCandidate struct {
 	ByProgress bool
 }
 
-// SharedProgressSQL is when lifecycle row lc's play last made playback
-// progress (Session.LastPlaybackAt) on any server or node, or when the play
-// started, by the database's clock. It is NULL when that is unknown: the row
-// was written before progress was saved, or it is stopped and saves no more.
-const SharedProgressSQL = `(CASE WHEN lc.state <> 'stopped' THEN lc.activity_at END)`
-
 type SessionExpiryClaimer func(context.Context, []SessionExpiryCandidate) (map[string]bool, error)
 
 func (m *SessionManager) SetCompatExpiryClaimer(claimer SessionExpiryClaimer) {

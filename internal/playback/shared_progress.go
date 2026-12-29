@@ -174,7 +174,7 @@ func (m *SessionManager) saveProgress() {
 // which are longer for a remote transport, have run out.
 func (m *SessionManager) idleLocked(s *Session, now time.Time, activeIdle, pausedIdle, startupIdle time.Duration) bool {
 	activeIdle, pausedIdle = remoteTransportGrace(s, activeIdle, pausedIdle)
-	return s.activeTransportCount == 0 && m.sessionIsInactiveLocked(s, now, activeIdle, pausedIdle, startupIdle)
+	return s.activeTransportCount == 0 && m.sessionIsInactiveLocked(s, now, activeIdle, pausedIdle)
 }
 
 // expireStalled asks the shared store about each session, other than

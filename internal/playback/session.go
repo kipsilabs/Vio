@@ -314,6 +314,7 @@ type Session struct {
 	// nil when it shows none or the session has no plan.
 	Subtitle *SessionSubtitle
 	Watch    WatchTime
+	position positionProgress
 	// ClientCanceled records the last transport cancel observed for this
 	// session, scoped to the route revision and binding generation it happened
 	// on. It is liveness evidence for one request, not a session verdict: the
@@ -876,15 +877,6 @@ const (
 	// (pausedLeftToTimeout). Progress on every server counts: see
 	// SharedProgressStore and SessionExpiryCandidate.
 	NoProgressSessionGrace = 30 * time.Minute
-
-	// SharedProgressMargin covers progress a server has made but not saved
-	// yet: shared progress ends a play only once it is this much older than
-	// NoProgressSessionGrace.
-	SharedProgressMargin = time.Minute
-
-	// ResumeProgressGrace lets the web player use up to two minutes of
-	// buffered HLS at 0.5x, plus the time needed to save the next delivery.
-	ResumeProgressGrace = 4*time.Minute + SharedProgressMargin
 
 	// remoteTransportIdleGrace is the floor on the idle windows for a session
 	// whose media is served by another node. See remoteTransportGrace: it must
@@ -1792,7 +1784,7 @@ func (m *SessionManager) updateProgress(sessionID string, position float64, isPa
 	s.streamRevision++
 	m.touchSessionLocked(s)
 	s.PositionAt = time.Now()
-	if !isPaused {
+	if s.OutputProtocol != OutputProtocolHLS && s.position.observe(PositionReport{Position: position, Paused: isPaused, Runtime: s.TimelineDuration}, s.PositionAt) {
 		s.progressLocked(s.PositionAt)
 	}
 	return nil
