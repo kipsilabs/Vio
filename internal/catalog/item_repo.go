@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -6037,4 +6038,69 @@ func (r *ItemRepository) ensureVirtualCollectionItemMaterializedTx(ctx context.C
 		FilesExisting:        filesExisting,
 		EpisodesMaterialized: episodesMaterialized,
 	}, nil
+}
+
+// virtualPlaybackItemURI returns the stable provider-neutral handle used for
+// collection-created virtual files. IMDb remains the preferred streaming
+// identity, while TVDB (series only) and TMDB keep otherwise valid catalog
+// entries materializable until metadata enrichment supplies an IMDb ID.
+func virtualPlaybackItemURI(item *models.MediaItem) (string, error) {
+	if item == nil {
+		return "", errors.New("virtual playback item is required")
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(item.Type))
+	if mediaType == "" {
+		mediaType = "movie"
+	}
+	if mediaType != "movie" && mediaType != "series" {
+		return "", fmt.Errorf("virtual playback item has unsupported media type %q", mediaType)
+	}
+	if imdbID := strings.ToLower(strings.TrimSpace(item.ImdbID)); imdbIDPattern.MatchString(imdbID) {
+		return "virtual://" + mediaType + "/" + imdbID, nil
+	}
+	if mediaType == "series" {
+		if tvdbID := strings.TrimSpace(item.TvdbID); numericProviderIDPattern.MatchString(tvdbID) {
+			return "virtual://series/tvdb/" + tvdbID, nil
+		}
+	}
+	if tmdbID := strings.TrimSpace(item.TmdbID); numericProviderIDPattern.MatchString(tmdbID) {
+		return "virtual://" + mediaType + "/tmdb/" + tmdbID, nil
+	}
+	return "", errors.New("virtual playback item requires a valid IMDb, TVDB, or TMDB ID")
+}
+
+func virtualPlaybackContentID(item *models.MediaItem) (string, error) {
+	if item == nil {
+		return "", errors.New("virtual playback item is required")
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(item.Type))
+	if mediaType != "movie" && mediaType != "series" {
+		return "", fmt.Errorf("virtual playback item has unsupported media type %q", mediaType)
+	}
+	imdbID := strings.ToLower(strings.TrimSpace(item.ImdbID))
+	if imdbID != "" && !imdbIDPattern.MatchString(imdbID) {
+		imdbID = ""
+	}
+	tmdbID := strings.TrimSpace(item.TmdbID)
+	if tmdbID != "" && !numericProviderIDPattern.MatchString(tmdbID) {
+		tmdbID = ""
+	}
+	tvdbID := strings.TrimSpace(item.TvdbID)
+	if tvdbID != "" && !numericProviderIDPattern.MatchString(tvdbID) {
+		tvdbID = ""
+	}
+	in := VirtualMedia{
+		MediaType: mediaType,
+		IMDbID:    imdbID,
+		TMDBID:    tmdbID,
+		TVDBID:    tvdbID,
+	}
+	if mediaType == "movie" {
+		in.TVDBID = ""
+	}
+	contentID := virtualContentID(in)
+	if strings.HasSuffix(contentID, "-imdb-") {
+		return "", errors.New("virtual playback item requires a valid canonical external ID")
+	}
+	return contentID, nil
 }
