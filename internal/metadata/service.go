@@ -133,8 +133,6 @@ type metadataStaleIDRepo interface {
 type metadataRefreshDebtRepo interface {
 	Get(ctx context.Context, contentID string) (*models.MetadataRefreshDebt, error)
 	GetTarget(ctx context.Context, targetType, contentID string) (*models.MetadataRefreshDebt, error)
-	UpsertDebt(ctx context.Context, contentID string, priority int, reasonMask int64, nextRefreshAt time.Time) error
-	UpsertTargetDebt(ctx context.Context, targetType, contentID string, priority int, reasonMask int64, nextRefreshAt time.Time) error
 	RequestDue(ctx context.Context, targetType, contentID string, priority int, reasonMask int64, nextRefreshAt time.Time, cooldown time.Duration) error
 	MarkFailure(ctx context.Context, contentID string, priority int, reasonMask int64, nextRefreshAt time.Time, attemptCount int, lastError string) error
 	MarkTargetFailure(ctx context.Context, targetType, contentID string, priority int, reasonMask int64, nextRefreshAt time.Time, attemptCount int, lastError string) error
