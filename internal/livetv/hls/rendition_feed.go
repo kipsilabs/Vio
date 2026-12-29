@@ -219,10 +219,6 @@ func (r *rendition) feed(ctx context.Context, stdin io.WriteCloser, reader livet
 	}
 }
 
-// errTargetExceeded is a segment longer than its epoch's target duration,
-// which a playlist may never change.
-var errTargetExceeded = errors.New("segment longer than the target duration")
-
 // poll reads FFmpeg's playlist and takes in the segments it finished. It
 // reports whether there was a new one, and errTargetExceeded for a segment
 // longer than the epoch's target, which is not taken in.
@@ -471,16 +467,6 @@ func (r *rendition) readFirstSegment(ep *epochState, s segment) segmentFormat {
 	}
 	head, _ := io.ReadAll(io.LimitReader(f, 16<<20))
 	return formatOf(head, s.duration)
-}
-
-// readBounded is a small file of a run.
-func readBounded(root *os.Root, name string) ([]byte, error) {
-	f, err := root.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return io.ReadAll(io.LimitReader(f, maxBoxBytes))
 }
 
 // keepWindowLocked is what the rendition holds: the server's window, cut by
