@@ -1395,27 +1395,54 @@ func (m *SessionManager) RegisterReconstructedWithLimits(ctx context.Context, s 
 	if err != nil {
 		return nil, err
 	}
+	remote, release := m.lockAdmission(ctx, s.UserID, s.ID, limits)
+	defer release()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if existing, ok := m.sessions[s.ID]; ok {
+	// Check a missing replica copy against the same account reservations
+	// as a new start. Rebuilding the same session keeps its original slot.
+	m.mu.RLock()
+	existing, admit := m.sessions[s.ID], m.sharedAdmission
+	m.mu.RUnlock()
+	if existing != nil {
 		return existing, nil
 	}
+	var claim SharedClaim
+	if admit != nil {
+		if err := transcodingDisabledError(s.PlayMethod == PlayTranscode, s.TranscodeAudio, limits); err != nil {
+			return nil, err
+		}
+		claim, err = admit(ctx, *s, limits, true)
+		if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) {
+			return nil, err
+		}
+		if err != nil {
+			// What other servers play is unknown. The account's limits are
+			// not, so keep them for the players on this one.
+			slog.WarnContext(ctx, "playback session reconstruct checked against this server's sessions only", "component", "playback",
+				"session", s.ID, "playback_session_id", s.ID, "error", err)
+		}
+	}
 
-	// The session being reconstructed is not yet in the map, so the live counts
-	// reflect the user's *other* sessions; admitting one more must stay within cap.
-	if err := transcodingDisabledError(s.PlayMethod == PlayTranscode, s.TranscodeAudio, limits); err != nil {
+	m.mu.Lock()
+	if existing := m.sessions[s.ID]; existing != nil {
+		m.mu.Unlock()
+		if claim.Release != nil {
+			claim.Release()
+		}
+		return existing, nil
+	}
+	// A start on this replica can take the local slot while we wait for
+	// the account lock. Return any provisional claim outside the mutex.
+	if err := m.inlineAdmissionErrorLocked(s.UserID, s.PlayMethod, s.TranscodeAudio, limits, remote); err != nil {
+		m.mu.Unlock()
+		if claim.Release != nil {
+			claim.Release()
+		}
 		return nil, err
 	}
-	if limits.MaxStreams > 0 && m.activeCountLocked(s.UserID) >= limits.MaxStreams {
-		return nil, ErrTooManyStreams
+	if admit != nil {
+		s.reconstructionClaim = &claim
 	}
-	if s.PlayMethod == PlayTranscode && limits.MaxTranscodes > 0 &&
-		m.transcodeCountLocked(s.UserID) >= limits.MaxTranscodes {
-		return nil, ErrTooManyTranscodes
-	}
-
 	now := time.Now()
 	if s.StartedAt.IsZero() {
 		s.StartedAt = now
@@ -1425,8 +1452,12 @@ func (m *SessionManager) RegisterReconstructedWithLimits(ctx context.Context, s 
 		s.PositionAt = now
 	}
 	s.LastActivityAt = now
+	if s.LastPlaybackAt.IsZero() || s.LastPlaybackAt.After(now) {
+		s.LastPlaybackAt = now
+	}
 	s.PlanCommittedAt = now
 	m.sessions[s.ID] = s
+	m.mu.Unlock()
 	return s, nil
 }
 
@@ -1439,11 +1470,16 @@ func (m *SessionManager) RollbackReconstructedToneMap(expected *Session) bool {
 		return false
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.sessions[expected.ID] != expected {
+		m.mu.Unlock()
 		return false
 	}
+	claim := expected.reconstructionClaim
 	delete(m.sessions, expected.ID)
+	m.mu.Unlock()
+	if claim != nil && claim.Release != nil {
+		claim.Release()
+	}
 	return true
 }
 
@@ -3662,14 +3698,26 @@ func (m *SessionManager) stopTransportsLocked(sessionID string) {
 // transport it is still serving.
 func (m *SessionManager) StopSession(sessionID string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if _, ok := m.sessions[sessionID]; !ok {
+	session, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
 		return ErrSessionNotFound
 	}
-
+	release, claim := m.sharedRelease, session.reconstructionClaim
 	delete(m.sessions, sessionID)
 	m.stopTransportsLocked(sessionID)
+	m.mu.Unlock()
+	// A transport rollback does not emit a finish event. It still needs
+	// to release capacity acquired before the first plan was stored.
+	if claim != nil {
+		// A dropped replica copy only owns capacity it acquired itself.
+		// The original node may still be preparing its next route.
+		if claim.Release != nil {
+			claim.Release()
+		}
+	} else if release != nil {
+		release(context.Background(), session)
+	}
 	return nil
 }
 
