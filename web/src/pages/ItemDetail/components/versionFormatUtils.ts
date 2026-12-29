@@ -127,6 +127,8 @@ export function buildQualitySummary(version: QualitySummarySource): string {
 }
 
 export interface ShortVersionLabelSource {
+  season_number?: number | null;
+  episode_number?: number | null;
   edition_raw?: string;
   release_name?: string;
   release_group?: string;
@@ -200,8 +202,12 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
   const range = videoRangeLabel(source);
   const quality = range || (source.hdr ? "HDR" : source.codec_video?.toUpperCase());
   const repack = /\bREPACK\b/i.test(scan) ? "REPACK" : /\bPROPER\b/i.test(scan) ? "PROPER" : "";
+  const episodeCode =
+    source.season_number != null && source.episode_number != null
+      ? `S${String(source.season_number).padStart(2, "0")}E${String(source.episode_number).padStart(2, "0")}`
+      : "";
   const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
-  return cached + [tier, audio, group, repack, quality].filter(Boolean).join(" - ");
+  return cached + [tier, episodeCode, audio, group, repack, quality].filter(Boolean).join(" - ");
 }
 
 /** The version fields a detail line reads. Both version shapes satisfy it. */
