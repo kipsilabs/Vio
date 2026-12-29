@@ -4143,6 +4143,7 @@ func (r *ItemRepository) ReconcileReleasedCollectionVirtualEpisodes(ctx context.
 // virtual ownership freshness, so claim updates cannot reset retry fairness.
 // This is used by reconciliation to record durable failure progress that survives
 // collection membership replacements and avoids batch starvation.
+var (
 	ErrCollectionItemNotMember = errors.New("item is not in this collection")
 	ErrIncompatibleLibrary     = errors.New("collection has no compatible target library")
 	ErrVirtualPlaybackDisabled = errors.New("collection does not have virtual playback enabled")
