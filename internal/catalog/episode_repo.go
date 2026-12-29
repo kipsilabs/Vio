@@ -225,6 +225,70 @@ func episodeShownSQL(e string) string {
 	return `(NOT ` + e + `.unlisted OR EXISTS (SELECT 1 FROM episode_libraries shown_el WHERE shown_el.episode_id = ` + e + `.content_id OFFSET 0))`
 }
 
+// EpisodeAliasExclusionSQL drops an episode row that is only a layout alias.
+// The expression is a fixed column or a package-owned alias, never caller input.
+func EpisodeAliasExclusionSQL(episodeIDExpr string) string {
+	return fmt.Sprintf(`NOT EXISTS (
+		SELECT 1
+		FROM episode_aliases ea
+		WHERE ea.alias_episode_id = %s
+	)`, episodeIDExpr)
+}
+
+// episodeAliasExclusionPredicate drops duplicate layout rows from canonical
+// catalog reads. episode_aliases.alias_episode_id names a concrete episode row
+// that exists only to carry another episode's files under a different season
+// layout; the mapping's canonical_episode_id is the row the catalog displays.
+// The alias row is not deleted and keeps its media_files, so file lookups fall
+// back to it at read time (see scanner.FileRepository).
+//
+// The outer episodes table must be unaliased. Queries that alias it use
+// episodeAliasExclusionPredicateFor instead.
+const episodeAliasExclusionPredicate = `NOT EXISTS (
+		SELECT 1
+		FROM episode_aliases ea
+		WHERE ea.alias_episode_id = episodes.content_id
+	)`
+
+// episodeAliasExclusionPredicateFor is episodeAliasExclusionPredicate for a
+// query whose episodes table is aliased. episodesAlias must be one of the
+// package's own fixed aliases, never caller input.
+func episodeAliasExclusionPredicateFor(episodesAlias string) string {
+	return EpisodeAliasExclusionSQL(episodesAlias + ".content_id")
+}
+
+// canonicalEpisodeFileExistsSQL renders a present-file predicate for an
+// episode content-id expression such as episode.content_id. It accepts a direct
+// file or a present file owned by one of the episode's alias rows.
+// fileConditions reference the media_files alias mf and already include the
+// missing-file condition. episodeContentIDExpr is built from package-owned
+// aliases, never caller input.
+func canonicalEpisodeFileExistsSQL(episodeContentIDExpr, fileConditions string) string {
+	return CanonicalEpisodeFileExistsSQL(episodeContentIDExpr, fileConditions)
+}
+
+// CanonicalEpisodeFileExistsSQL accepts a direct file or a present file owned
+// by one of the episode's alias rows. fileConditions reference the media_files
+// alias mf and already include the missing-file condition. The expression is
+// built from package-owned aliases, never caller input.
+func CanonicalEpisodeFileExistsSQL(episodeContentIDExpr, fileConditions string) string {
+	direct := fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM media_files mf
+			WHERE mf.episode_id = %s
+			  AND %s
+		)`, episodeContentIDExpr, fileConditions)
+	aliased := fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM episode_aliases ea
+			JOIN media_files mf ON mf.episode_id = ea.alias_episode_id
+			WHERE ea.canonical_episode_id = %s
+			  AND ea.alias_episode_id IS NOT NULL
+			  AND %s
+		)`, episodeContentIDExpr, fileConditions)
+	return "(" + direct + " OR " + aliased + ")"
+}
+
 const episodeAliasExclusionPredicate = `NOT EXISTS (
 		SELECT 1
 		FROM episode_aliases ea
