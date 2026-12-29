@@ -110,6 +110,13 @@ func (c *Claims) IsOwnLoginSession() bool {
 		!c.IsRemotePlayback()
 }
 
+// IsGrantedApp reports whether the claims are a login session another app's
+// key opened (SessionKindGrantedApp). Only the account's own login sessions
+// carry a kind; claims standing for one playback stream's media carry none.
+func (c *Claims) IsGrantedApp() bool {
+	return c != nil && c.SessionKind == SessionKindGrantedApp && c.IsOwnLoginSession()
+}
+
 // SkipsProfilePIN reports whether the credential may act as a PIN-locked
 // profile without its verification token: an API key or a view-as session.
 // Scopes resolved this way are PINVerificationSkipped; see
