@@ -100,7 +100,7 @@ var deviceCodeAlphabet = []byte("0123456789")
 // the approving accounts first, as approval and collection do, and commit this
 // update together with session revocation. Already-issued playback grants and
 // requests approved by other accounts are unchanged.
-func withdrawDeviceSignInApprovalsInTransaction(ctx context.Context, tx pgx.Tx, userIDs []int) (int64, error) {
+func withdrawDeviceSignInApprovalsInTransaction(ctx context.Context, tx sessionExecQuerier, userIDs []int) (int64, error) {
 	tag, err := tx.Exec(ctx, `
 		UPDATE device_login_requests SET status = $2, updated_at = NOW()
 		WHERE approved_by_user_id = ANY($1::int[]) AND status = $3`,
