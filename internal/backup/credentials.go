@@ -28,12 +28,10 @@ const (
 	// reset and verification tokens): the dump leaves their rows out, so a
 	// restore brings none back and every client signs in again.
 	secretLeftOut secretHandling = iota + 1
-	// secretCarried tables hold long-lived credentials that clients and other
-	// services present to Silo. A full restore does not bring back the
-	// backup's rows, since a credential revoked after the backup would work
-	// again and one created since would stop working: it keeps the live
-	// server's rows as they are right before the swap, less those whose
-	// owner is not in the restored data. A separate restore keeps none.
+	// secretCarried tables hold long-lived credentials. A full restore keeps
+	// the live server's rows (less owners not in the restored data), not the
+	// backup's, so a revoked credential stays revoked; a separate restore
+	// keeps none.
 	secretCarried
 	// secretRestored tables are restored with the rest of the data: what looks
 	// like a secret admits no one to this server, or belongs to the record
@@ -41,7 +39,7 @@ const (
 	secretRestored
 	// secretScrubbed tables hold where this server connects to an outside
 	// service and its key there, in rows other restored data refers to. A
-	// full restore keeps the backup's rows but takes address and credentials
+	// full restore keeps the backup's rows but takes address/credentials
 	// from the live row; a row it does not have is restored cleared and off.
 	secretScrubbed
 )
