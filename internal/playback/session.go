@@ -1097,28 +1097,33 @@ func (m *SessionManager) StartSessionWithFilesContext(
 		return nil, err
 	}
 
+	// A start that takes over from a session must not count it on the other
+	// replicas either (WithReplacedSession).
+	remote, release := m.lockAdmission(ctx, userID, ReplacedSession(ctx), limits)
+	defer release()
+	var created *Session
 	for {
 		m.mu.Lock()
 		decider := m.admissionDecider
 		if decider == nil {
-			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits); err != nil {
+			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits, remote); err != nil {
 				m.mu.Unlock()
 				return nil, err
 			}
 			s := newSession(ctx, userID, profileID, effectiveFileID, requestedFileID, method, transcodeAudio)
 			m.sessions[s.ID] = s
 			m.mu.Unlock()
-			return s, nil
+			created = s
+			break
 		}
-		activeStreams := m.activeCountLocked(userID)
-		activeTranscodes := m.transcodeCountLocked(userID)
+		activeStreams, activeTranscodes := m.localCountsLocked(userID, "")
 		m.mu.Unlock()
 
 		decision, err := decider(ctx, AdmissionRequest{
 			UserID:                  userID,
 			Limits:                  limits,
-			CurrentActiveStreams:    activeStreams,
-			CurrentActiveTranscodes: activeTranscodes,
+			CurrentActiveStreams:    activeStreams + remote.streams,
+			CurrentActiveTranscodes: activeTranscodes + remote.transcodes,
 			RequestedMethod:         method,
 			RequiresVideoTranscode:  method == PlayTranscode,
 			RequiresAudioTranscode:  transcodeAudio,
@@ -1144,12 +1149,13 @@ func (m *SessionManager) StartSessionWithFilesContext(
 		}
 
 		m.mu.Lock()
-		if activeStreams != m.activeCountLocked(userID) || activeTranscodes != m.transcodeCountLocked(userID) {
+		streamsNow, transcodesNow := m.localCountsLocked(userID, "")
+		if activeStreams != streamsNow || activeTranscodes != transcodesNow {
 			m.mu.Unlock()
 			continue
 		}
 		if fallbackInline {
-			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits); err != nil {
+			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits, remote); err != nil {
 				m.mu.Unlock()
 				return nil, err
 			}
@@ -1157,20 +1163,76 @@ func (m *SessionManager) StartSessionWithFilesContext(
 		s := newSession(ctx, userID, profileID, effectiveFileID, requestedFileID, method, transcodeAudio)
 		m.sessions[s.ID] = s
 		m.mu.Unlock()
-		return s, nil
+		created = s
+		break
 	}
+	if err := m.admitShared(ctx, created, nil, limits); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
-func (m *SessionManager) inlineAdmissionErrorLocked(userID int, method PlayMethod, transcodeAudio bool, limits SessionLimits) error {
+type remoteCounts struct {
+	streams, transcodes int
+}
+
+// lockAdmission counts what the account plays on the other replicas. When
+// they cannot be counted it admits on this server's own count: a replica
+// that is gone must not stop playback on the ones left.
+//
+// A peer can ask for our counts while we are waiting for its account
+// lock. Never hold the manager mutex while acquiring or releasing it.
+func (m *SessionManager) lockAdmission(ctx context.Context, userID int, excludeSessionID string, limits SessionLimits) (remoteCounts, func()) {
+	m.mu.RLock()
+	acquire := m.acquireAccount
+	m.mu.RUnlock()
+	if acquire == nil || (limits.MaxStreams <= 0 && limits.MaxTranscodes <= 0) {
+		return remoteCounts{}, func() {}
+	}
+	streams, transcodes, release, err := acquire(ctx, userID, excludeSessionID)
+	if err != nil {
+		slog.WarnContext(ctx, "the other servers' streams could not be counted; playback is admitted on this server's count alone", "component", "playback",
+			"user_id", userID, "error", err)
+		return remoteCounts{}, func() {}
+	}
+	return remoteCounts{streams, transcodes}, release
+}
+
+// otherStreamsLocked is the account's other streams. Caller holds the lock.
+func (m *SessionManager) otherStreamsLocked(userID int) (streams, transcodes int) {
+	if m.otherStreams == nil {
+		return 0, 0
+	}
+	streams, transcodes, err := m.otherStreams(context.Background(), userID)
+	if err != nil {
+		return 0, 0
+	}
+	return streams, transcodes
+}
+
+// localCountsLocked counts this server's streams for admission: playback
+// sessions plus other streams (live TV), excluding one session.
+func (m *SessionManager) localCountsLocked(userID int, excludeSessionID string) (int, int) {
+	otherStreams, otherTranscodes := m.otherStreamsLocked(userID)
+	streams := m.activeCountExcludingLocked(userID, excludeSessionID)
+	transcodes := m.transcodeCountExcludingLocked(userID, excludeSessionID)
+	return streams + otherStreams, transcodes + otherTranscodes
+}
+
+func (m *SessionManager) inlineAdmissionErrorLocked(userID int, method PlayMethod, transcodeAudio bool, limits SessionLimits, remote remoteCounts) error {
 	if err := transcodingDisabledError(method == PlayTranscode, transcodeAudio, limits); err != nil {
 		return err
 	}
 
-	if limits.MaxStreams > 0 && m.activeCountLocked(userID) >= limits.MaxStreams {
+	if limits.MaxStreams <= 0 && (method != PlayTranscode || limits.MaxTranscodes <= 0) {
+		return nil
+	}
+	streams, transcodes := m.localCountsLocked(userID, "")
+	if limits.MaxStreams > 0 && streams+remote.streams >= limits.MaxStreams {
 		return ErrTooManyStreams
 	}
 
-	if method == PlayTranscode && limits.MaxTranscodes > 0 && m.transcodeCountLocked(userID) >= limits.MaxTranscodes {
+	if method == PlayTranscode && limits.MaxTranscodes > 0 && transcodes+remote.transcodes >= limits.MaxTranscodes {
 		return ErrTooManyTranscodes
 	}
 	return nil
@@ -1444,8 +1506,10 @@ func (m *SessionManager) limitsForUser(ctx context.Context, userID int) (Session
 	m.mu.RLock()
 	provider := m.limitProvider
 	limits := SessionLimits{
-		MaxStreams:    m.maxStreams,
-		MaxTranscodes: m.maxTranscodes,
+		MaxStreams:             m.maxStreams,
+		MaxTranscodes:          m.maxTranscodes,
+		ConditionalLiveStreams: models.UnlimitedLiveStreams,
+		LiveStreamPriority:     models.DefaultLiveStreamPriority,
 	}
 	m.mu.RUnlock()
 
@@ -1519,8 +1583,7 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 		// the totals: a failed session idle past the liveness grace is already
 		// absent from the count, and a blind decrement would free a slot that
 		// belongs to another live session.
-		otherStreams := m.activeCountExcludingLocked(userID, sessionID)
-		otherTranscodes := m.transcodeCountExcludingLocked(userID, sessionID)
+		otherStreams, otherTranscodes := m.localCountsLocked(userID, sessionID)
 		decider := m.admissionDecider
 		m.mu.Unlock()
 
@@ -1566,7 +1629,8 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 		if decider == nil {
 			m.mu.Lock()
 			stillCurrent, stillExists := m.sessions[sessionID]
-			countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == m.activeCountExcludingLocked(userID, sessionID) && otherTranscodes == m.transcodeCountExcludingLocked(userID, sessionID)
+			streamsNow, transcodesNow := m.localCountsLocked(userID, sessionID)
+			countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == streamsNow && otherTranscodes == transcodesNow
 			if !countsStable {
 				m.mu.Unlock()
 				continue
@@ -1581,7 +1645,8 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 		}
 		m.mu.Lock()
 		stillCurrent, stillExists := m.sessions[sessionID]
-		countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == m.activeCountExcludingLocked(userID, sessionID) && otherTranscodes == m.transcodeCountExcludingLocked(userID, sessionID)
+		streamsNow, transcodesNow := m.localCountsLocked(userID, sessionID)
+		countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == streamsNow && otherTranscodes == transcodesNow
 		if countsStable {
 			stillCurrent.replacementPlayMethod = method
 			m.mu.Unlock()
@@ -1998,55 +2063,55 @@ func applySessionStreamStateLocked(s *Session, state SessionStreamState) {
 // snapshotSessionStreamStateLocked captures replaceable stream fields while the manager lock is held.
 func snapshotSessionStreamStateLocked(s *Session) SessionStreamState {
 	return SessionStreamState{
-		PlayMethod:                       s.PlayMethod,
-		BasePlayMethod:                   s.BasePlayMethod,
-		AudioTrackIndex:                  s.AudioTrackIndex,
-		VirtualAudioSelectionInvalid:     s.VirtualAudioSelectionInvalid,
-		TranscodeAudio:                   s.TranscodeAudio,
-		RemuxDVMode:                      s.RemuxDVMode,
-		DVProfile:                        s.DVProfile,
-		DVProfilePin:                     s.DVProfilePin,
-		RemuxResumeLeadingPictureDrop:    s.RemuxResumeLeadingPictureDrop,
-		ClientIP:                         s.ClientIP,
-		ClientName:                       s.ClientName,
-		ClientVersion:                    s.ClientVersion,
-		ClientUserAgent:                  s.ClientUserAgent,
-		StreamBitrateKbps:                s.StreamBitrateKbps,
-		TargetResolution:                 s.TargetResolution,
-		TargetVideoCodec:                 s.TargetVideoCodec,
-		OutputContainer:                  s.OutputContainer,
-		OutputProtocol:                   s.OutputProtocol,
-		TargetAudioCodec:                 s.TargetAudioCodec,
-		SourceContainer:                  s.SourceContainer,
-		SourceAudioChannels:              s.SourceAudioChannels,
-		TargetAudioChannels:              s.TargetAudioChannels,
-		TargetAudioBitrateKbps:           s.TargetAudioBitrateKbps,
-		TargetBitrateKbps:                s.TargetBitrateKbps,
-		TranscodeHWAccel:                 s.TranscodeHWAccel,
-		ToneMapMode:                      s.ToneMapMode,
-		TranscodeNodeURL:                 s.TranscodeNodeURL,
-		TranscodeTransportID:             s.TranscodeTransportID,
-		TranscodeRouteSet:                true,
-		RoutingNetworkProvider:           s.RoutingNetworkProvider,
-		RoutingWorkload:                  s.RoutingWorkload,
-		RoutingExecution:                 s.RoutingExecution,
-		RoutingExecutionNodeID:           s.RoutingExecutionNodeID,
-		RoutingExecutionNodeURL:          s.RoutingExecutionNodeURL,
-		RoutingEgress:                    s.RoutingEgress,
-		RoutingEgressNodeID:              s.RoutingEgressNodeID,
-		RoutingEgressNodeURL:             s.RoutingEgressNodeURL,
-		RequireMediaAuthorization:        s.RequireMediaAuthorization,
-		MediaAuthorizationSet:            true,
-		VirtualSourceURI:                 s.VirtualSourceURI,
-		VirtualSourceOwnerInstallationID: s.VirtualSourceOwnerInstallationID,
-		VirtualSourceSet:                 true,
-		VirtualSourceOwnershipSet:        true,
-		VirtualSourceRevision:            s.VirtualSourceRevision,
-		VirtualSubtitleTracks:            s.VirtualSubtitleTracks,
-		VirtualExternalSubtitles:         s.VirtualExternalSubtitles,
-		VirtualAudioTracks:               s.VirtualAudioTracks,
-		VirtualSubtitleEvidenceURI:       s.VirtualSubtitleEvidenceURI,
-		VirtualSubtitleEvidenceFileID:    s.VirtualSubtitleEvidenceFileID,
+		PlayMethod:                                 s.PlayMethod,
+		BasePlayMethod:                             s.BasePlayMethod,
+		AudioTrackIndex:                            s.AudioTrackIndex,
+		VirtualAudioSelectionInvalid:               s.VirtualAudioSelectionInvalid,
+		TranscodeAudio:                             s.TranscodeAudio,
+		RemuxDVMode:                                s.RemuxDVMode,
+		DVProfile:                                  s.DVProfile,
+		DVProfilePin:                               s.DVProfilePin,
+		RemuxResumeLeadingPictureDrop:              s.RemuxResumeLeadingPictureDrop,
+		ClientIP:                                   s.ClientIP,
+		ClientName:                                 s.ClientName,
+		ClientVersion:                              s.ClientVersion,
+		ClientUserAgent:                            s.ClientUserAgent,
+		StreamBitrateKbps:                          s.StreamBitrateKbps,
+		TargetResolution:                           s.TargetResolution,
+		TargetVideoCodec:                           s.TargetVideoCodec,
+		OutputContainer:                            s.OutputContainer,
+		OutputProtocol:                             s.OutputProtocol,
+		TargetAudioCodec:                           s.TargetAudioCodec,
+		SourceContainer:                            s.SourceContainer,
+		SourceAudioChannels:                        s.SourceAudioChannels,
+		TargetAudioChannels:                        s.TargetAudioChannels,
+		TargetAudioBitrateKbps:                     s.TargetAudioBitrateKbps,
+		TargetBitrateKbps:                          s.TargetBitrateKbps,
+		TranscodeHWAccel:                           s.TranscodeHWAccel,
+		ToneMapMode:                                s.ToneMapMode,
+		TranscodeNodeURL:                           s.TranscodeNodeURL,
+		TranscodeTransportID:                       s.TranscodeTransportID,
+		TranscodeRouteSet:                          true,
+		RoutingNetworkProvider:                     s.RoutingNetworkProvider,
+		RoutingWorkload:                            s.RoutingWorkload,
+		RoutingExecution:                           s.RoutingExecution,
+		RoutingExecutionNodeID:                     s.RoutingExecutionNodeID,
+		RoutingExecutionNodeURL:                    s.RoutingExecutionNodeURL,
+		RoutingEgress:                              s.RoutingEgress,
+		RoutingEgressNodeID:                        s.RoutingEgressNodeID,
+		RoutingEgressNodeURL:                       s.RoutingEgressNodeURL,
+		RequireMediaAuthorization:                  s.RequireMediaAuthorization,
+		MediaAuthorizationSet:                      true,
+		VirtualSourceURI:                           s.VirtualSourceURI,
+		VirtualSourceOwnerInstallationID:           s.VirtualSourceOwnerInstallationID,
+		VirtualSourceSet:                           true,
+		VirtualSourceOwnershipSet:                  true,
+		VirtualSourceRevision:                      s.VirtualSourceRevision,
+		VirtualSubtitleTracks:                      s.VirtualSubtitleTracks,
+		VirtualExternalSubtitles:                   s.VirtualExternalSubtitles,
+		VirtualAudioTracks:                         s.VirtualAudioTracks,
+		VirtualSubtitleEvidenceURI:                 s.VirtualSubtitleEvidenceURI,
+		VirtualSubtitleEvidenceFileID:              s.VirtualSubtitleEvidenceFileID,
 		VirtualSubtitleEvidenceOwnerInstallationID: s.VirtualSubtitleEvidenceOwnerInstallationID,
 		VirtualSubtitleEvidenceSet:                 s.VirtualSubtitleEvidenceSet,
 		VirtualFontBundleKey:                       s.VirtualFontBundleKey,

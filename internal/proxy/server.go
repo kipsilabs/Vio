@@ -255,14 +255,32 @@ func (s *Server) SetStreamDeny(deny *playback.StreamDeny) {
 // session is what central denies, and the transcode transport can carry a
 // different id on a compat session.
 func (s *Server) sessionDenied(ctx context.Context, claims *streamtoken.Claims) bool {
-	if s.streamDeny == nil || claims == nil {
+	if claims == nil {
+		return false
+	}
+	transport := transcodeTransportIDFromClaims(claims)
+	if s.admission != nil && s.admission.Denied(claims.SessionID, transport) {
+		return true
+	}
+	if s.streamDeny == nil {
 		return false
 	}
 	if claims.SessionID != "" && s.streamDeny.Denied(ctx, claims.SessionID) {
 		return true
 	}
-	transport := transcodeTransportIDFromClaims(claims)
 	return transport != "" && transport != claims.SessionID && s.streamDeny.Denied(ctx, transport)
+}
+
+// watchOpenStream registers the response to r, which serves claims, and
+// returns the channel that closes when it is revoked and the release to run
+// when it ends. The ids are the two a deny marker can name; a grant route adds
+// the login session that authorized the request.
+func (s *Server) watchOpenStream(r *http.Request, claims *streamtoken.Claims) (<-chan struct{}, func()) {
+	stream := playback.OpenStream{SessionID: claims.SessionID, TransportID: transcodeTransportIDFromClaims(claims)}
+	if login, ok := grantLoginFrom(r.Context()); ok {
+		stream.UserID, stream.LoginSessionID = login.userID, login.sessionID
+	}
+	return s.openStreams.Watch(stream)
 }
 
 // writeStreamDenied answers a denied session: 410 with no media bytes. The
@@ -661,6 +679,16 @@ func (s *Server) StartMetricsSampler(ctx context.Context) {
 func (s *Server) requireBearer(next http.Handler) http.Handler {
 	next = telemetry.TrustedHTTPHandler("worker", next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A proxy node started with its own key accepts only requests
+		// signed with it; an integrated proxy keeps the shared-secret check.
+		if s.ownNodeKey != "" {
+			if s.verifyAdmin(r) != nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		cfg := s.watcher.Config()
 		if nodeauth.Verify(r, cfg.Auth.JWTSecret) != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -672,6 +700,14 @@ func (s *Server) requireBearer(next http.Handler) http.Handler {
 
 // verifyToken extracts and validates the stream token from the URL.
 func (s *Server) verifyToken(w http.ResponseWriter, r *http.Request) *streamtoken.Claims {
+	if s.tokens != nil {
+		claims, err := s.tokens.Verify(chi.URLParam(r, "token"))
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return nil
+		}
+		return claims
+	}
 	cfg := s.watcher.Config()
 	tokenStr := chi.URLParam(r, "token")
 	claims, err := streamtoken.Verify(tokenStr, cfg.Auth.JWTSecret)
@@ -868,7 +904,11 @@ func (s *Server) serveDirectPlayClaims(w http.ResponseWriter, r *http.Request, c
 	// ServeDirectPlay sets before ServeContent (ServeFile sets none, so
 	// If-Range never validates and a resumed range silently restarts at 200),
 	// and it carries the rolling write deadline and stream metrics with it.
-	_ = playback.ServeDirectPlay(w, r, claims.MediaPath)
+	// One request can ask for the rest of the file, and the entry check above
+	// never sees it again, so a revocation reaches the response itself.
+	revoked, releaseRevoked := s.watchOpenStream(r, claims)
+	defer releaseRevoked()
+	_ = playback.ServeDirectPlayWithOptions(w, r, claims.MediaPath, playback.DirectPlayOptions{Abort: revoked})
 }
 
 func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
