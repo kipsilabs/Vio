@@ -537,19 +537,26 @@ type Dependencies struct {
 	AdminProfileSections AdminProfileSectionService
 	// Requests serves media requests and the discovery surface
 	// (*requests.Service, the value *handlers.RequestsHandler wraps).
-	AdminSubtitleInspection AdminSubtitleInspectionService
-	AdminRequests           handlers.RequestService
-	Requests                MediaRequestService
-	RequestLifecycle        RequestLifecycleService
-	WatchProviders          WatchProviderService
-	HistoryImports          HistoryImportService
-	AdminHistoryImports     AdminHistoryImportService
-	AdminSubtitleList       AdminSubtitleListService
-	AdminSubtitleMetadata   AdminSubtitleMetadataService
-	AdminSubtitleBytes      AdminSubtitleBytesService
-	AdminSubtitleDelete     AdminSubtitleDeleteService
-	AdminAPIKeys            AdminAPIKeyService
-	PersonalAPIKeys         PersonalAPIKeyService
+	AdminSubtitleInspection        AdminSubtitleInspectionService
+	AdminRequests                  handlers.RequestService
+	Requests                       MediaRequestService
+	RequestLifecycle               RequestLifecycleService
+	WatchProviders                 WatchProviderService
+	HistoryImports                 HistoryImportService
+	AdminHistoryImports            AdminHistoryImportService
+	AdminSubtitleList              AdminSubtitleListService
+	AdminSubtitleMetadata          AdminSubtitleMetadataService
+	AdminSubtitleBytes             AdminSubtitleBytesService
+	AdminSubtitleDelete            AdminSubtitleDeleteService
+	AdminAPIKeys                   AdminAPIKeyService
+	PersonalAPIKeys                PersonalAPIKeyService
+	NotificationPluginDestinations NotificationPluginDestinationService
+	CatalogCustomTags              CatalogCustomTagService
+	NodePairings                   NodePairingService
+	AdminAuthGroupMappings         AdminAuthGroupMappingService
+	AdminSubtitleJobs              AdminSubtitleJobReader
+	AdminSignInRisk                AdminSignInRiskService
+	CustomOverlays                 CustomOverlayService
 	// AppKeys stores app keys; nil reports the capability not_configured.
 	AppKeys AppKeyService
 	// AdminAppKeys lists and revokes another account's app keys; nil leaves

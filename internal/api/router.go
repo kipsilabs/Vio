@@ -70,6 +70,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodemetrics"
+	"github.com/Silo-Server/silo-server/internal/nodepairing"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderecipe"
 	"github.com/Silo-Server/silo-server/internal/nodesource"
@@ -269,6 +270,7 @@ type Dependencies struct {
 	S3Private         *s3client.Client              // private internal bucket client (may be nil)
 	BrandingService   *branding.Service             // white-label branding (nil when DB unavailable)
 	OverlayImages     *overlays.ImageLibrary        // card overlay image library (nil when DB unavailable)
+	CustomOverlays    *overlays.CustomStore         // custom card overlays (nil when DB unavailable)
 	EmailBrand        *mail.BrandLoader             // server branding for outgoing email (nil sends Silo's default)
 	FolderRepo        *catalog.FolderRepository     // media folder repository (may be nil)
 	FileRepo          *scanner.FileRepository       // media file repository (may be nil)
@@ -3767,6 +3769,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	v2deps := v2Dependencies(deps, authMiddleware, viewerAccessMiddleware, actingAdmin, metadataCurationAccess, markerEditAccess, settingsRepo)
 	v2deps.ItemCollections = itemCollections
+	if itemRepo != nil {
+		v2deps.CatalogCustomTags = itemRepo
+	}
 	v2deps.CompatConnectInfo = compatConnectInfoHandler
 	// Server identity is public discovery data, so it reads through the raw
 	// settings repo: a SECRET_KEY rotation must not change who the server is.
@@ -3901,6 +3906,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	if deps.OverlayImages != nil {
 		v2deps.OverlayImages = deps.OverlayImages
+	}
+	if deps.CustomOverlays != nil {
+		v2deps.CustomOverlays = deps.CustomOverlays
 	}
 
 	if inviteCodeRepo != nil {
@@ -4101,6 +4109,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.AdminJellyfinCompatWeb = adminHandler
 		v2deps.AdminSettingsInspection = adminHandler
 		v2deps.AdminSettingsWrite = adminHandler
+		v2deps.AdminSignInRisk = adminHandler
 		v2deps.AdminSettingsChecks = adminHandler
 		v2deps.AdminAIProviders = adminHandler
 		adminHandler.ChatGPT = chatGPT
@@ -4167,6 +4176,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		inbox.SetApplePushDisplayTokenIssuer(jwtService)
 		v2deps.NotificationInbox = inbox
 		v2deps.NotificationDestinations = inbox
+		if deps.Notifications.PluginDestinations != nil {
+			v2deps.NotificationPluginDestinations = deps.Notifications.PluginDestinations
+		}
 		v2deps.NotificationDestinationTests = inbox
 		v2deps.NotificationDestinationCreate = inbox
 		v2deps.OrderedAndroidPush = inbox
@@ -4313,6 +4325,21 @@ func newChiRouter(deps Dependencies) chi.Router {
 			v2deps.AdminNodeConfiguration = nodeHandler
 		}
 	}
+	if nodeHandler != nil && deps.DB != nil && deps.SecretCipher != nil && deps.NodeKeyRegistry != nil && deps.NodeHealthChecker != nil {
+		nodePairings := nodepairing.New(nodepairing.Options{
+			Store:        nodepool.NewPairingStore(deps.DB, deps.SecretCipher),
+			Checker:      nodepool.NewAddressChecker(),
+			Keys:         deps.NodeKeyRegistry,
+			Capabilities: deps.NodeHealthChecker,
+			Nodes:        deps.NodeRepo,
+			Changed:      nodeHandler.NodePaired,
+			AppContext:   deps.AppContext,
+		})
+		v2deps.NodePairings = nodePairings
+		if deps.AppContext != nil {
+			nodePairings.StartSweep(deps.AppContext, deps.WorkQueues)
+		}
+	}
 	var rateLimitHandler *handlers.RateLimitHandler
 	if settingsRepo != nil {
 		rateLimitHandler = handlers.NewRateLimitHandler(settingsRepo, deps.RateLimitMW, deps.EventBus, restartStatus, deps.RedisBootstrapAvailable)
@@ -4390,6 +4417,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 			restartStatus,
 		)
 		v2PluginHandler.SetAuthProvidersChanged(deps.OnAuthProvidersChanged)
+		if deps.AuthProviderRecheck != nil {
+			if mappings := deps.AuthProviderRecheck.GroupMappings(); mappings != nil {
+				v2deps.AdminAuthGroupMappings = mappings
+			}
+		}
 		v2deps.AdminPluginInventory = v2PluginHandler
 		v2deps.AdminPluginConfiguration = v2PluginHandler
 		v2deps.AdminPluginLifecycle = v2PluginHandler
@@ -4561,6 +4593,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.SubtitleSync = subtitleSearchHandler
 	}
 	if subtitleAIHandler != nil {
+		if deps.DB != nil {
+			v2deps.AdminSubtitleJobs = subtitleai.NewPgJobRepository(deps.DB)
+		}
 		v2deps.SubtitleAIReads = subtitleAIHandler
 		v2deps.SubtitleAI = subtitleAIHandler
 
