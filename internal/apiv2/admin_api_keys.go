@@ -73,6 +73,7 @@ type AdminAPIKeyCreated struct {
 	Key       string   `json:"key" doc:"Credential disclosed only in this creation response. Store it securely."`
 	RateTier  string   `json:"rate_tier"`
 	Scopes    []string `json:"scopes"`
+	ProfileID string   `json:"profile_id,omitempty" doc:"The household profile the key is bound to and always acts as. Absent on an account key, which may name any profile on its account"`
 	CreatedAt Instant  `json:"created_at"`
 }
 type AdminAPIKeyCreatedOutput struct {
@@ -259,7 +260,7 @@ func registerAdminAPIKeys(reg *Registry) {
 		if scopes == nil {
 			scopes = []string{}
 		}
-		return &AdminAPIKeyCreatedOutput{Location: Prefix + adminAPIKeyPath + "/" + strconv.FormatInt(row.ID, 10), Body: AdminAPIKeyCreated{ID: ID(strconv.FormatInt(row.ID, 10)), UserID: ID(strconv.Itoa(row.UserID)), Label: row.Label, Key: row.Key, RateTier: row.RateTier, Scopes: scopes, CreatedAt: NewInstant(row.CreatedAt)}}, nil
+		return &AdminAPIKeyCreatedOutput{Location: Prefix + adminAPIKeyPath + "/" + strconv.FormatInt(row.ID, 10), Body: AdminAPIKeyCreated{ID: ID(strconv.FormatInt(row.ID, 10)), UserID: ID(strconv.Itoa(row.UserID)), Label: row.Label, Key: row.Key, RateTier: row.RateTier, Scopes: scopes, ProfileID: row.ProfileID, CreatedAt: NewInstant(row.CreatedAt)}}, nil
 	})
 	Register(reg, op(http.MethodPut, adminAPIKeyPath+"/{id}/tier", "updateAdminAPIKeyTier", true), func(ctx context.Context, in *AdminAPIKeyTierInput) (*AdminAPIKeyOutput, error) {
 		svc, p := reg.adminAPIKeys()
