@@ -36,7 +36,13 @@ type Profile struct {
 	RequestsBlocked bool
 	// SyncID is the profile's shared ID: a lower-case UUID that is the same
 	// for this profile on every server its person uses; "" when it has none.
-	SyncID                     string
+	SyncID string
+	// AvatarSourceSHA256 is the lower-case hex SHA-256 that names an uploaded
+	// avatar: the hash the uploader supplied, or of the bytes this server
+	// received. It is "" when the avatar is not an upload, and for an upload
+	// that predates the column until profileAvatarSourceSHA256 in the
+	// handlers records the hash of the stored original, a re-encoded file.
+	AvatarSourceSHA256         string
 	QualityPreference          string
 	Language                   string
 	PreferredMetadataLanguage  string // ISO 639-1; "" = inherit library metadata language
