@@ -154,5 +154,3 @@ export async function getAdminPlaybackHistoryEntry(
   }
 }
 
-/**
- * Reads one page of the finalized playback log under the authority captured

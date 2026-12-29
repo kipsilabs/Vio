@@ -228,3 +228,5 @@ export async function unreadNotificationCount(profileContext = captureNotificati
   requireNotificationAuthority(profileContext);
   const body = await v2("GET /api/v2/notifications/unread-count", { profileContext });
   requireNotificationAuthority(profileContext);
+  return body.count;
+}
