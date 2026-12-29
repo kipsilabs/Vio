@@ -287,3 +287,52 @@ export const appearanceCache = {
     removeRaw(`${key}:${namespaceFor(owner)}`);
   },
 };
+
+const HOME_ON_NOW_PREFIX = "silo-home-on-now:";
+
+/** Where an On Now row stands on Home: after a section, or at the top. */
+export interface OnNowPlace {
+  id: string;
+  after: string | null;
+}
+
+/**
+ * Where On Now rows with cards stood on a profile's Home the last time it
+ * loaded in this browser, so Home can hold their places until it knows them
+ * again. A profile with no record gets none.
+ */
+export const homeOnNowHint = {
+  get(profileId: string | null): readonly OnNowPlace[] {
+    if (profileId === null) return [];
+    try {
+      const places: unknown = JSON.parse(getRaw(`${HOME_ON_NOW_PREFIX}${profileId}`) ?? "[]");
+      if (!Array.isArray(places)) return [];
+      return places.filter(
+        (place): place is OnNowPlace =>
+          typeof place?.id === "string" &&
+          (place.after === null || typeof place.after === "string"),
+      );
+    } catch {
+      return [];
+    }
+  },
+  set(profileId: string | null, places: readonly OnNowPlace[]): void {
+    if (profileId === null) return;
+    const key = `${HOME_ON_NOW_PREFIX}${profileId}`;
+    if (places.length === 0) removeRaw(key);
+    else setRaw(key, JSON.stringify(places.map(({ id, after }) => ({ id, after }))));
+  },
+  /** Forgets the rows Home no longer has, and takes the others' places from `rows`. */
+  keepOnly(profileId: string | null, rows: readonly OnNowPlace[]): void {
+    const held = new Set(this.get(profileId).map(({ id }) => id));
+    this.set(
+      profileId,
+      rows.filter(({ id }) => held.has(id)),
+    );
+  },
+  /** Holds a row's place from now on, or no longer: a row with no cards is not drawn. */
+  note(profileId: string | null, place: OnNowPlace, hasCards: boolean): void {
+    const others = this.get(profileId).filter(({ id }) => id !== place.id);
+    this.set(profileId, hasCards ? [...others, place] : others);
+  },
+};
