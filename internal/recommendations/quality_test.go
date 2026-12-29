@@ -22,7 +22,7 @@ func qualityPool(prefix, mediaType string, n int, rating func(int) float64, rati
 	return items
 }
 
-func scoreSD(items []ScoredItem) float64 {
+func sdOfScores(items []ScoredItem) float64 {
 	scores := make([]float64, len(items))
 	for i, item := range items {
 		scores[i] = item.Score
@@ -44,7 +44,7 @@ func TestApplyQualityPriorIsBoundedAndNeutralWithoutARating(t *testing.T) {
 	if !slices.Equal(mmrItemIDs(got), mmrItemIDs(pool)) {
 		t.Fatalf("order = %v, want unchanged", mmrItemIDs(got))
 	}
-	bound := qualityPriorWeight * scoreSD(pool)
+	bound := qualityPriorWeight * sdOfScores(pool)
 	for i := range got {
 		if shift := got[i].Score - pool[i].Score; math.Abs(shift) > bound+1e-12 {
 			t.Fatalf("%s moved %f, beyond the bound %f", got[i].MediaItemID, shift, bound)

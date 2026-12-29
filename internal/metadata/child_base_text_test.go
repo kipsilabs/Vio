@@ -70,7 +70,7 @@ func TestNewSeasonAndEpisodeBaseTextLanguage(t *testing.T) {
 			service.seasonLocalizationRepo, service.episodeLocalizationRepo = seasonLocalizations, episodeLocalizations
 
 			for _, p := range tc.passes {
-				if _, err := service.persistSeasonsAndEpisodes(context.Background(), itemRepo.items[seriesID], nil, "en", p.language,
+				if err := service.persistSeasonsAndEpisodes(context.Background(), itemRepo.items[seriesID], nil, "en", p.language,
 					[]SeasonResult{{SeasonNumber: 2, Title: p.seasonTitle, Overview: p.overview, PosterPath: "tvdb://" + p.language + ".jpg"}},
 					[]EpisodeResult{{SeasonNumber: 2, EpisodeNumber: 3, Title: p.episodeTitle, Overview: p.overview, StillPath: "tvdb://" + p.language + ".jpg"}},
 					p.mode); err != nil {
@@ -133,7 +133,7 @@ func TestBaseTextChangingLanguageKeepsTheOldText(t *testing.T) {
 			seasonLocalizations, localizations := newFakeSeasonLocalizationRepo(), newFakeEpisodeLocalizationRepo()
 			service.seasonLocalizationRepo, service.episodeLocalizationRepo = seasonLocalizations, localizations
 			for _, p := range tc.passes {
-				if _, err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, p.canonical, p.language,
+				if err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, p.canonical, p.language,
 					[]SeasonResult{{SeasonNumber: 3, Title: strings.ReplaceAll(p.title, "Épisode", "Saison"), Overview: p.overview}},
 					[]EpisodeResult{{SeasonNumber: 3, EpisodeNumber: 3, Title: p.title, Overview: p.overview}}, MergeFillEmpty); err != nil {
 					t.Fatal(err)
@@ -190,7 +190,7 @@ func TestLockedAndLocalValuesHoldTheBaseRow(t *testing.T) {
 			persist := func(language string, episode EpisodeResult) *models.Episode {
 				t.Helper()
 				episode.SeasonNumber, episode.EpisodeNumber = 1, 3
-				if _, err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, "en", language,
+				if err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, "en", language,
 					[]SeasonResult{{SeasonNumber: 1, Title: "Harbor"}}, []EpisodeResult{episode}, MergeReplaceUnlocked); err != nil {
 					t.Fatal(err)
 				}
@@ -227,7 +227,7 @@ func TestFallbackDescriptionOnARowChangingLanguage(t *testing.T) {
 		// Bokmål text is a Norwegian library's own.
 		{"no", "Stormen", "Havnen stenger.", "nb", "Havnen stenger.", ""},
 	} {
-		if _, err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, tc.language, tc.language, nil,
+		if err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, tc.language, tc.language, nil,
 			[]EpisodeResult{{SeasonNumber: 3, EpisodeNumber: 3, Title: tc.title, Overview: tc.overview, OverviewLanguage: tc.overviewLanguage}}, MergeReplaceUnlocked); err != nil {
 			t.Fatal(err)
 		}
@@ -249,7 +249,7 @@ func TestNewRowInTheLibrarysLanguageMarksOtherText(t *testing.T) {
 	libraries := newFakeLibraryRepo()
 	libraries.setMetadataLanguages(seriesID, []string{"de"}, nil)
 	service.libraryRepo = libraries
-	if _, err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, "en", "de",
+	if err := service.persistSeasonsAndEpisodes(t.Context(), itemRepo.items[seriesID], nil, "en", "de",
 		[]SeasonResult{{SeasonNumber: 2, Title: "Die Rückkehr", Overview: "The harbor closes.", OverviewLanguage: "en"}},
 		[]EpisodeResult{{SeasonNumber: 2, EpisodeNumber: 3, Title: "Der Sturm", Overview: "The harbor closes.", OverviewLanguage: "en"}}, MergeFillEmpty); err != nil {
 		t.Fatal(err)

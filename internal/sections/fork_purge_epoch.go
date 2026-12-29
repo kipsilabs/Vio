@@ -89,3 +89,17 @@ func StartPurgeRevisionPoller(ctx context.Context, pool *pgxpool.Pool, interval 
 		}
 	}()
 }
+
+// LastSeenPurgeRevisionForTest returns the last reconciled database purge
+// revision. Test-only.
+func LastSeenPurgeRevisionForTest() int64 {
+	return lastSeenPurgeRevision.Load()
+}
+
+// ResetResolvedListCacheForTestForPurge clears all process-global cache state
+// including the purge epoch. Test-only.
+func ResetResolvedListCacheForTestForPurge() {
+	resetResolvedListCacheForTest()
+	editorialCandidateCacheEpoch.Store(0)
+	lastSeenPurgeRevision.Store(-1)
+}

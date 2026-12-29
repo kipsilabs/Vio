@@ -272,8 +272,6 @@ func (f *fakeLibraryAdmin) ListUnlinkedEpisodeFiles(_ context.Context, search st
 	return all[min(offset, len(all)):min(offset+limit, len(all))], len(all), nil
 }
 
-func (f *fakeLibraryAdmin) RematchStaleID(_ context.Context, contentID string) error { panic("unused") }
-
 func (f *fakeLibraryAdmin) ListUnmatchedItems(_ context.Context, search string, ignored bool, limit, offset int) ([]handlers.UnmatchedItemView, int, error) {
 	if f.err != nil {
 		return nil, 0, f.err
