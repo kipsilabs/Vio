@@ -1062,6 +1062,7 @@ export interface VersionAudioTrack {
   sample_rate?: number;
   bit_depth?: number;
   default?: boolean;
+  languages?: string[];
 }
 
 export interface VersionSubtitleTrack {

@@ -101,6 +101,14 @@ var deviceCodeAlphabet = []byte("0123456789")
 // update together with session revocation. Already-issued playback grants and
 // requests approved by other accounts are unchanged.
 func withdrawDeviceSignInApprovalsInTransaction(ctx context.Context, tx sessionExecQuerier, userIDs []int) (int64, error) {
+	// In id order, so two withdrawals over shared rows never hold each
+	// other's. Callers end the account's sessions first: session rows
+	// before request rows.
+	if _, err := tx.Exec(ctx, `SELECT id FROM device_login_requests
+		WHERE approved_by_user_id = ANY($1::int[]) AND status = $2 ORDER BY id FOR UPDATE`,
+		userIDs, DeviceLoginStatusApproved); err != nil {
+		return 0, fmt.Errorf("locking device sign-in approvals: %w", err)
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE device_login_requests SET status = $2, updated_at = NOW()
 		WHERE approved_by_user_id = ANY($1::int[]) AND status = $3`,
@@ -295,7 +303,8 @@ const deviceLoginSelectColumns = `
 		status, approved_by_user_id, approved_profile_id, auth_session_id,
 		client_purpose, temporary, expires_at, approved_at,
 		denied_at, consumed_at, opened_at, canceled_at, created_at, updated_at,
-		approved_identity_id, approved_provider_since, binding_hash
+		approved_identity_id, approved_provider_since, binding_hash, preapproved_at,
+		approved_by_demo_session
 	FROM device_login_requests
 `
 
@@ -592,6 +601,8 @@ func (s *DeviceLoginService) Approve(ctx context.Context, input DeviceLoginLooku
 				approved_at = $4,
 				approved_identity_id = $7,
 				approved_provider_since = $8,
+				approved_by_demo_session = $9,
+				approver_manages_keys = $10,
 				denied_at = NULL,
 				updated_at = $4
 			WHERE id = $1
@@ -608,6 +619,8 @@ func (s *DeviceLoginService) Approve(ctx context.Context, input DeviceLoginLooku
 			DeviceLoginPurposeLogin,
 			chain.identityID,
 			chain.providerSince,
+			chain.openedVia == models.SessionOpenedDemo,
+			chain.managesKeys,
 		)
 		if err != nil {
 			return fmt.Errorf("approve device login: %w", err)
@@ -699,6 +712,8 @@ func (s *DeviceLoginService) approveForProfile(
 				approved_at = $5,
 				approved_identity_id = $8,
 				approved_provider_since = $9,
+				approved_by_demo_session = $11,
+				approver_manages_keys = $12,
 				denied_at = NULL,
 				updated_at = $5
 			WHERE id = $1
@@ -717,6 +732,8 @@ func (s *DeviceLoginService) approveForProfile(
 			chain.identityID,
 			chain.providerSince,
 			record.Temporary,
+			chain.openedVia == models.SessionOpenedDemo,
+			chain.managesKeys,
 		)
 		if err != nil {
 			return fmt.Errorf("approve %s login: %w", record.ClientPurpose, err)
@@ -753,7 +770,27 @@ func (s *DeviceLoginService) approvingProviderChain(ctx context.Context, tx pgx.
 	if claims.UserID != approverUserID || !claims.IsOwnLoginSession() {
 		return sessionProviderChain{}, ErrSessionRevoked
 	}
-	return sessionProviderChainOf(ctx, tx, claims.SessionID, approverUserID)
+	// A session another app opened with a grant-enrolled key may not approve
+	// a device: the device's session would outlive revoking that app's key.
+	origin, err := allowedSessionOrigin(ctx, tx, claims, ActionApproveDeviceSignIn)
+	if err != nil {
+		return sessionProviderChain{}, err
+	}
+	chain, err := sessionProviderChainOf(ctx, tx, claims.SessionID, approverUserID)
+	if err != nil {
+		return sessionProviderChain{}, err
+	}
+	// Whether a demo session approves is ReadSessionOrigin's answer, which
+	// also counts a session with no recorded origin on the demo account, so
+	// the device collects a demo session from it too.
+	if origin.OpenedVia == models.SessionOpenedDemo {
+		chain.openedVia = models.SessionOpenedDemo
+	}
+	// Recorded on the request so the device's session can tell whether the
+	// person's own app, a password or a provider session let it in, rather
+	// than another device sign-in (addAccountPassword reads it).
+	chain.managesKeys = origin.Allows(ActionManageKeys)
+	return chain, nil
 }
 
 // markOpened records the first approver lookup of a pending request and
@@ -805,6 +842,7 @@ func (s *DeviceLoginService) Cancel(ctx context.Context, deviceCode string) (str
 		WHERE device_code_hash = $1
 			AND status IN ($3, $4)
 			AND expires_at > NOW()
+			AND preapproved_at IS NULL
 		RETURNING status
 	`,
 		hash,
@@ -824,6 +862,11 @@ func (s *DeviceLoginService) Cancel(ctx context.Context, deviceCode string) (str
 	record, err := scanDeviceLogin(row)
 	if err != nil {
 		return "", err
+	}
+	if record.PreapprovedAt != nil {
+		// Cancel takes no binding secret, so a device code alone must not
+		// end a sign-in approved in advance; its account revokes it.
+		return "", ErrDeviceLoginNotFound
 	}
 	if isDeviceLoginExpired(record) {
 		return DeviceLoginStatusExpired, nil
@@ -926,17 +969,21 @@ func (s *DeviceLoginService) deviceLoginSession(record *deviceLoginRecord, user 
 		DeviceName:     record.DeviceName,
 		DevicePlatform: clampClientDeviceValue(record.DevicePlatform, maxClientDevicePlatformLen),
 		IPAddress:      record.IPAddress,
-		// Device sign-in, Quick Connect and the remote-playback handoff all
-		// open their session here; LimitedToItself reads the mark.
-		ViaDeviceSignIn: true,
-		OpenedVia:       models.SessionOpenedDeviceLogin,
-		ExpiresAt:       sessionExpiresAt,
+		ExpiresAt:      sessionExpiresAt,
 		// The device continues the approving session's provider chain, so a
 		// provider that cannot re-check it ends the device's session when it
 		// would have ended the approver's.
-		IdentityID:           record.ApprovedIdentityID,
-		VerifiedLoginBinding: bindingHashValue(record.BindingHash),
-		ProviderSince:        record.ApprovedProviderSince,
+		IdentityID:    record.ApprovedIdentityID,
+		ProviderSince: record.ApprovedProviderSince,
+		// Device sign-in, Quick Connect and the remote-playback handoff all
+		// open their session here; LimitedToItself reads this.
+		OpenedVia: models.SessionOpenedDeviceLogin,
+	}
+	if record.ApprovedByDemoSession {
+		// A demo session let the device in: its session is a demo session
+		// too, refused everything that creates lasting access, with demo
+		// mode on or off (SessionOrigin.Allows).
+		session.OpenedVia = models.SessionOpenedDemo
 	}
 	claims := Claims{
 		UserID:                 user.ID,
@@ -982,29 +1029,34 @@ func (s *DeviceLoginService) remotePlaybackProfileToken(user *models.User, sessi
 // collection and revocation both lock user -> device; inserting a session
 // while holding only the device row would invert the user foreign-key lock
 // against account-wide revocation.
-func (s *DeviceLoginService) pollPreview(ctx context.Context, deviceCode, bindingSecret string, quickConnect bool) (int, *DeviceLoginPollResult, error) {
+func (s *DeviceLoginService) pollPreview(ctx context.Context, deviceCode, bindingSecret string, quickConnect bool) (*deviceLoginRecord, *DeviceLoginPollResult, error) {
 	preview, err := scanDeviceLogin(s.pool.QueryRow(ctx, deviceLoginSelectColumns+`
 		WHERE device_code_hash = $1`, hashDeviceLoginSecret(strings.TrimSpace(deviceCode))))
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
 	if (preview.ClientPurpose == DeviceLoginPurposeQuickConnect) != quickConnect {
-		return 0, nil, ErrDeviceLoginNotFound
+		return nil, nil, ErrDeviceLoginNotFound
 	}
 	// The binding is fixed at start, so checking it on this read covers the
 	// locked read that follows. It comes before any state is reported or
 	// changed: a device holding only a copied binding learns nothing and
 	// consumes nothing.
-	if !deviceLoginBindingMatches(preview.BindingHash, bindingSecret) {
-		return 0, nil, ErrDeviceLoginBindingMismatch
+	if err := s.checkPollBinding(ctx, preview, bindingSecret); err != nil {
+		return nil, nil, err
 	}
 	if result, err := deviceLoginPollState(preview); result != nil || err != nil {
-		return 0, result, err
+		return nil, result, err
 	}
 	if preview.ApprovedByUserID == nil {
-		return 0, nil, ErrDeviceLoginUnapproved
+		if !quickConnect {
+			// The approving account was deleted: the request can never be
+			// collected, so the device stops polling.
+			return nil, deviceLoginDeniedResult(), nil
+		}
+		return nil, nil, ErrDeviceLoginUnapproved
 	}
-	return *preview.ApprovedByUserID, nil, nil
+	return preview, nil, nil
 }
 
 // approvedProfile loads the profile a remote-playback or Quick Connect
@@ -1058,10 +1110,11 @@ func (s *DeviceLoginService) Poll(ctx context.Context, deviceCode, bindingSecret
 // every other request only through Poll: a Quick Connect approval grants one
 // profile to a Jellyfin app, not a native session that could pick any.
 func (s *DeviceLoginService) poll(ctx context.Context, deviceCode, bindingSecret string, quickConnect bool, persist QuickConnectPersist) (*DeviceLoginPollResult, error) {
-	approverID, answer, err := s.pollPreview(ctx, deviceCode, bindingSecret, quickConnect)
+	preview, answer, err := s.pollPreview(ctx, deviceCode, bindingSecret, quickConnect)
 	if answer != nil || err != nil {
 		return answer, err
 	}
+	approverID := *preview.ApprovedByUserID
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -1069,11 +1122,20 @@ func (s *DeviceLoginService) poll(ctx context.Context, deviceCode, bindingSecret
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	user, err := lockUser(ctx, tx, approverID)
+	if errors.Is(err, ErrNotFound) && !quickConnect {
+		// Deleted since the unlocked read.
+		return deviceLoginDeniedResult(), nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load approved user: %w", err)
 	}
 	// Identities before the device row and the new session, in the order
 	// revocation and an uninstall take them (lockIdentitiesBeforeSessions).
+	// A pre-approved request's own identity is taken first, with the
+	// stronger lock a provider sign-in takes: asking for it after the
+	// shared lock on the same row would be an upgrade, which can deadlock
+	// with an uninstall waiting between the two.
+	identityErr := lockPreapprovalIdentity(ctx, tx, preview, user.ID)
 	if err := lockIdentitiesBeforeSessions(ctx, tx, approverID, false); err != nil {
 		return nil, err
 	}
@@ -1091,6 +1153,10 @@ func (s *DeviceLoginService) poll(ctx context.Context, deviceCode, bindingSecret
 	}
 
 	if !user.Enabled {
+		if !quickConnect {
+			// A disabled approver's request is refused like a denied one.
+			return deviceLoginDeniedResult(), nil
+		}
 		return nil, ErrUserDisabled
 	}
 	if quickConnect && user.PasswordChangeRequired {
@@ -1108,9 +1174,21 @@ func (s *DeviceLoginService) poll(ctx context.Context, deviceCode, bindingSecret
 
 	now := time.Now().UTC()
 	session, claims := s.deviceLoginSession(record, user, profileID, now)
+	if record.PreapprovedAt != nil {
+		if answer, err := preapprovedSession(ctx, tx, record, identityErr, &session); answer != nil || err != nil {
+			return answer, err
+		}
+	}
 	sessionID, sessionExpiresAt := session.ID, session.ExpiresAt
 	if err := s.sessions.createWithQuerier(ctx, tx, session); err != nil {
 		return nil, err
+	}
+	// The session keeps whether its approver may manage the account's keys;
+	// the request that records it can be deleted while the session lives.
+	if _, err := tx.Exec(ctx, `UPDATE auth_sessions s SET device_approver_manages_keys = r.approver_manages_keys,
+		verified_login_binding = r.binding_hash
+		FROM device_login_requests r WHERE r.id = $1 AND s.id = $2`, record.ID, sessionID); err != nil {
+		return nil, fmt.Errorf("record the device sign-in's approver: %w", err)
 	}
 
 	pair, err := s.generateTokenPair(claims)
@@ -1127,14 +1205,18 @@ func (s *DeviceLoginService) poll(ctx context.Context, deviceCode, bindingSecret
 
 	// binding_checked records that this release checked any binding before
 	// collecting; the schema refuses to consume a bound request without it,
-	// so a node from an older release cannot collect one.
+	// so a node from an older release cannot collect one. In the same way
+	// demo_collection_checked records that this release read
+	// approved_by_demo_session, so an older node cannot collect a demo
+	// approval as an ordinary device sign-in.
 	if _, err := tx.Exec(ctx, `
 		UPDATE device_login_requests
 		SET status = $2,
 			auth_session_id = $3,
 			consumed_at = $4,
 			updated_at = $4,
-			binding_checked = TRUE
+			binding_checked = TRUE,
+			demo_collection_checked = TRUE
 		WHERE id = $1
 	`,
 		record.ID,
@@ -1221,6 +1303,9 @@ func (s *DeviceLoginService) create(ctx context.Context, record deviceLoginRecor
 func (s *DeviceLoginService) findByLookup(ctx context.Context, input DeviceLoginLookupInput) (*deviceLoginRecord, string, error) {
 	if token := strings.TrimSpace(input.BrowserCode); token != "" {
 		record, err := s.getByHash(ctx, "browser_code_hash", hashDeviceLoginSecret(token))
+		if err == nil && record.PreapprovedAt != nil {
+			return nil, "", ErrDeviceLoginNotFound
+		}
 		return record, "", err
 	}
 
@@ -1240,6 +1325,10 @@ func (s *DeviceLoginService) findByLookup(ctx context.Context, input DeviceLogin
 		}
 	}
 	record, err := s.getByHash(ctx, "user_code_hash", hashDeviceLoginSecret(code))
+	if err == nil && record.PreapprovedAt != nil {
+		// A request approved in advance is reached only by its device code.
+		return nil, "", ErrDeviceLoginNotFound
+	}
 	return record, formatUserCode(code), err
 }
 
@@ -1450,6 +1539,8 @@ func scanDeviceLogin(row pgx.Row) (*deviceLoginRecord, error) {
 		&record.ApprovedIdentityID,
 		&record.ApprovedProviderSince,
 		&record.BindingHash,
+		&record.PreapprovedAt,
+		&record.ApprovedByDemoSession,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrDeviceLoginNotFound
@@ -1650,12 +1741,4 @@ func (r *DeviceLoginRetention) DeleteExpired(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("deleting expired device sign-in requests: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
-}
-
-// bindingHashValue dereferences an optional binding hash for session storage.
-func bindingHashValue(binding *string) string {
-	if binding == nil {
-		return ""
-	}
-	return *binding
 }

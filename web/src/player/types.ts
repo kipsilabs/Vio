@@ -369,6 +369,20 @@ export interface PlayerPictureInPictureChange {
   playbackContinues: boolean;
 }
 
+/** Where a file sits in its title, as the way back to it names it. */
+export type PlayerPlace = { part: number } | { season: number; episode: number };
+
+/**
+ * The title, file and moment a question was asked at, while the player plays an earlier line its
+ * answer cited.
+ */
+export type PlayerReturnTarget = PlayerPlace & {
+  contentId: string;
+  fileId: number;
+  /** Seconds from the start of the file. */
+  seconds: number;
+};
+
 /** Why a channel's play did not start, or stopped. */
 export interface PlayerStartFailure {
   /**
@@ -622,6 +636,8 @@ export interface WatchPageProps {
   onPlaybackStateChange?: (state: PlayerPlaybackStateChange) => void;
   onPlaybackTransportReady?: (transport: PlayerPlaybackTransport | null) => void;
   onReturnFromPostRoll?: () => void;
+  /** Set when the player shows a tuned TV channel. */
+  live?: PlayerLiveMode;
 }
 
 /** A quality option shown in the player settings menu. */

@@ -69,6 +69,10 @@ func (f *fakeMatchMetadataService) PrepareSeriesMatch(_ context.Context, _ *mode
 	return nil, nil
 }
 
+func (f *fakeMatchMetadataService) RequestMatchRefresh(_ context.Context, id string, _ int) {
+	f.retryID = id
+}
+
 func (f *fakeMatchMetadataService) SearchAndNormalize(_ context.Context, _ metadata.SearchQuery, _ int) ([]metadata.MatchCandidate, error) {
 	return f.searchResults, f.searchErr
 }

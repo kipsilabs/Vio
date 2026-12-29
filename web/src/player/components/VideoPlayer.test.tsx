@@ -6274,6 +6274,58 @@ describe("VideoPlayer source timeline", () => {
     expect(hlsJS.constructed).not.toHaveBeenCalled();
   });
 
+  const plan = fixturePlanV3({
+    delivery: "server_transcode_hls",
+    stream: {
+      url: "/playback/transcode/session-1/master.m3u8",
+      protocol: "hls",
+      headers: {},
+      header_refresh: "none",
+    },
+    timeline: {
+      source_start_seconds: 120,
+      player_start_seconds: 120,
+      stream_origin_seconds: 0,
+      timeline_offset_seconds: 0,
+      can_seek_anywhere: true,
+      seek_restoration: "player_position",
+    },
+  });
+
+  // Plays the first transport, asks for a quality change, and seeks back
+  // to 30 s while the replan is in flight. The old stream completes the seek.
+  async function seekDuringReplan(overrides: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
+    const rendered = renderPlayer({ plan, ...overrides });
+    const video = rendered.container.querySelector("video")!;
+    await waitFor(() =>
+      expect(video.src !== "" || hlsJS.constructed.mock.calls.length > 0).toBe(true),
+    );
+    fireEvent.loadedMetadata(video);
+    fireFrameTimeUpdate(video);
+    fireEvent.playing(video);
+    rendered.rerenderPlayer({ plan, replanning: true });
+    act(() => {
+      controls.current!.onSeek(30);
+    });
+    expect(video.currentTime).toBe(30);
+    fireEvent.seeked(video);
+    fireFrameTimeUpdate(video);
+    return { ...rendered, video };
+  }
+
+  // An original file whose metadata has not loaded: the seek waits for the
+  // metadata handler instead of reaching the element.
+  const originalPlan = fixturePlanV3({
+    delivery: "original_http",
+    stream: {
+      url: "/stream/session-1",
+      protocol: "http_progressive",
+      headers: {},
+      header_refresh: "none",
+    },
+    timeline: { ...plan.timeline },
+  });
+
   it("plays the planned track of an original when the browser picks another", async () => {
     // WebKit lists an MP4's tracks late, with the one in the user's language on.
     const tracks = Object.assign(new EventTarget(), {

@@ -65,7 +65,8 @@ function writeAll(entries: RecentRoom[]) {
 }
 
 export function rememberRecentRoom(input: {
-  room: Pick<WatchTogetherRoomSnapshot, "room_id" | "code" | "self_role">;
+  room: Pick<WatchTogetherRoomSnapshot, "room_id" | "code" | "self_role"> &
+    Partial<Pick<WatchTogetherRoomSnapshot, "phase">>;
   token: string;
   userId: number;
   profileId: string;

@@ -113,6 +113,13 @@ type StopReceiptV3 struct {
 	// holds the claim.
 	FinalizingUntil time.Time `json:"finalizing_until,omitempty"`
 	// AcceptedSampleAt survives finalizer takeover. No timestamp is available
+	// PlayedAt is when an explicit stop's session last played before the stop,
+	// or its start. It orders the stop's position against other sessions, on
+	// whichever server finishes it. A stop an older server sealed has none.
+	PlayedAt time.Time `json:"played_at,omitzero"`
+	// Unplayed is fixed when the stop wins the attempt row, including when a
+	// concurrent first frame or a stop on another replica raced the caller.
+	Unplayed bool `json:"unplayed,omitempty"`
 	// for an attempt without a sample or one written before stamping began.
 	AcceptedSampleAt time.Time `json:"accepted_sample_at,omitzero"`
 }
@@ -308,15 +315,18 @@ func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, p
 }
 
 type AttemptRecordV3 struct {
-	PlaybackAttemptID      string
-	SessionID              string
-	UserID                 int
-	ProfileID              string
-	RequestedMediaFileID   int
-	EffectiveMediaFileID   int
-	CurrentPlanID          string
-	CurrentReplanRequestID string
-	CurrentPlan            PlanV3
+	// PartyPreparationRevision is nonzero only for a Watch Party selection
+	// that is still waiting for its first advancing frame.
+	PartyPreparationRevision int64
+	PlaybackAttemptID        string
+	SessionID                string
+	UserID                   int
+	ProfileID                string
+	RequestedMediaFileID     int
+	EffectiveMediaFileID     int
+	CurrentPlanID            string
+	CurrentReplanRequestID   string
+	CurrentPlan              PlanV3
 	// PlanAttribution is the stored attribution value, nil until a writer
 	// records one.
 	PlanAttribution   *PlanAttributionV3
@@ -1096,7 +1106,10 @@ func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID str
 		return receipt, false, nil
 	}
 	now := time.Now()
-	receipt := StopReceiptV3{StopID: stopID, AcceptedSampleAt: record.acceptedSampleAt}
+	receipt := StopReceiptV3{StopID: stopID, Unplayed: record.PartyPreparationRevision != 0, AcceptedSampleAt: record.acceptedSampleAt, PlayedAt: record.acceptedSampleAt}
+	if receipt.PlayedAt.IsZero() {
+		receipt.PlayedAt = record.CreatedAt
+	}
 	if final != nil && final.Sequence > record.LastSequence {
 		applied := *final
 		record.LastSequence, record.LastSample = final.Sequence, &applied

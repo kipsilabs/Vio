@@ -15,6 +15,20 @@ import { toMediaTime } from "../utils/mediaTimeline";
  */
 export class PlaybackPositionError extends Error {}
 
+/** A progress report the server accepted. */
+export interface AcceptedProgressReport {
+  sessionId: string;
+  /** The position the report carried, in seconds on the original media timeline. */
+  position: number;
+  /** Whether the report said the video was paused. */
+  isPaused: boolean;
+  /**
+   * The pause the report belongs to: the pauses of this player are numbered from 1
+   * as they begin, before the report of the pause is sent. 0 for a report of play.
+   */
+  pauseId: number;
+}
+
 /**
  * Reports watch progress to the server every 10 seconds.
  * Reads currentTime and paused state from the video element.

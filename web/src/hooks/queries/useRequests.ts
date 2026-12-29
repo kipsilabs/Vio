@@ -1,7 +1,6 @@
 import {
   useInfiniteQuery,
   useMutation,
-  useMutationState,
   useQuery,
   useQueryClient,
   type Query,
@@ -9,8 +8,7 @@ import {
 import { toast } from "sonner";
 import { V2ProblemError } from "@/api/v2/request";
 import { t } from "@/i18n";
-import { v2, type V2Body } from "@/api/v2/request";
-import { useUnavailableEpisodesAvailable } from "./catalogRead";
+import { v2 } from "@/api/v2/request";
 import {
   getAdminRequestSettingsV2,
   putAdminRequestSettingsV2,

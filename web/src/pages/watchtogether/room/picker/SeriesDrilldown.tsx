@@ -166,7 +166,7 @@ export function SeriesDrilldown({
   replaces?: string;
   busy?: boolean;
   confirmLabel?: string;
-  onPick: (pick: EpisodePick) => void;
+  onPick: (pick: EpisodePick, episodes: EpisodeListItem[]) => void;
   onConfirm?: () => void;
   onClose: () => void;
 }) {
@@ -386,7 +386,7 @@ export function SeriesDrilldown({
                   const isPicked = picked?.episode.content_id === episode.content_id;
                   const unwatched = isEpisodeUnwatched(episode.user_data);
                   const pick = () =>
-                    onPick({ episode, series, seasonNumber: season ?? episode.season_number });
+                    onPick({ episode, series, seasonNumber: season ?? episode.season_number }, episodes);
                   return (
                     <li
                       key={episode.content_id}

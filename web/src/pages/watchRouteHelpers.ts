@@ -10,7 +10,7 @@ import type {
   SubtitleMode,
   WatchPageProps,
 } from "@/player";
-import type { PlayerPlaybackVariant } from "@/player/types";
+import type { PlayerPlaybackVariant  PlayerReturnTarget } from "@/player/types";
 import { resolveVersionAudioLanguage } from "@/player/utils/effectiveAudioLanguage";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
 import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";
@@ -53,6 +53,8 @@ export interface WatchPlaybackStartInput {
   prePlaySubtitleSelection?: PrePlaySubtitleSelection | null;
   versionPicked?: boolean;
   returnHref?: string;
+  /** Set while this play came from a cited line: the player offers the way back. */
+  returnTarget?: PlayerReturnTarget;
   explicitFileSelection?: boolean;
   /** When true, the server should force a re-link/re-query of the virtual file
    *  on this start attempt. Only set when the viewer explicitly picks an
