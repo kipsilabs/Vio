@@ -44,8 +44,10 @@ func Transient(err error) bool {
 	return errors.Is(err, io.EOF) || // closed while TLS was being set up
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		// Only standbys reachable, for a URL that asks for read-write or primary.
-		errors.Is(err, pgconn.ErrReadOnlyConnection) ||
-		errors.Is(err, pgconn.ErrStandbyConnection)
+		// pgx v5.9 has no ErrReadOnlyConnection/ErrStandbyConnection sentinels;
+		// its ValidateConnect funcs return these messages instead.
+		strings.Contains(err.Error(), "server is in standby mode") ||
+		strings.Contains(err.Error(), "connection is not read only")
 }
 
 func transientState(code string) bool {
