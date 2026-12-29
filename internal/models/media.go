@@ -183,6 +183,20 @@ type MediaFile struct {
 	// identity: a provider re-list churns result ids, so this column lets a
 	// later phase reuse the last known-good URL instead of re-listing. Empty
 	// means the row has never resolved. ResolvedURLExpiresAt is the URL's
+	// parsed expiry (see stream.ParseStreamDetails); nil when the URL carries
+	// no parseable expiry.
+	//
+	// The Provider* fields above are the candidate's durable identity in the
+	// same tier order as the dedup key: video hash, then source GUID, then
+	// release name + size.
+	ResolvedURL          string     `json:"-"`
+	ResolvedURLExpiresAt *time.Time `json:"-"`
+	// ProviderRequestHeaders is the request header set the provider stream URL
+	// needs (the relay forwards Referer/Origin/User-Agent from
+	// behaviorHints.proxyHeaders). It is stored alongside ResolvedURL so a
+	// header-authenticated URL is usable when served from the catalog instead
+	// of a fresh listing. Nil means the row carries no headers.
+	ProviderRequestHeaders map[string]string `json:"-"`
 	// RefusedProbeEvidence marks in-memory probe evidence the catalog guard
 	// refused to commit: served for the live session only, never verified.
 	RefusedProbeEvidence bool       `json:"-"`
