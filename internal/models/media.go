@@ -155,12 +155,17 @@ type MediaFile struct {
 	MultiplePPSScanMtime *time.Time `json:"-"`
 	ProbeSource          string     // arrs, local
 	ProbeUpdatedAt       *time.Time
-	ProbeFailedAt        *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
-	MatchAttemptedAt     *time.Time
-	MissingSince         *time.Time
-	FirstSeenScanRunID   string
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	// ProbeVersion is the schema version of the probe-derived columns
+	// (audio/subtitle track shape, track languages). Scans bump it so rows
+	// probed before a probe-shape change are re-probed once instead of being
+	// served forever with the legacy shape.
+	ProbeVersion       int
+	ProbeFailedAt      *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
+	MatchAttemptedAt   *time.Time
+	MissingSince       *time.Time
+	FirstSeenScanRunID string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 
 	// Non-nil only for an ephemeral on-demand overlay; fences canonical edits.
 	MarkerThumbnailBaseSegments []MarkerSegment `json:"-"`
@@ -1004,4 +1009,112 @@ type EpisodeLocalization struct {
 	OverviewSource   string // provider | ai | manual
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+}
+
+type VirtualFilePersistArgs struct {
+	FileID           int
+	ExpectedFilePath string // CAS: what file_path should be in the DB right now
+	VideoTracks      []byte
+	AudioTracks      []byte
+	SubtitleTracks   []byte
+	Resolution       string
+	CodecVideo       string
+	CodecAudio       string
+	Container        string
+	HDR              bool
+	Bitrate          int
+	Duration         int
+	StampProbe       bool
+	// CAS fence fields — caller snapshots these from the catalog row
+	// *before* resolution/probing so a stale background result cannot
+	// overwrite evidence committed since the snapshot was taken.
+	UpdatedAt      time.Time
+	ProbeUpdatedAt *time.Time
+	OwnerID        int
+	LibraryID      int
+	// AdoptPath: if non-empty, atomically adopt this file_path (unless
+	// probe_source is 'virtual_collection'). Empty string retains the
+	// current path.
+	AdoptPath string
+	// RequireAdopt makes identity adoption a condition of success: when
+	// AdoptPath is non-empty the saver must confirm the row's file_path became
+	// AdoptPath, and must report a non-nil error when a uniqueness conflict,
+	// the probe_source guard, or a live failed_at verdict prevented adoption.
+	// The write is atomic with that fence: a refused adoption writes no track
+	// inventory or probe stamp. Metadata-only evidence writers leave this false
+	// so a skipped adoption is not an error and the metadata still lands.
+	RequireAdopt bool
+	// AllowFailedVerdict is the explicit-retry policy. When true, an active
+	// failed_at stamp on the validated identity does not block adoption; the
+	// caller has deliberately asked to retry a known-bad candidate. The
+	// automatic path leaves it false so a failure committed after the caller's
+	// last verdict read is still fenced out at write time.
+	AllowFailedVerdict bool
+	// SameReleaseRematch marks a required adoption the resolver certified as the
+	// same release under a new provider result id (a renumber). When the fence
+	// refuses such an adoption — the new id's path is already owned by a sibling
+	// row of that release, or carries a live failed verdict — the refusal is not
+	// stale-pin evidence: the row's release is proven, and its pin simply cannot
+	// move onto a path the catalog already assigns elsewhere. The saver logs the
+	// concrete cause but does not count the refusal, so a healthy row cannot be
+	// marched to a terminal failed verdict by a duplicate that owns the id.
+	SameReleaseRematch bool
+	// ExpectedProvider* is the adopting row's current durable identity,
+	// snapshotted with the CAS fields. When AdoptPath is set, the saver compares
+	// it to the incoming Provider* identity to decide whether the adopted
+	// candidate is the same release (preserve omitted transport fields) or a
+	// different release (replace the whole transport set). It must be the row's
+	// identity, never the candidate's: comparing the candidate to itself would
+	// always report same-release. An identity tier present on only one side is
+	// not a same-release proof, so a required adoption with an unprovable match
+	// replaces rather than preserves.
+	ExpectedProviderVideoHash   string
+	ExpectedProviderGUID        string
+	ExpectedProviderReleaseName string
+	ExpectedProviderReleaseSize int64
+	// ClearProbe invalidates the row's probe evidence in the same CAS-fenced
+	// write: probe_source and probe_updated_at are set to NULL (collection-owned
+	// rows keep theirs). A caller uses it when it adopts bytes whose inventory
+	// the stored probe does not describe, so the next start re-probes and
+	// converges the row onto the real file instead of trusting stale evidence.
+	// It is independent of StampProbe: a write either stamps or clears, never
+	// both.
+	ClearProbe bool
+	// ResolvedURL is the provider stream URL a successful resolution produced
+	// for this row. When non-empty it (re)writes resolved_url and its paired
+	// expiry; when empty the stored values are preserved, so a metadata-only
+	// write cannot erase the last resolved URL. ResolvedURLExpiresAt is the
+	// URL's parsed expiry (nil when unparseable).
+	ResolvedURL          string
+	ResolvedURLExpiresAt *time.Time
+	// Provider* is the candidate's durable identity, in the same tier order
+	// as the dedup key. A non-empty value overwrites the stored one; an empty
+	// value preserves it, so a metadata-only write cannot erase identity.
+	ProviderVideoHash   string
+	ProviderGUID        string
+	ProviderReleaseName string
+	ProviderReleaseSize int64
+	// ProviderRequestHeaders is the request header set the resolved URL needs.
+	// A non-nil value (re)writes provider_request_headers; a nil value
+	// preserves the stored one, so a metadata-only write cannot erase the
+	// headers a resolved URL depends on.
+	ProviderRequestHeaders map[string]string
+	// ReconcileCollectionVariant is the recorded verdict that a collection-owned
+	// variant row's pinned release has genuinely vanished from the provider's
+	// fresh listing and the row may be re-pointed at the profile's live
+	// candidate. Collection-owned paths are otherwise immutable (the collection
+	// sync owns them), so this must be set only by a caller that listed the
+	// provider, matched the pinned result id AND durable identity against the
+	// fresh set, and found neither. With it set, the path-adoption guard admits
+	// the collection row so the adoption can land atomically with the probed
+	// evidence; without it a collection path is never rewritten.
+	ReconcileCollectionVariant bool
+	// RefusalReason names the concrete cause the caller expects a required
+	// adoption to be refused for, so the saver's refusal log can distinguish a
+	// sibling path owner from a live failed verdict, or a collection row from a
+	// stale CAS snapshot, instead of emitting one lumped bucket. It is only
+	// consulted on refusal: a write that succeeds ignores it. An empty value
+	// falls back to a neutral reason, so callers that do not classify stay
+	// honest rather than guessing.
+	RefusalReason string
 }

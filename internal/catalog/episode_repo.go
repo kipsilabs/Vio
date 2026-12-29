@@ -1947,3 +1947,47 @@ func (r *EpisodeRepository) ListAvailableIDsBySeriesPage(ctx context.Context, se
 	}
 	return ids, rows.Err()
 }
+
+func (r *EpisodeRepository) ListMetadataBySeason(ctx context.Context, seriesID string, seasonNum int) ([]*models.Episode, error) {
+	query := `SELECT ` + episodeColumns + `
+		FROM episodes
+		WHERE series_id = $1 AND season_number = $2
+		  AND ` + episodeAliasExclusionPredicate + `
+		ORDER BY episode_number ASC`
+
+	rows, err := r.pool.Query(ctx, query, seriesID, seasonNum)
+	if err != nil {
+		return nil, fmt.Errorf("listing metadata episodes by season: %w", err)
+	}
+	defer rows.Close()
+
+	return scanEpisodes(rows)
+}
+
+func (r *EpisodeRepository) ListMetadataSeasons(ctx context.Context, seriesID string) ([]SeasonSummary, error) {
+	query := `SELECT season_number, COUNT(*) AS episode_count
+		FROM episodes
+		WHERE series_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
+		GROUP BY season_number
+		ORDER BY season_number ASC`
+
+	rows, err := r.pool.Query(ctx, query, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("listing metadata seasons: %w", err)
+	}
+	defer rows.Close()
+
+	var seasons []SeasonSummary
+	for rows.Next() {
+		var s SeasonSummary
+		if err := rows.Scan(&s.SeasonNumber, &s.EpisodeCount); err != nil {
+			return nil, fmt.Errorf("scanning metadata season summary: %w", err)
+		}
+		seasons = append(seasons, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating metadata season summaries: %w", err)
+	}
+	return seasons, nil
+}
