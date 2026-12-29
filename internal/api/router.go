@@ -1500,6 +1500,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		})
 		profileHandler.AvatarResolver = deps.ArtworkResolver
 		profileHandler.ArtworkStore = deps.Blobs.Assets
+		profileHandler.IssueReportsPurger = issues.NewService(issues.NewStore(deps.DB), itemRepo, nil)
+		profileHandler.ProfileSetWaker = deps.ProfileEditsWaker
+		profileHandler.AdminDefaults = adminDefaults
 		profileHandler.JellyfinSessionPurger = jellycompat.NewSessionRepository(deps.DB, deps.SecretCipher)
 		profileHandler.SessionsReader = playbackSessionsLoader
 		personalDataHandler = handlers.NewPersonalDataHandler(deps.UserStoreProvider, itemRepo)

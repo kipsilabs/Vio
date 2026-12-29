@@ -26,7 +26,9 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
 	"github.com/Silo-Server/silo-server/internal/profileavatar"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
+	"github.com/Silo-Server/silo-server/internal/settingsresolve"
 	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -100,6 +102,18 @@ type ProfileHandler struct {
 	JellyfinSessionPurger interface {
 		PurgeProfile(ctx context.Context, userID int, profileID string) error
 	}
+	// IssueReportsPurger removes a deleted profile's issue reports, which
+	// live in Postgres whichever store holds the profile.
+	IssueReportsPurger interface {
+		PurgeProfile(ctx context.Context, userID int, profileID string) error
+	}
+	// ProfileSetWaker tells an account's apps that an administrator cleared
+	// an override or a hidden profile of its set. Nil queues nothing.
+	ProfileSetWaker profileedits.Waker
+	// AdminDefaults are the administrator's setting defaults, which a
+	// profile setting with no value of its own inherits. Nil leaves the
+	// contract's.
+	AdminDefaults settingsresolve.ServerSettings
 	// WatchlistRequestWithdrawer cancels the unsent requests a deleted
 	// profile's watchlist made, as removing each title would.
 	WatchlistRequestWithdrawer interface {
