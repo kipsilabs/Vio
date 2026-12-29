@@ -2225,6 +2225,9 @@ func libraryCollectionColumnSets(input UpdateLibraryCollectionInput) (sets []str
 	if input.Featured != nil {
 		add("featured", *input.Featured)
 	}
+	if input.HideWatched != nil {
+		add("hide_watched", *input.HideWatched)
+	}
 	if input.PosterURL != nil {
 		add("poster_url", *input.PosterURL)
 	}
