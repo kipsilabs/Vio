@@ -318,18 +318,3 @@ const (
 type ResolveRefusal struct {
 	Reason string `json:"reason"`
 }
-
-// DownloadBudgetRequest reserves Bytes of downloads for UserID from the
-// budgets all servers share.
-type DownloadBudgetRequest struct {
-	UserID int `json:"user_id"`
-	Bytes  int `json:"bytes"`
-}
-
-// DownloadBudgetResponse is what a DownloadBudgetRequest was given: Bytes, at
-// most what it asked for and at most one lease, to send after
-// RetryAfterMillis. The bytes are reserved when the core answers.
-type DownloadBudgetResponse struct {
-	Bytes            int `json:"bytes"`
-	RetryAfterMillis int `json:"retry_after_ms,omitempty"`
-}

@@ -63,7 +63,13 @@ type Server struct {
 	// nodeKeys signs this proxy's relays to transcode nodes with each node's
 	// own key. Nil refuses every relay rather than fall back to the shared
 	// secret.
-	nodeKeys             nodeauth.Keyring
+	nodeKeys nodeauth.Keyring
+	// ownNodeKey is this proxy's own node key, the only credential its admin
+	// routes accept (see adminAuth). Empty refuses every admin request.
+	ownNodeKey string
+	// keyRejected reports that the core refuses this proxy's key; health
+	// carries it. Nil reports nothing.
+	keyRejected          func() bool
 	artifactMissReporter remoteArtifactMissReporter
 	// grants and loginSessions back the credential-free /stream/v3 routes: the
 	// grant says what to serve, the login-session validator says whether the
