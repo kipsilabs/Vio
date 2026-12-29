@@ -78,6 +78,9 @@ type Options struct {
 	// Pairing checks the addresses nodes report and answers pairing reads;
 	// nil answers both routes 503.
 	Pairing Pairing
+	// Proxy holds the authorities of the routes only proxies call
+	// (self/proxy/); each nil one answers its route 501.
+	Proxy ProxyOptions
 	// Identities answers the calling node's name and URL for reports and log
 	// batches without a database read, so a Postgres outage does not drop
 	// them; a node it misses is read from Nodes.
