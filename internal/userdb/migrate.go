@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 38
+const schemaVersion = 39
 
 func runMigrations(db *sql.DB) error {
 	version, err := userVersion(db)
@@ -408,6 +408,17 @@ WHERE key = 'ui.card_presentation'
 			return fmt.Errorf("migration v38 failed: %w", err)
 		}
 		if _, err := tx.ExecContext(context.Background(), "PRAGMA user_version = 38"); err != nil {
+			return err
+		}
+	}
+	if version < 39 {
+		if _, err := tx.ExecContext(context.Background(), `ALTER TABLE user_devices ADD COLUMN client_version TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migration v39 failed: %w", err)
+		}
+		if _, err := tx.ExecContext(context.Background(), `ALTER TABLE user_devices ADD COLUMN client_build TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migration v39 failed: %w", err)
+		}
+		if _, err := tx.ExecContext(context.Background(), "PRAGMA user_version = 39"); err != nil {
 			return err
 		}
 	}

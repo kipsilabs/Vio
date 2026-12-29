@@ -392,11 +392,11 @@ export function SubtitleMenu({
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
                         {formatLabel && (
-                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] tracking-wide text-white/50 uppercase">
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[0.625rem] tracking-wide text-white/50 uppercase">
                             {formatLabel}
                           </span>
                         )}
-                        <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] tracking-wide text-white/50 uppercase">
+                        <span className="rounded bg-white/10 px-1.5 py-0.5 text-[0.625rem] tracking-wide text-white/50 uppercase">
                           {sourceLabel}
                         </span>
                       </span>

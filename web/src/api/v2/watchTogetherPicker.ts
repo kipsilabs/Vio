@@ -34,6 +34,8 @@ export interface PickerEntry {
 export interface RoomPickerResponse {
   members: components["schemas"]["WatchTogetherRoomMember"][];
   continue_together: PickerEntry[];
+  shared_history?: PickerEntry[];
+  hidden_personal?: string[];
   watchlist_union: PickerEntry[];
 }
 

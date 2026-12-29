@@ -40,6 +40,9 @@ import {
 } from "./realtimeMonitoring";
 import { contentLevelLabel } from "./useLibraryForm";
 import type { LevelChainItem, LibraryFormController } from "./useLibraryForm";
+import type { LibrarySettingsController } from "./useLibrarySettings";
+import { LibraryDialogueCard } from "./LibraryDialogueCard";
+import { settingDescriptionId } from "./settingDescriptionId";
 import { LibraryTranslatePanel } from "./LibraryTranslatePanel";
 
 // An example folder path, which is data in every language.
@@ -133,7 +136,7 @@ export function GeneralFields({
                 <Icon
                   className={cn("size-5", selected ? "text-primary" : "text-muted-foreground")}
                 />
-                <span className="text-center text-xs font-medium break-words sm:text-[11px]">
+                <span className="text-center text-xs font-medium break-words sm:text-[0.6875rem]">
                   {label}
                 </span>
               </button>
@@ -382,7 +385,7 @@ function ProviderLevelSection({
                   <ArrowDown className="size-4 sm:size-2.5" />
                 </Button>
               </div>
-              <span className="text-muted-foreground/70 font-mono text-[10px]">{i + 1}</span>
+              <span className="text-muted-foreground/70 font-mono text-[0.625rem]">{i + 1}</span>
             </div>
           ))}
         </div>
@@ -396,7 +399,7 @@ function boxSetMinMovieOptions(current: number): number[] {
   return [...new Set<number>([...BOX_SET_MIN_MOVIE_OPTIONS, current])].sort((a, b) => a - b);
 }
 
-function BoxSetFields({ form }: { form: LibraryFormController }) {
+function BoxSetFields({ form }: { form: LibrarySettingsController }) {
   const t = useT();
   return (
     <div className="border-border bg-surface rounded-xl border p-3.5">
@@ -477,11 +480,19 @@ function BoxSetFields({ form }: { form: LibraryFormController }) {
   );
 }
 
-export function MetadataFields({ form }: { form: LibraryFormController }) {
+export function MetadataFields({
+  form,
+  withLanguage = true,
+}: {
+  form: LibrarySettingsController;
+  /** False where the language is asked elsewhere on the page. */
+  withLanguage?: boolean;
+}) {
   const t = useT();
   return (
     <div className="space-y-5">
-      <div className="space-y-1.5">
+      {withLanguage ? (
+        <div className="space-y-1.5">
         <Label>{t("web.admin.common.libraryEditor.metadata.language")}</Label>
         <Select value={form.metadataLanguage} onValueChange={form.setMetadataLanguage}>
           <SelectTrigger className="w-full data-[size=default]:h-11 sm:w-64 sm:data-[size=default]:h-9">
@@ -495,10 +506,11 @@ export function MetadataFields({ form }: { form: LibraryFormController }) {
             ))}
           </SelectContent>
         </Select>
-        <p className="text-muted-foreground text-xs">
-          {t("web.admin.common.libraryEditor.metadata.languageHelp")}
-        </p>
-      </div>
+          <p className="text-muted-foreground text-xs">
+            {t("web.admin.common.libraryEditor.metadata.languageHelp")}
+          </p>
+        </div>
+      ) : null}
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 space-y-0.5">
           <Label htmlFor="auto-translate-metadata">
@@ -616,11 +628,14 @@ export function AdvancedFields({
   form,
   chapterThumbnailsSupported,
   trickplaySupported,
+  trickplaySidecarsSupported,
 }: {
-  form: LibraryFormController;
+  form: LibrarySettingsController;
   chapterThumbnailsSupported: boolean;
   /** Undefined when the server does not offer seek previews. */
   trickplaySupported?: boolean;
+  /** The server imports sidecar previews and takes trickplay_generate. */
+  trickplaySidecarsSupported?: boolean;
 }) {
   const t = useT();
   return (
@@ -669,6 +684,21 @@ export function AdvancedFields({
           />
         </SettingCard>
       )}
+      {form.settingSupport.trickplay && form.trickplayEnabled && trickplaySidecarsSupported && (
+        <SettingCard
+          htmlFor="trickplay-generate-switch"
+          title={t("web.admin.common.libraryEditor.advanced.trickplayGenerate")}
+          description={t("web.admin.common.libraryEditor.advanced.trickplayGenerateDescription")}
+        >
+          <Switch
+            id="trickplay-generate-switch"
+            aria-describedby={settingDescriptionId("trickplay-generate-switch")}
+            className={SWITCH_TOUCH_TARGET}
+            checked={form.trickplayGenerate}
+            onCheckedChange={form.setTrickplayGenerate}
+          />
+        </SettingCard>
+      )}
       {form.settingSupport.introDetection && (
         <SettingCard
           htmlFor="intro-detection-switch"
@@ -682,6 +712,7 @@ export function AdvancedFields({
           />
         </SettingCard>
       )}
+      <LibraryDialogueCard form={form} />
     </div>
   );
 }

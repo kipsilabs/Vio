@@ -16,7 +16,7 @@ import (
 func TestAuthorityComparisonCoversEveryField(t *testing.T) {
 	ten, two := 10, 2
 	strictAccess := access.EffectiveUserPolicy{LibraryIDs: []int{1}, MaxPlaybackQuality: "720p", MaxStreams: 1, MaxTranscodes: 1,
-		MaxRemoteStreamBitrateKbps: 1000, MaxLocalStreamBitrateKbps: 1000, MaxProfiles: 1, Permissions: []string{}}
+		MaxRemoteStreamBitrateKbps: 1000, MaxLocalStreamBitrateKbps: 1000, MaxProfiles: 1, Permissions: []string{}, ReservedLiveStreams: 1, ConditionalLiveStreams: 1, LiveStreamPriority: 50}
 	accessWidenings := map[string]func(*access.EffectiveUserPolicy){
 		"LibraryIDs":                 func(p *access.EffectiveUserPolicy) { p.LibraryIDs = nil },
 		"MaxPlaybackQuality":         func(p *access.EffectiveUserPolicy) { p.MaxPlaybackQuality = "" },
@@ -25,6 +25,9 @@ func TestAuthorityComparisonCoversEveryField(t *testing.T) {
 		"TranscodeAllowed":           func(p *access.EffectiveUserPolicy) { p.TranscodeAllowed = true },
 		"AudioTranscodeAllowed":      func(p *access.EffectiveUserPolicy) { p.AudioTranscodeAllowed = true },
 		"MaxStreams":                 func(p *access.EffectiveUserPolicy) { p.MaxStreams = 0 },
+		"ReservedLiveStreams":        func(p *access.EffectiveUserPolicy) { p.ReservedLiveStreams = 2 },
+		"ConditionalLiveStreams":     func(p *access.EffectiveUserPolicy) { p.ConditionalLiveStreams = 2 },
+		"LiveStreamPriority":         func(p *access.EffectiveUserPolicy) { p.LiveStreamPriority = 51 },
 		"MaxTranscodes":              func(p *access.EffectiveUserPolicy) { p.MaxTranscodes = 0 },
 		"MaxRemoteStreamBitrateKbps": func(p *access.EffectiveUserPolicy) { p.MaxRemoteStreamBitrateKbps = 0 },
 		"MaxLocalStreamBitrateKbps":  func(p *access.EffectiveUserPolicy) { p.MaxLocalStreamBitrateKbps = 0 },

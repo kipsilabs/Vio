@@ -1,4 +1,10 @@
 import { usePlaybackBarHeight } from "@/hooks/usePlaybackBarHeight";
+import {
+  airDateWithTitle,
+  episodeAirDateLabel,
+  episodeName,
+  episodeOwnTitle,
+} from "@/lib/episodeCardLabels";
 import { useSeekPreferences } from "@/hooks/queries/seekPreferences";
 import {
   lazy,
@@ -135,13 +141,21 @@ function buildPlaybackSubtitle(
     return undefined;
   }
 
+  const ownTitle = episodeOwnTitle(item.episode_number, item.title);
+  const airDateLabel = item.series_title
+    ? episodeAirDateLabel(item.episode_labels, item.air_date)
+    : null;
+  if (airDateLabel) {
+    return airDateWithTitle(airDateLabel, ownTitle);
+  }
+
   if (item.series_title && item.season_number != null && item.episode_number != null) {
     const code = {
       season: codeNumber(item.season_number),
       episode: codeNumber(item.episode_number),
     };
-    return item.title
-      ? t("web.player.episode.codeWithTitle", { ...code, title: item.title })
+    return ownTitle
+      ? t("web.player.episode.codeWithTitle", { ...code, title: ownTitle })
       : t("web.player.episode.code", code);
   }
 
@@ -1504,7 +1518,7 @@ function WatchPlaybackHostContent() {
 
   return (
     <PlaybackConfigProvider onSessionStopped={handleSessionStopped}>
-      {(isForeground || isPostRoll) && <WatchPlaybackTitle title={activeItem.title} />}
+      {(isForeground || isPostRoll) && <WatchPlaybackTitle item={activeItem} />}
       <Suspense fallback={isForeground || isPostRoll ? <PlaybackPreparingScreen /> : null}>
         <WatchPage
           {...watchPageProps}
@@ -1617,7 +1631,7 @@ export function WatchPlaybackBar() {
                 </div>
               </div>
               {state.pictureInPictureActive && (
-                <div className="hidden shrink-0 items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[11px] font-medium text-white/75 sm:flex">
+                <div className="hidden shrink-0 items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[0.6875rem] font-medium text-white/75 sm:flex">
                   <PictureInPicture2 className="h-3.5 w-3.5" />
                   {t("web.player.bar.pip")}
                 </div>
@@ -1656,7 +1670,7 @@ export function WatchPlaybackBar() {
                   transport?.seekTo(nextValue);
                 }}
               />
-              <div className="flex items-center justify-between text-[11px] text-white/55 tabular-nums">
+              <div className="flex items-center justify-between text-[0.6875rem] text-white/55 tabular-nums">
                 <span>{formatTime(displayedTime)}</span>
                 <span>{formatTime(snapshot ? snapshot.duration : 0)}</span>
               </div>
@@ -1738,7 +1752,8 @@ export function WatchPlaybackBar() {
   );
 }
 
-function WatchPlaybackTitle({ title }: { title: string }) {
-  useDocumentTitle(title);
+function WatchPlaybackTitle({ item }: { item: Pick<WatchDetail, "title" | "episode_number"> }) {
+  const t = useT();
+  useDocumentTitle(episodeName(t, item.episode_number, item.title));
   return null;
 }

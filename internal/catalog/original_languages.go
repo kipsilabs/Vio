@@ -100,6 +100,22 @@ func estimatedRows(ctx context.Context, pool *pgxpool.Pool, query string, args [
 	return plans[0].Plan.Rows, nil
 }
 
+// plannedRows reads how many rows a plan returns from EXPLAIN (FORMAT JSON).
+func plannedRows(raw []byte) (float64, error) {
+	var plans []struct {
+		Plan struct {
+			Rows float64 `json:"Plan Rows"`
+		}
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		return 0, err
+	}
+	if len(plans) == 0 {
+		return 0, errors.New("the query has no plan")
+	}
+	return plans[0].Plan.Rows, nil
+}
+
 // searchOriginalLanguages searches the languages of the catalog, in order, for
 // a title matching filters. It returns the languages that have one, those with
 // more titles than it checked, and, when it stopped for its misses, the last

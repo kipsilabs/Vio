@@ -2623,6 +2623,32 @@ func (s *Scanner) sweepProtectedRoots(ctx context.Context, folder *models.MediaF
 
 // sweepMissingWithProtectedRoots is sweepMissingAndReconcile with the
 // protected roots already computed by sweepProtectedRoots.
+// sweepMissingBooks reconciles memberships and empties trash for one scoped
+// book scan, so a partial scan never removes books outside its scope.
+func (s *Scanner) sweepMissingBooks(ctx context.Context, folder *models.MediaFolder, scope *catalog.BookCleanupScope) (trashed, removedMemberships, deletedItems int, err error) {
+	var orphanedImageDirs []string
+	removedMemberships, deletedItems, orphanedImageDirs, err = s.libraryRepo.ReconcileBookCleanup(ctx, folder.ID, scope)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("reconciling book memberships for folder %d: %w", folder.ID, err)
+	}
+	if s.emptyTrashAfterScan {
+		trashed, err = s.fileRepo.DeleteMissingByFolderScoped(ctx, folder.ID, s.fileRemovalGrace, scope)
+		if err != nil {
+			return 0, removedMemberships, deletedItems, &TrashError{
+				Err:                fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err),
+				MembershipsRemoved: removedMemberships,
+				ItemsDeleted:       deletedItems,
+			}
+		}
+	}
+	if s.artworkStore != nil && len(orphanedImageDirs) > 0 {
+		for _, dir := range orphanedImageDirs {
+			_, _ = s.artworkStore.DeletePrefix(ctx, dir)
+		}
+	}
+	return trashed, removedMemberships, deletedItems, nil
+}
+
 func (s *Scanner) sweepMissingWithProtectedRoots(ctx context.Context, folder *models.MediaFolder, protectedRoots []string) (trashed, removedMemberships, deletedItems int, err error) {
 	var orphanedImageDirs []string
 	removedMemberships, deletedItems, orphanedImageDirs, err = s.reconcileLibraryMemberships(ctx, folder.ID, true, protectedRoots)
@@ -2956,7 +2982,11 @@ func (s *Scanner) reconcileVanishedFileIfNeeded(ctx context.Context, folder *mod
 	case outcome == vanishedFileUncataloged:
 		return true, nil
 	}
-	if _, _, _, err := s.sweepMissingAndReconcile(ctx, folder, false); err != nil {
+	protectedRoots, err := s.sweepProtectedRoots(ctx, folder, false, nil)
+	if err != nil {
+		return true, err
+	}
+	if _, _, _, err := s.sweepMissingBooks(ctx, folder, &catalog.BookCleanupScope{ExactPath: filePath, ProtectedRoots: protectedRoots}); err != nil {
 		return true, err
 	}
 	if librarykind.IsManga(folder.Type) {

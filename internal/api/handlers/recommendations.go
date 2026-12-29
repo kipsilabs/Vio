@@ -26,7 +26,7 @@ type recommendationsEngine interface {
 	SimilarItems(ctx context.Context, userID int, profileID, itemID string, limit int, filter catalog.AccessFilter) ([]recommendations.ScoredItem, error)
 	SimilarItemsWithReasons(ctx context.Context, userID int, profileID, itemID string, limit int, filter catalog.AccessFilter) ([]recommendations.ScoredItem, error)
 	BecauseYouWatched(ctx context.Context, userID int, profileID string, sourceItemID string, limit int, filter catalog.AccessFilter) ([]recommendations.ScoredItem, error)
-	GetTasteProfileSummary(ctx context.Context, userID int, profileID string) (*recommendations.TasteProfileSummary, error)
+	GetTasteProfileSummary(ctx context.Context, userID int, profileID string, filter catalog.AccessFilter) (*recommendations.TasteProfileSummary, error)
 }
 
 // accessibleItemIDFilter keeps the item IDs an access filter admits.
@@ -263,7 +263,7 @@ func (h *RecommendationsHandler) HandleSimilarUsers(w http.ResponseWriter, r *ht
 
 // HandleTasteProfile handles GET /recommendations/taste-profile.
 func (h *RecommendationsHandler) HandleTasteProfile(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.TasteProfile(r.Context(), apimw.GetUserID(r.Context()), apimw.GetProfileID(r.Context())))
+	writeJSON(w, http.StatusOK, h.TasteProfile(r.Context(), apimw.GetUserID(r.Context()), apimw.GetProfileID(r.Context()), requestAccessFilter(r)))
 }
 
 // HandlePopular handles GET /recommendations/popular?days=30&limit=20.

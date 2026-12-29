@@ -51,6 +51,12 @@ const (
 	// ChannelPlayback so plugin event consumers and cache invalidators never
 	// see administrator commands.
 	ChannelPlaybackControl = "silo:playback:control"
+
+	// ChannelRemotePlayback tells the other API nodes that a viewer's Remote
+	// devices changed. It names the viewer only, so a node that holds none of
+	// their devices ignores it. Only a server that coordinates them subscribes,
+	// and a refusal only slows delivery, so eventBusChannels leaves it out.
+	ChannelRemotePlayback = "silo:playback:remote"
 )
 
 // ---------------------------------------------------------------------------
@@ -126,6 +132,11 @@ const EventTranscodeMoveRequested = "transcode_move_requested"
 // server rechecks that node instead of waiting for its next health sweep.
 // Draining means the node takes no new work; see nodepool.DrainState.
 const EventNodeDrainChanged = "node_drain_changed"
+
+// EventRemotePlaybackChanged is the only event on ChannelRemotePlayback. The
+// payload is the publishing node, the user ID and the profile ID, separated
+// by spaces. Nodes still poll, so a lost event only delays a device.
+const EventRemotePlaybackChanged = "remote_playback_changed"
 
 // ---------------------------------------------------------------------------
 // Event

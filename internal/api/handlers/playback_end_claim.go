@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
@@ -34,6 +36,39 @@ type nativeEndClaim struct {
 // claimNativeEnd denies the session's tokens everywhere, stops its attempt
 // row under stopID, and claims the finalization of whichever stop won the
 // row, so a winner that died before finishing is taken over here.
+// sharedPlanStore is a plan store every API server shares, with the progress
+// each of them saves.
+type sharedPlanStore interface {
+	playback.PlanStoreV3
+	playback.SharedProgressStore
+}
+
+// UseSharedPlanStore makes store the handler's plan store, and the one that
+// decides whether a play this server sees as stalled ends on every server.
+func (h *PlaybackHandler) UseSharedPlanStore(store sharedPlanStore) {
+	h.PlanStoreV3 = store
+	if manager, ok := h.sessionMgr.(sharedProgressUser); ok {
+		manager.SetSharedProgress(store, stalledStopID)
+	}
+}
+
+type sharedProgressUser interface {
+	SetSharedProgress(store playback.SharedProgressStore, stopID func(sessionID string) string)
+}
+
+// The session manager is probed at run time; without this, a renamed method
+// would leave each server ending plays from its own copy without a sign.
+var _ sharedProgressUser = (*playback.SessionManager)(nil)
+
+// stalledStopID is the server-minted stop id of an attempt the server ended
+// because it made no playback progress for playback.NoProgressSessionGrace.
+// It ends as expired, but its requests answer 410 playback_session_ended so
+// the player leaves instead of starting over: a player that stopped making
+// progress would only get stuck again.
+func stalledStopID(sessionID string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("silo-stalled:"+sessionID)).String()
+}
+
 func claimNativeEnd(ctx context.Context, planStore playback.PlanStoreV3, deny *playback.StreamDeny, sessionID, stopID string) nativeEndClaim {
 	claim := nativeEndClaim{owned: true}
 	if sessionID == "" {

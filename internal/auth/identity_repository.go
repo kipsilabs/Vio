@@ -118,7 +118,7 @@ func listIdentitiesForUser(ctx context.Context, db dbQuerier, userID int) ([]Lin
 // (lockOAuthIdentity) lock the identity FOR UPDATE and so wait for it, as
 // they already wait on the account row; account resolution's non-key update
 // of the identity after a sign-in does not.
-func lockIdentitiesBeforeSessions(ctx context.Context, db dbQuerier, userID int, forDelete bool) error {
+func lockIdentitiesBeforeSessions(ctx context.Context, db sessionExecQuerier, userID int, forDelete bool) error {
 	lock := "FOR KEY SHARE"
 	if forDelete {
 		lock = "FOR UPDATE"
@@ -180,10 +180,18 @@ func recordIdentitySignIn(ctx context.Context, db dbQuerier, id int64, identity 
 	return nil
 }
 
-func deleteIdentity(ctx context.Context, db dbQuerier, userID int, identityID int64) (*LinkedIdentity, error) {
-	return scanIdentity(db.QueryRow(ctx, `
+func deleteIdentity(ctx context.Context, db dbQuerier, userID int, identityID int64) (*LinkedIdentity, []string, error) {
+	if _, err := identityForUser(ctx, db, userID, identityID); err != nil {
+		return nil, nil, err
+	}
+	ended, err := revokeIdentityKeysTx(ctx, db, userID, identityID)
+	if err != nil {
+		return nil, nil, err
+	}
+	removed, err := scanIdentity(db.QueryRow(ctx, `
 		DELETE FROM plugin_auth_identities WHERE id = $1 AND user_id = $2
 		RETURNING `+identityColumns, identityID, userID))
+	return removed, ended, err
 }
 
 func identityByID(ctx context.Context, db dbQuerier, id int64) (*LinkedIdentity, error) {

@@ -146,3 +146,9 @@ func adminPlaybackHistoryFixtureCases() []fixtureCase {
 		{name: "get_admin_playback_history_capabilities_ok", operationID: "getAdminPlaybackHistoryCapabilities", method: http.MethodGet, path: Prefix + "/admin/playback-history/capabilities", headers: actingRequestAdmin, status: 200, assertHeaders: []string{"Content-Type", "Cache-Control", "ETag"}, schema: "#/components/schemas/AdminPlaybackHistoryCapabilities", scenario: "Administrator playback history capabilities name the window filter and the entry fields the server records."},
 	}
 }
+
+func adminPlaybackHistoryDetailFixtureCases() []fixtureCase {
+	return []fixtureCase{
+		{name: "get_admin_playback_history_entry_ok", operationID: opGetAdminPlaybackHistoryEntry, method: http.MethodGet, path: Prefix + "/admin/playback-history/sess-9007199254740993", headers: actingRequestAdmin, status: 200, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AdminPlaybackHistoryEntry", scenario: "Administrator playback history entry returns delivered route facts and source file metadata for one finalized session."},
+	}
+}

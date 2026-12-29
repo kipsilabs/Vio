@@ -21,10 +21,15 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
+	"github.com/Silo-Server/silo-server/internal/blobstore"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
+	"github.com/Silo-Server/silo-server/internal/settingsresolve"
+	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -35,13 +40,25 @@ type ProfileHandler struct {
 	UserRepo       interface {
 		GetByID(ctx context.Context, id int) (*models.User, error)
 	}
+	// ProfileSetAvailable reports whether a profile set can apply in one
+	// transaction (profiles live in the account database).
+	ProfileSetAvailable bool
+	// JellyfinCompatEnabled reports whether the Jellyfin-compatible surface
+	// is serving (its listener is configured).
+	JellyfinCompatEnabled bool
 	// AccessGroups resolves the profile limit an account inherits from its
 	// access group. Nil resolves every account as ungrouped.
-	AccessGroups   access.GroupPolicyProvider
-	ProfileTokens  *access.ProfileTokenService
-	AvatarStore    profileAvatarStore
+	AccessGroups  access.GroupPolicyProvider
+	ProfileTokens *access.ProfileTokenService
+	AvatarStore   profileAvatarStore
+	// Avatars stores uploaded avatars, serves their links, and holds the
+	// account's avatar lock for every write. Nil, as in tests, or one without
+	// a store leaves uploads unavailable and takes no lock.
+	Avatars        *profileavatar.Avatars
 	AvatarResolver artworkurl.Resolver
 	AvatarTTL      time.Duration
+	// tvEvents is set through SetTVEvents; see profiles_tv.go.
+	tvEvents *tv.Events
 	// DeviceLibraryPurger removes a deleted profile's device rows (and, via
 	// cascade, its managed downloads and subscriptions). Profiles may live
 	// outside Postgres, so no FK cascade covers these shared tables.
@@ -74,6 +91,29 @@ type ProfileHandler struct {
 	RecommendationsPurger interface {
 		PurgeProfile(ctx context.Context, userID int, profileID string) error
 	}
+	// ArtworkStore holds personal collection artwork; a profile delete
+	// removes the artwork of the collections it deleted.
+	ArtworkStore blobstore.Store
+	// DirectRevoker, when set, withdraws the direct-connection enrollments a
+	// deleted profile made.
+	DirectRevoker DirectRevoker
+	// JellyfinSessionPurger signs out the Jellyfin-compatible sessions of a
+	// deleted profile, which live in Postgres whichever store holds it.
+	JellyfinSessionPurger interface {
+		PurgeProfile(ctx context.Context, userID int, profileID string) error
+	}
+	// IssueReportsPurger removes a deleted profile's issue reports, which
+	// live in Postgres whichever store holds the profile.
+	IssueReportsPurger interface {
+		PurgeProfile(ctx context.Context, userID int, profileID string) error
+	}
+	// ProfileSetWaker tells an account's apps that an administrator cleared
+	// an override or a hidden profile of its set. Nil queues nothing.
+	ProfileSetWaker profileedits.Waker
+	// AdminDefaults are the administrator's setting defaults, which a
+	// profile setting with no value of its own inherits. Nil leaves the
+	// contract's.
+	AdminDefaults settingsresolve.ServerSettings
 	// WatchlistRequestWithdrawer cancels the unsent requests a deleted
 	// profile's watchlist made, as removing each title would.
 	WatchlistRequestWithdrawer interface {
@@ -87,6 +127,11 @@ type ProfileHandler struct {
 	// ratelimit.ProfilePINPolicy). The router always sets it; nil, as in
 	// tests that do not exercise the limit, allows every attempt.
 	PINAttempts *ratelimit.AttemptLimiter
+	// GrantedAppPINAttempts bounds the PIN guesses of a login session
+	// another app's key opened, per profile and app key (see
+	// ratelimit.GrantedAppPINPolicy). Such a session never spends
+	// PINAttempts. The router always sets it; nil allows every attempt.
+	GrantedAppPINAttempts *ratelimit.AttemptLimiter
 	// RecWorker is told when an update changes a profile's access scope, so
 	// its recommendations are rebuilt under the new one. Optional.
 	RecWorker SignalsChangedNotifier
@@ -115,20 +160,26 @@ type ProfileCreateRequest struct {
 	MaxAdvisoryAge int `json:"-"`
 	// RequireAdvisoryAge hides titles with no advisory age. v2-only, like
 	// MaxAdvisoryAge.
-	RequireAdvisoryAge         bool   `json:"-"`
-	QualityPreference          string `json:"quality_preference,omitempty"`
-	Language                   string `json:"language,omitempty"`
-	PreferredMetadataLanguage  string `json:"preferred_metadata_language,omitempty"`
-	SubtitleLanguage           string `json:"subtitle_language,omitempty"`
-	SubtitleMode               string `json:"subtitle_mode,omitempty"`
-	AutoSkipIntro              bool   `json:"auto_skip_intro"`
-	AutoSkipCredits            bool   `json:"auto_skip_credits"`
-	AutoSkipRecap              bool   `json:"auto_skip_recap"`
-	AutoPlayNextPreview        bool   `json:"auto_play_next_preview"`
-	ShowForcedSubtitles        *bool  `json:"show_forced_subtitles,omitempty"`
-	LibraryRestrictionsEnabled bool   `json:"library_restrictions_enabled"`
-	AllowedLibraryIDs          []int  `json:"allowed_library_ids"`
-	MaxPlaybackQuality         string `json:"max_playback_quality"`
+	RequireAdvisoryAge bool `json:"-"`
+	// RequestsBlocked keeps the profile out of requests and request
+	// discovery. v2-only (json:"-"); v2 carries it as requests_allowed.
+	RequestsBlocked bool `json:"-"`
+	// ExcludedTags are custom tags the profile may not see. v2-only
+	// (json:"-").
+	ExcludedTags               []string `json:"-"`
+	QualityPreference          string   `json:"quality_preference,omitempty"`
+	Language                   string   `json:"language,omitempty"`
+	PreferredMetadataLanguage  string   `json:"preferred_metadata_language,omitempty"`
+	SubtitleLanguage           string   `json:"subtitle_language,omitempty"`
+	SubtitleMode               string   `json:"subtitle_mode,omitempty"`
+	AutoSkipIntro              bool     `json:"auto_skip_intro"`
+	AutoSkipCredits            bool     `json:"auto_skip_credits"`
+	AutoSkipRecap              bool     `json:"auto_skip_recap"`
+	AutoPlayNextPreview        bool     `json:"auto_play_next_preview"`
+	ShowForcedSubtitles        *bool    `json:"show_forced_subtitles,omitempty"`
+	LibraryRestrictionsEnabled bool     `json:"library_restrictions_enabled"`
+	AllowedLibraryIDs          []int    `json:"allowed_library_ids"`
+	MaxPlaybackQuality         string   `json:"max_playback_quality"`
 }
 
 type ProfileUpdateRequest struct {
@@ -142,20 +193,24 @@ type ProfileUpdateRequest struct {
 	// it (json:"-").
 	MaxAdvisoryAge *int `json:"-"`
 	// RequireAdvisoryAge: nil leaves it untouched. v2-only (json:"-").
-	RequireAdvisoryAge         *bool   `json:"-"`
-	QualityPreference          *string `json:"quality_preference,omitempty"`
-	Language                   *string `json:"language,omitempty"`
-	PreferredMetadataLanguage  *string `json:"preferred_metadata_language,omitempty"`
-	SubtitleLanguage           *string `json:"subtitle_language,omitempty"`
-	SubtitleMode               *string `json:"subtitle_mode,omitempty"`
-	AutoSkipIntro              *bool   `json:"auto_skip_intro,omitempty"`
-	AutoSkipCredits            *bool   `json:"auto_skip_credits,omitempty"`
-	AutoSkipRecap              *bool   `json:"auto_skip_recap,omitempty"`
-	AutoPlayNextPreview        *bool   `json:"auto_play_next_preview,omitempty"`
-	ShowForcedSubtitles        *bool   `json:"show_forced_subtitles,omitempty"`
-	LibraryRestrictionsEnabled *bool   `json:"library_restrictions_enabled,omitempty"`
-	AllowedLibraryIDs          *[]int  `json:"allowed_library_ids,omitempty"`
-	MaxPlaybackQuality         *string `json:"max_playback_quality,omitempty"`
+	RequireAdvisoryAge *bool `json:"-"`
+	RequestsBlocked    *bool `json:"requests_blocked,omitempty"`
+	// ExcludedTags: nil leaves them untouched, and an empty list clears them.
+	// v2-only (json:"-").
+	ExcludedTags               *[]string `json:"-"`
+	QualityPreference          *string   `json:"quality_preference,omitempty"`
+	Language                   *string   `json:"language,omitempty"`
+	PreferredMetadataLanguage  *string   `json:"preferred_metadata_language,omitempty"`
+	SubtitleLanguage           *string   `json:"subtitle_language,omitempty"`
+	SubtitleMode               *string   `json:"subtitle_mode,omitempty"`
+	AutoSkipIntro              *bool     `json:"auto_skip_intro,omitempty"`
+	AutoSkipCredits            *bool     `json:"auto_skip_credits,omitempty"`
+	AutoSkipRecap              *bool     `json:"auto_skip_recap,omitempty"`
+	AutoPlayNextPreview        *bool     `json:"auto_play_next_preview,omitempty"`
+	ShowForcedSubtitles        *bool     `json:"show_forced_subtitles,omitempty"`
+	LibraryRestrictionsEnabled *bool     `json:"library_restrictions_enabled,omitempty"`
+	AllowedLibraryIDs          *[]int    `json:"allowed_library_ids,omitempty"`
+	MaxPlaybackQuality         *string   `json:"max_playback_quality,omitempty"`
 }
 
 type verifyPINRequest struct {
@@ -176,22 +231,26 @@ type ProfileView struct {
 	// so only v2 emits it (json:"-").
 	MaxAdvisoryAge int `json:"-"`
 	// RequireAdvisoryAge hides titles with no advisory age. v2-only (json:"-").
-	RequireAdvisoryAge         bool   `json:"-"`
-	QualityPreference          string `json:"quality_preference,omitempty"`
-	Language                   string `json:"language,omitempty"`
-	PreferredMetadataLanguage  string `json:"preferred_metadata_language,omitempty"`
-	SubtitleLanguage           string `json:"subtitle_language,omitempty"`
-	SubtitleMode               string `json:"subtitle_mode,omitempty"`
-	AutoSkipIntro              bool   `json:"auto_skip_intro"`
-	AutoSkipCredits            bool   `json:"auto_skip_credits"`
-	AutoSkipRecap              bool   `json:"auto_skip_recap"`
-	AutoPlayNextPreview        bool   `json:"auto_play_next_preview"`
-	ShowForcedSubtitles        bool   `json:"show_forced_subtitles"`
-	LibraryRestrictionsEnabled bool   `json:"library_restrictions_enabled"`
-	AllowedLibraryIDs          []int  `json:"allowed_library_ids"`
-	MaxPlaybackQuality         string `json:"max_playback_quality"`
-	CreatedAt                  string `json:"created_at"`
-	UpdatedAt                  string `json:"updated_at"`
+	// RequestsBlocked keeps the profile out of requests. v2-only (json:"-").
+	RequestsBlocked bool `json:"-"`
+	// ExcludedTags are custom tags the profile may not see. v2-only (json:"-").
+	ExcludedTags               []string `json:"-"`
+	RequireAdvisoryAge         bool     `json:"-"`
+	QualityPreference          string   `json:"quality_preference,omitempty"`
+	Language                   string   `json:"language,omitempty"`
+	PreferredMetadataLanguage  string   `json:"preferred_metadata_language,omitempty"`
+	SubtitleLanguage           string   `json:"subtitle_language,omitempty"`
+	SubtitleMode               string   `json:"subtitle_mode,omitempty"`
+	AutoSkipIntro              bool     `json:"auto_skip_intro"`
+	AutoSkipCredits            bool     `json:"auto_skip_credits"`
+	AutoSkipRecap              bool     `json:"auto_skip_recap"`
+	AutoPlayNextPreview        bool     `json:"auto_play_next_preview"`
+	ShowForcedSubtitles        bool     `json:"show_forced_subtitles"`
+	LibraryRestrictionsEnabled bool     `json:"library_restrictions_enabled"`
+	AllowedLibraryIDs          []int    `json:"allowed_library_ids"`
+	MaxPlaybackQuality         string   `json:"max_playback_quality"`
+	CreatedAt                  string   `json:"created_at"`
+	UpdatedAt                  string   `json:"updated_at"`
 }
 
 // ProfileListView is the v1 GET /profiles response.
@@ -241,6 +300,21 @@ func writeProfileManagementPermissionError(w http.ResponseWriter, err error) {
 // unlike the profile limit, which is re-counted inside the creating
 // transaction. Good enough for interactive profile management; a functional
 // unique index is the fix if that ever stops being true.
+func profileNameTaken(names []userstore.ProfileName, name, excludeID string) bool {
+	for _, p := range names {
+		if p.ID != excludeID && sameProfileName(p.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// profileNameConflictError is the 409 for a name another profile of the
+// account has.
+func profileNameConflictError() *APIError {
+	return apiError(http.StatusConflict, "name_conflict", "A profile with this name already exists")
+}
+
 func profileNameConflicts(profiles []userstore.Profile, name, excludeID string) bool {
 	trimmed := strings.TrimSpace(name)
 	for _, p := range profiles {
@@ -267,6 +341,18 @@ func invalidAdvisoryAgeLimit() *APIError {
 		"max_advisory_age must be between %d and %d", access.MinAdvisoryAgeLimit, access.MaxAdvisoryAgeLimit))
 }
 
+// normalizeTagsField normalizes custom tags for storage
+// (access.NormalizeTags), refusing a list past the tag bounds as an error on
+// field.
+func normalizeTagsField(field string, tags []string) ([]string, *APIError) {
+	normalized := access.NormalizeTags(tags)
+	if !access.TagsWithinBounds(normalized) {
+		return nil, fieldError(field, fmt.Sprintf(
+			"%s holds at most %d tags of at most %d characters", field, access.MaxCustomTags, access.MaxCustomTagLength))
+	}
+	return normalized, nil
+}
+
 // isAllowedSelfServiceProfileUpdate reports whether a non-admin update request
 // only touches fields the user is allowed to change on their own profiles.
 // Admin-only fields (access policy: library restrictions, content rating,
@@ -278,6 +364,8 @@ func isAllowedSelfServiceProfileUpdate(req ProfileUpdateRequest) bool {
 		req.MaxContentRating == nil &&
 		req.MaxAdvisoryAge == nil &&
 		req.RequireAdvisoryAge == nil &&
+		req.RequestsBlocked == nil &&
+		req.ExcludedTags == nil &&
 		req.LibraryRestrictionsEnabled == nil &&
 		req.AllowedLibraryIDs == nil &&
 		req.MaxPlaybackQuality == nil
@@ -474,6 +562,10 @@ func (h *ProfileHandler) CreateProfile(ctx context.Context, cmd ProfileCreateCom
 	if req.MaxAdvisoryAge != 0 && !access.ValidAdvisoryAgeLimit(req.MaxAdvisoryAge) {
 		return none, invalidAdvisoryAgeLimit()
 	}
+	excludedTags, apiErr := normalizeTagsField("excluded_tags", req.ExcludedTags)
+	if apiErr != nil {
+		return none, apiErr
+	}
 
 	// Planned before anything is written: a preference value the canonical
 	// store would refuse must fail the request while it is still a no-op.
@@ -574,6 +666,8 @@ func (h *ProfileHandler) CreateProfile(ctx context.Context, cmd ProfileCreateCom
 		MaxContentRating:           req.MaxContentRating,
 		MaxAdvisoryAge:             req.MaxAdvisoryAge,
 		RequireAdvisoryAge:         req.RequireAdvisoryAge,
+		RequestsBlocked:            req.RequestsBlocked,
+		ExcludedTags:               excludedTags,
 		QualityPreference:          req.QualityPreference,
 		Language:                   req.Language,
 		PreferredMetadataLanguage:  req.PreferredMetadataLanguage,
@@ -778,6 +872,8 @@ func (h *ProfileHandler) UpdateProfile(ctx context.Context, cmd ProfileUpdateCom
 		MaxContentRating:           req.MaxContentRating,
 		MaxAdvisoryAge:             req.MaxAdvisoryAge,
 		RequireAdvisoryAge:         req.RequireAdvisoryAge,
+		RequestsBlocked:            req.RequestsBlocked,
+		ExcludedTags:               req.ExcludedTags,
 		QualityPreference:          req.QualityPreference,
 		Language:                   req.Language,
 		PreferredMetadataLanguage:  req.PreferredMetadataLanguage,
@@ -796,7 +892,7 @@ func (h *ProfileHandler) UpdateProfile(ctx context.Context, cmd ProfileUpdateCom
 	// The profile columns and their canonical projections commit together. A
 	// failure cannot leave a 500 response whose legacy values look saved while
 	// canonical readers continue serving the previous preference.
-	if err := h.applyProfileUpdateSettingsSync(
+	if _, err := h.applyProfileUpdateSettingsSync(
 		ctx, store, userID, profileID, input, settingsSync, acting,
 	); err != nil {
 		if errors.Is(err, access.ErrProfileUnverified) {
@@ -1071,6 +1167,14 @@ type ProfileVerifyPINCommand struct {
 	SessionID string
 	ProfileID string
 	PIN       string
+	// GrantedApp reports that another app's key opened the login session
+	// (auth.Claims.IsGrantedApp). Such a session's attempts count under that
+	// app's own allowance, by GrantedAppKeyID, never the household's; one
+	// whose key id is missing is refused before anything is read or counted.
+	GrantedApp bool
+	// GrantedAppKeyID is the device key that opened such a session
+	// (auth.Claims.GrantedAppKeyID); ignored for every other caller.
+	GrantedAppKeyID string
 }
 
 // ProfileVerification is the outcome of a PIN check: whether the PIN
@@ -1083,12 +1187,46 @@ type ProfileVerification struct {
 	ExpiresAt    time.Time
 }
 
+// reservePINAttempt counts one PIN attempt and returns the key and limiter
+// it was counted under, for the Reset a correct PIN makes, or the lockout.
+//
+// The household's devices share one count per profile (PINAttempts). A
+// login session another app's key opened counts under that app's key and
+// profile instead (GrantedAppPINAttempts), so its wrong guesses lock only
+// the app, and signing in again with the same key does not reset them. Such
+// a session reads the household's count and is refused while the profile is
+// locked there, but never writes it: neither its failures nor its correct
+// PIN move the household's count.
+func (h *ProfileHandler) reservePINAttempt(ctx context.Context, cmd ProfileVerifyPINCommand) (string, *ratelimit.AttemptLimiter, error) {
+	householdKey := ratelimit.ProfilePINKey(cmd.UserID, cmd.ProfileID)
+	if !cmd.GrantedApp {
+		if retryAfter, ok := h.PINAttempts.Reserve(ctx, householdKey); !ok {
+			return "", nil, PINLockedError(retryAfter)
+		}
+		return householdKey, h.PINAttempts, nil
+	}
+	if retryAfter, locked := h.PINAttempts.Locked(ctx, householdKey); locked {
+		return "", nil, PINLockedError(retryAfter)
+	}
+	appKey := ratelimit.GrantedAppPINKey(cmd.UserID, cmd.ProfileID, cmd.GrantedAppKeyID)
+	if retryAfter, ok := h.GrantedAppPINAttempts.Reserve(ctx, appKey); !ok {
+		return "", nil, PINLockedError(retryAfter)
+	}
+	return appKey, h.GrantedAppPINAttempts, nil
+}
+
 // VerifyPIN checks a profile's PIN and, on a match, mints the X-Profile-Token
-// the profile gates accept. v1 POST /profiles/{id}/verify-pin and v2
-// verifyProfilePIN both call it; a failure is an *APIError carrying the v1
-// status, code and message.
+// the profile gates accept. Only v2 verifyProfilePIN calls it (the v1 route
+// is retired); a failure is an *APIError carrying the status, code and
+// message that operation maps to its problem.
 func (h *ProfileHandler) VerifyPIN(ctx context.Context, cmd ProfileVerifyPINCommand) (ProfileVerification, error) {
 	var none ProfileVerification
+	// Another app's session must be counted by its key. Without the key it
+	// cannot be, and counting it as a household device would let it lock the
+	// household out, so it is refused before any count or hash is touched.
+	if cmd.GrantedApp && cmd.GrantedAppKeyID == "" {
+		return none, apiError(http.StatusForbidden, "forbidden", SessionNotAllowedDetail)
+	}
 	store, err := h.storeProvider.ForUser(ctx, cmd.UserID)
 	if err != nil {
 		return none, apiError(http.StatusInternalServerError, "internal_error", "Failed to access user store")
@@ -1121,9 +1259,9 @@ func (h *ProfileHandler) VerifyPIN(ctx context.Context, cmd ProfileVerifyPINComm
 	// guesses cannot overrun the limit, and while the profile is locked even
 	// the right PIN is refused. The check then waits for a hashing turn ahead
 	// of sign-ins, and compares against the hash read with the revision above.
-	attemptKey := ratelimit.ProfilePINKey(cmd.UserID, cmd.ProfileID)
-	if retryAfter, ok := h.PINAttempts.Reserve(ctx, attemptKey); !ok {
-		return none, PINLockedError(retryAfter)
+	attemptKey, limiter, err := h.reservePINAttempt(ctx, cmd)
+	if err != nil {
+		return none, err
 	}
 	permit, err := passwordhash.AdmitAhead(ctx)
 	if apiErr := busyError(err); apiErr != nil {
@@ -1135,7 +1273,7 @@ func (h *ProfileHandler) VerifyPIN(ctx context.Context, cmd ProfileVerifyPINComm
 		return none, apiError(http.StatusNotFound, "not_found", "Profile not found or has no PIN")
 	}
 	if valid {
-		h.PINAttempts.Reset(ctx, attemptKey)
+		limiter.Reset(ctx, attemptKey)
 	}
 	if !valid || user == nil {
 		return ProfileVerification{Valid: valid}, nil
@@ -1240,6 +1378,8 @@ func (h *ProfileHandler) profileResponseWith(
 		MaxContentRating:           p.MaxContentRating,
 		MaxAdvisoryAge:             p.MaxAdvisoryAge,
 		RequireAdvisoryAge:         p.RequireAdvisoryAge,
+		RequestsBlocked:            p.RequestsBlocked,
+		ExcludedTags:               p.ExcludedTags,
 		QualityPreference:          p.QualityPreference,
 		Language:                   prefs.AudioLanguage,
 		PreferredMetadataLanguage:  prefs.MetadataLanguage,
@@ -1326,4 +1466,35 @@ func (h *ProfileHandler) ListHouseholdSessions(ctx context.Context, q HouseholdS
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to list playback sessions")
 	}
 	return sessions, nil
+}
+
+// householdProfileLimit is the account's household profile limit from its
+// effective access policy, or 0 when no limit can be read (no user
+// repository, or no such account). CreateProfile enforces it and
+// ListProfiles reports it, so the limit a client shows is the one a create
+// meets.
+func (h *ProfileHandler) householdProfileLimit(ctx context.Context, userID int) (int, *APIError) {
+	if h.UserRepo == nil {
+		return 0, nil
+	}
+	user, err := h.UserRepo.GetByID(ctx, userID)
+	if errors.Is(err, auth.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "loading the account for its profile limit failed", "component", "api", "user_id", userID, "error", err)
+		return 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to load user")
+	}
+	if user == nil {
+		return 0, nil
+	}
+	effective, err := access.EffectivePolicyForUser(ctx, user, h.AccessGroups)
+	if err != nil {
+		slog.WarnContext(ctx, "resolving the account's profile limit failed", "component", "api", "user_id", userID, "error", err)
+		return 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to load the account's profile limit")
+	}
+	if effective.MaxProfiles < 1 {
+		return 0, nil
+	}
+	return effective.MaxProfiles, nil
 }

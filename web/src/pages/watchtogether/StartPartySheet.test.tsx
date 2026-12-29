@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { EpisodeListItem, Season } from "@/api/types";
+import { AppIntlProvider, createAppIntl } from "@/i18n";
 import { makeItemDetail } from "@/pages/ItemDetail/itemDetail.test-support";
 import { useSeriesDetailWatchTogether } from "./DetailWatchTogether";
 import { StartPartySheet, type StartPartyTarget } from "./StartPartySheet";
@@ -195,4 +196,50 @@ it("holds Create while a cached season list refreshes after the play target move
   await waitFor(() => expect(createButton()).toBeEnabled());
   fireEvent.click(createButton());
   await expectStaged(nextUpEpisode.content_id);
+});
+
+it("names an untitled episode in the host's language", () => {
+  const german = createAppIntl("de", {
+    "web.detail.episodes.numbered": [
+      { type: 0, value: "Folge " },
+      { type: 1, value: "episode" },
+    ],
+  });
+  const episode = { content_id: "episode-2", title: "Episode 2", episode_number: 2 };
+  render(
+    <AppIntlProvider intl={german}>
+      <StartPartySheet
+        open
+        onOpenChange={vi.fn()}
+        item={makeItemDetail("episode", episode)}
+        defaultTarget={{ ...episode, subtitle: "S1 E2" }}
+        seriesId="series"
+      />
+    </AppIntlProvider>,
+  );
+  expect(screen.getAllByText(/Folge 2/)).toHaveLength(2);
+  expect(screen.queryByText(/Episode 2/)).toBeNull();
+});
+
+it("grants seeking only when the host explicitly chooses everyone before creating a room", async () => {
+  mocks.setPolicy.mockResolvedValueOnce({
+    room: { guest_control_policy: "guest_play_pause", guests_can_seek: true },
+  });
+  render(
+    <StartPartySheet
+      open
+      onOpenChange={vi.fn()}
+      item={makeItemDetail("movie", { title: "Signal" })}
+      defaultTarget={{ content_id: "movie", title: "Signal" }}
+    />,
+  );
+  fireEvent.click(screen.getByLabelText("Everyone can play, pause, seek and skip intros"));
+  fireEvent.click(createButton());
+  await expectStaged("movie");
+  expect(mocks.setPolicy).toHaveBeenCalledWith(
+    "room-1",
+    "guest_play_pause",
+    expect.anything(),
+    true,
+  );
 });

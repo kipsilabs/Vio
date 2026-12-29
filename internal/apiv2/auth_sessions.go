@@ -88,6 +88,7 @@ type LoginSession struct {
 	DevicePlatform string          `json:"device_platform,omitempty" doc:"Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none" example:"tvOS"`
 	LastSeenAt     NullableInstant `json:"last_seen_at" doc:"Most recent authenticated request, coalesced to at most one update per minute; null until recorded" example:"2026-01-02T03:04:05.678Z"`
 	Current        bool            `json:"current" doc:"Whether this is the login session making this request"`
+	DeviceKeyID    *string         `json:"device_key_id" nullable:"true" format:"uuid" doc:"The app device key that opened this session (its id in listAppKeys and listAdminUserAppKeys); null for any other sign-in, and on another session's item for a session limited to itself or a demo visitor. Signing the session out leaves the key, so the device signs in again with it; revoking the key ends the session" example:"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11"`
 }
 
 // LoginSessionListInput is the listSessions query.
@@ -152,6 +153,21 @@ type SetupServerInput struct {
 // SignupStatus reports whether public invited signup is on.
 type SignupStatus struct {
 	Enabled bool `json:"enabled" doc:"True when signup accepts invite codes" example:"false"`
+}
+
+// PasswordPolicy is the rule set a new local password must meet. It applies
+// to setupServer, signup, changePassword, a password reset and an
+// administrator setting a password; passwords already stored keep working.
+type PasswordPolicy struct {
+	MinimumLength    int  `json:"minimum_length" doc:"Fewest characters a new password may have; never fewer than 8" example:"8"`
+	MaximumBytes     int  `json:"maximum_bytes" doc:"Most UTF-8 bytes a new password may have" example:"72"`
+	RequireUppercase bool `json:"require_uppercase" doc:"Whether a new password needs a capital letter (Unicode category Lu)" example:"false"`
+	RequireSpecial   bool `json:"require_special" doc:"Whether a new password needs a punctuation mark or symbol (Unicode categories P and S); letters, digits and spaces do not count" example:"false"`
+}
+
+// PasswordPolicyOutput is the getPasswordPolicy response.
+type PasswordPolicyOutput struct {
+	Body PasswordPolicy
 }
 
 // SignupStatusOutput is the getSignupStatus response.
@@ -226,6 +242,11 @@ func registerAuthSessions(reg *Registry) {
 			"Report whether public invited signup is enabled."),
 		Class: ClassPublic, ServiceBacked: true,
 	}, reg.getSignupStatus)
+	Register(reg, Operation{
+		Operation: humaOp(http.MethodGet, Prefix+"/auth/password-policy", "getPasswordPolicy", "auth",
+			"Describe the rules a new password must meet."),
+		Class: ClassPublic, ServiceBacked: true,
+	}, reg.getPasswordPolicy)
 	signup := humaOp(http.MethodPost, Prefix+"/auth/signup", opSignup, "auth",
 		"Create an account from an invite code and open its session.")
 	signup.DefaultStatus = http.StatusCreated
@@ -338,7 +359,7 @@ func decodeLoginSessionCursor(cursors *Cursors, scope CursorScope, cursor string
 }
 
 func loginSessionView(s *models.AuthSession, currentID string) LoginSession {
-	out := LoginSession{ID: ID(s.ID), DeviceName: s.DeviceName, IPAddress: s.IPAddress, CreatedAt: NewInstant(s.CreatedAt), ExpiresAt: NewInstant(s.ExpiresAt), DeviceID: s.DeviceID, DevicePlatform: s.DevicePlatform, Current: s.ID == currentID}
+	out := LoginSession{ID: ID(s.ID), DeviceName: s.DeviceName, IPAddress: s.IPAddress, CreatedAt: NewInstant(s.CreatedAt), ExpiresAt: NewInstant(s.ExpiresAt), DeviceID: s.DeviceID, DevicePlatform: s.DevicePlatform, Current: s.ID == currentID, DeviceKeyID: s.DeviceKeyID}
 	if s.LastSeenAt != nil {
 		out.LastSeenAt = NullableInstant{Valid: true, Time: NewInstant(*s.LastSeenAt)}
 	}
@@ -431,6 +452,22 @@ func (reg *Registry) getSignupStatus(ctx context.Context, _ *struct{}) (*SignupS
 		return nil, serviceProblem(err)
 	}
 	return &SignupStatusOutput{Body: SignupStatus{Enabled: enabled}}, nil
+}
+
+func (reg *Registry) getPasswordPolicy(ctx context.Context, _ *struct{}) (*PasswordPolicyOutput, error) {
+	if reg.deps.Sessions == nil {
+		return nil, unavailable("account")
+	}
+	policy, err := reg.deps.Sessions.PasswordPolicy(ctx)
+	if err != nil {
+		return nil, serviceProblem(err)
+	}
+	return &PasswordPolicyOutput{Body: PasswordPolicy{
+		MinimumLength:    policy.MinimumLength,
+		MaximumBytes:     auth.MaximumPasswordBytes,
+		RequireUppercase: policy.RequireUppercase,
+		RequireSpecial:   policy.RequireSpecial,
+	}}, nil
 }
 
 func (reg *Registry) signup(ctx context.Context, in *SignupInput) (*TokenPairOutput, error) {

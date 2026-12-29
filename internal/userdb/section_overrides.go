@@ -82,7 +82,8 @@ func ListAllSectionOverrides(ctx context.Context, db sqlQueryer) ([]userstore.Se
 }
 
 // SaveSectionOverrides replaces all section overrides for a profile+scope+library.
-func SaveSectionOverrides(db *sql.DB, profileID, scope, libraryID string, overrides []userstore.SectionOverride) error {
+func SaveSectionOverrides(db *sql.DB, profileID, scope, libraryID string, listed []string, overrides []userstore.SectionOverride) error {
+	_ = listed // SQLite store replaces the whole page, as a nil listed does on Postgres.
 	tx, err := db.Begin()
 	if err != nil {
 		return err

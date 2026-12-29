@@ -156,7 +156,7 @@ func TestListCacheRefreshCandidatesOldestFirstPostgres(t *testing.T) {
 
 	repo := NewRepo(pool)
 	for _, profile := range []string{"recent", "never", "old"} {
-		if err := repo.UpsertTasteProfile(ctx, userID, profile, make([]float32, dims), map[string]int{}, "", time.Now()); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, userID, profile, make([]float32, dims), EmptyTasteTerms(), map[string]int{}, "", time.Now()); err != nil {
 			t.Fatalf("seed taste profile %s: %v", profile, err)
 		}
 	}
@@ -353,7 +353,7 @@ func TestTasteProfileSubjectsSkipDeletedProfilesPostgres(t *testing.T) {
 	repo := NewRepo(pool)
 	vec := axisVector(1800, nil)
 	for _, s := range []StaleProfile{{UserID: userID, ProfileID: live}, {UserID: userID, ProfileID: "deleted"}, {UserID: unlisted, ProfileID: "unlisted"}} {
-		if err := repo.UpsertTasteProfile(ctx, s.UserID, s.ProfileID, vec, map[string]int{}, "", time.Now()); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, s.UserID, s.ProfileID, vec, EmptyTasteTerms(), map[string]int{}, "", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -398,7 +398,7 @@ func TestTasteProfileJobSkipsAProfileRefreshingElsewherePostgres(t *testing.T) {
 	userID, profile := newTasteTestAccount(t, pool, "taste-job-busy-")
 	repo := NewRepo(pool)
 	stored := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
-	if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(1800, nil), map[string]int{}, "", stored); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(1800, nil), tasteTerms{}, map[string]int{}, "", stored); err != nil {
 		t.Fatal(err)
 	}
 	updatedAt := func() time.Time {
@@ -492,7 +492,7 @@ func TestCacheUserRowsLeaveOutWatchedAndFavoritedTitlesPostgres(t *testing.T) {
 	taste := axisVector(axis, nil)
 	now := time.Now()
 	for _, p := range append([]account{{userID, profile}}, peers...) {
-		if err := repo.UpsertTasteProfile(ctx, p.userID, p.profile, taste, map[string]int{"favorited": 2, "watch_high": 1}, "", now); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, p.userID, p.profile, taste, EmptyTasteTerms(), map[string]int{"favorited": 2, "watch_high": 1}, "", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -563,7 +563,7 @@ func TestCacheUserRowsDropRowsThatRebuildEmptyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	if err := repo.UpsertTasteProfile(ctx, userID, profile, taste, map[string]int{"watch_high": 1}, "", now); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, userID, profile, taste, EmptyTasteTerms(), map[string]int{"watch_high": 1}, "", now); err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
@@ -911,7 +911,7 @@ func TestTasteProfileJobStopsWhenItsLockSessionDiesPostgres(t *testing.T) {
 	repo := NewRepo(pool)
 	for _, name := range []string{"lock-lost-a-", "lock-lost-b-"} {
 		userID, profile := newTasteTestAccount(t, pool, name)
-		if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(1800, nil), map[string]int{}, "", time.Now()); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(1800, nil), tasteTerms{}, map[string]int{}, "", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}

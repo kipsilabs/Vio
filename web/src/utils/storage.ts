@@ -27,6 +27,8 @@ const STORAGE_KEYS = {
   BUFFERING_MODES: "silo-buffering-modes",
   IMAGE_CAPABILITIES: "silo-image-capabilities",
   WEB_PUSH_OWNER: "silo-web-push-owner",
+  TV_GUIDE_PREFS: "silo-tv-guide-prefs",
+  TV_GUIDE_CHANNEL_WIDTH: "silo-tv-guide-channel-width",
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -109,6 +111,31 @@ const TAB_PROFILE_PREFIX = "silo-tab-profile:";
  */
 const PROFILE_EPOCH_KEY = "silo-profile-epoch";
 const TAB_PROFILE_EPOCH_KEY = `${TAB_PROFILE_PREFIX}epoch`;
+
+// The epoch this tab's profile choice belongs to, as last synced by
+// keepProfileChoiceIn or endProfileEpoch; null until either runs, in which
+// case the tab's stamped session epoch (or the stored one) stands.
+let syncedProfileEpoch: string | null = null;
+
+/**
+ * The epoch another tab started since this tab read its profile choice, or
+ * null while this tab is on the stored one.
+ */
+export function changedProfileEpoch(): string | null {
+  const stored = currentProfileEpoch();
+  const mine = syncedProfileEpoch ?? getSession(TAB_PROFILE_EPOCH_KEY) ?? stored;
+  return mine === stored ? null : stored;
+}
+
+/**
+ * Keeps this tab's profile choice in the epoch another tab started. Only for a
+ * tab whose own sign-in is the stored one in that epoch, as after another tab
+ * ends viewing as a user: its choice is then the browser's to remember again.
+ */
+export function keepProfileChoiceIn(epoch: string): void {
+  syncedProfileEpoch = epoch;
+  setSession(TAB_PROFILE_EPOCH_KEY, epoch);
+}
 
 type ProfileScope = "shared" | "tab";
 
@@ -195,7 +222,9 @@ export function adoptTabProfileSelection(): void {
  * tab's own one, so no tab carries a profile across a sign-out or sign-in.
  */
 export function endProfileEpoch(): void {
-  setRaw(PROFILE_EPOCH_KEY, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+  const epoch = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  setRaw(PROFILE_EPOCH_KEY, epoch);
+  syncedProfileEpoch = epoch;
   for (const key of PROFILE_SELECTION_KEYS) removeRaw(key);
   clearTabProfileSelection();
 }
@@ -285,5 +314,54 @@ export const appearanceCache = {
    */
   remove(key: StorageKey, owner: string | null): void {
     removeRaw(`${key}:${namespaceFor(owner)}`);
+  },
+};
+
+const HOME_ON_NOW_PREFIX = "silo-home-on-now:";
+
+/** Where an On Now row stands on Home: after a section, or at the top. */
+export interface OnNowPlace {
+  id: string;
+  after: string | null;
+}
+
+/**
+ * Where On Now rows with cards stood on a profile's Home the last time it
+ * loaded in this browser, so Home can hold their places until it knows them
+ * again. A profile with no record gets none.
+ */
+export const homeOnNowHint = {
+  get(profileId: string | null): readonly OnNowPlace[] {
+    if (profileId === null) return [];
+    try {
+      const places: unknown = JSON.parse(getRaw(`${HOME_ON_NOW_PREFIX}${profileId}`) ?? "[]");
+      if (!Array.isArray(places)) return [];
+      return places.filter(
+        (place): place is OnNowPlace =>
+          typeof place?.id === "string" &&
+          (place.after === null || typeof place.after === "string"),
+      );
+    } catch {
+      return [];
+    }
+  },
+  set(profileId: string | null, places: readonly OnNowPlace[]): void {
+    if (profileId === null) return;
+    const key = `${HOME_ON_NOW_PREFIX}${profileId}`;
+    if (places.length === 0) removeRaw(key);
+    else setRaw(key, JSON.stringify(places.map(({ id, after }) => ({ id, after }))));
+  },
+  /** Forgets the rows Home no longer has, and takes the others' places from `rows`. */
+  keepOnly(profileId: string | null, rows: readonly OnNowPlace[]): void {
+    const held = new Set(this.get(profileId).map(({ id }) => id));
+    this.set(
+      profileId,
+      rows.filter(({ id }) => held.has(id)),
+    );
+  },
+  /** Holds a row's place from now on, or no longer: a row with no cards is not drawn. */
+  note(profileId: string | null, place: OnNowPlace, hasCards: boolean): void {
+    const others = this.get(profileId).filter(({ id }) => id !== place.id);
+    this.set(profileId, hasCards ? [...others, place] : others);
   },
 };

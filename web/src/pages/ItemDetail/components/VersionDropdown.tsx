@@ -32,6 +32,7 @@ import {
   profileLabelFromFilePath,
   serverRankingFromVersions,
   subtitleLanguageLabels,
+  shortVersionLabel,
 } from "./versionFormatUtils";
 import { buildDetailLine, buildQualitySummary, sortByResolution } from "./VersionFlyout";
 import {
@@ -76,6 +77,8 @@ interface VersionDropdownProps {
 interface EditionOption {
   id: string;
   label: string;
+  /** Full stored edition label, kept for tooltips; `label` may be its short display form. */
+  rawLabel?: string;
   variant: PlaybackVariant;
   defaultVersion: FileVersion;
   versions: FileVersion[];
@@ -259,7 +262,10 @@ function VersionDropdown({
             >
               <Layers3 className="size-3.5" />
               Edition
-              <span className="text-muted-foreground max-w-44 truncate text-[0.6875rem] font-normal sm:max-w-64">
+              <span
+                className="text-muted-foreground max-w-44 truncate text-[0.6875rem] font-normal sm:max-w-64"
+                title={selectedEdition.rawLabel}
+              >
                 {selectedEdition.label}
               </span>
               <ChevronDown className="text-muted-foreground size-3" />
@@ -290,7 +296,9 @@ function VersionDropdown({
                   } ${playability ? "cursor-not-allowed opacity-60 hover:bg-transparent" : ""}`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{option.label}</div>
+                    <div className="truncate text-sm font-medium" title={option.rawLabel}>
+                      {option.label}
+                    </div>
                     {detail && <div className="text-muted-foreground text-xs">{detail}</div>}
                     {playability && (
                       <div className="text-muted-foreground text-xs">{playability.label}</div>
@@ -579,7 +587,8 @@ function buildEditionOptions(
 
       return {
         id: variant.variant_id,
-        label: buildEditionLabel(variant, hasNamedEditions),
+        label: buildEditionLabel(variant, hasNamedEditions, partVersions[0]),
+        rawLabel: variant.edition_raw?.trim() || undefined,
         variant,
         defaultVersion,
         versions: partVersions,
@@ -610,8 +619,16 @@ function resolveSelectedEditionOption(
   return editionOptions[0] ?? null;
 }
 
-function buildEditionLabel(variant: PlaybackVariant, hasNamedEditions: boolean): string {
+function buildEditionLabel(
+  variant: PlaybackVariant,
+  hasNamedEditions: boolean,
+  sampleVersion?: FileVersion,
+): string {
   if (variant.edition_raw?.trim()) {
+    if (sampleVersion) {
+      const short = shortVersionLabel({ ...sampleVersion, edition_raw: variant.edition_raw });
+      if (short) return short;
+    }
     return variant.edition_raw.trim();
   }
   if (variant.edition_key?.trim()) {

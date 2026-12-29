@@ -72,6 +72,9 @@ type RefreshedTokensView struct {
 	AccessToken  string
 	RefreshToken string
 	ExpiresIn    int
+	// AccountCreatedAt is when the account was made; zero for a session
+	// another app's key opened, whose answer leaves it out.
+	AccountCreatedAt time.Time
 }
 
 // Refresh exchanges a refresh token for a new pair. v1 POST /auth/refresh and
@@ -109,7 +112,11 @@ func (h *AuthHandler) Refresh(ctx context.Context, refreshToken string) (Refresh
 		}
 		return RefreshedTokensView{}, invalid
 	}
-	return RefreshedTokensView{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken, ExpiresIn: pair.ExpiresIn}, nil
+	view := RefreshedTokensView{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken, ExpiresIn: pair.ExpiresIn}
+	if pair.User != nil && !pair.GrantedApp {
+		view.AccountCreatedAt = pair.User.CreatedAt
+	}
+	return view, nil
 }
 
 // ListSessions lists every retained login session of the caller, active,
@@ -127,6 +134,19 @@ func (h *AuthHandler) ListSessions(ctx context.Context, userID int) ([]*models.A
 // (created_at DESC, id DESC) and strictly after the key; the bool reports
 // whether at least one more follows. The repository applies every filter
 // before the limit, so has_more is decided on rows the page could emit.
+// ListSessionsPageByID is ListSessionsPage in ascending id order, strictly
+// after afterID: the listing a session limited to itself is served.
+func (h *AuthHandler) ListSessionsPageByID(ctx context.Context, userID int, afterID string, limit int) ([]*models.AuthSession, bool, error) {
+	sessions, err := h.service.GetSessionsPageByID(ctx, userID, afterID, limit+1)
+	if err != nil {
+		return nil, false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
+	}
+	if len(sessions) > limit {
+		return sessions[:limit], true, nil
+	}
+	return sessions, false, nil
+}
+
 func (h *AuthHandler) ListSessionsPage(ctx context.Context, userID int, after *auth.SessionKey, limit int) ([]*models.AuthSession, bool, error) {
 	sessions, err := h.service.GetSessionsPage(ctx, userID, after, limit+1)
 	if err != nil {
@@ -164,6 +184,7 @@ func (h *AuthHandler) RevokeSession(ctx context.Context, sessionID string, userI
 		}
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
+	h.sessionEnded(ctx, userID, sessionID)
 	return nil
 }
 
@@ -212,6 +233,15 @@ func (h *AuthHandler) SignupEnabled(ctx context.Context) (bool, error) {
 		return false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
 	return enabled, nil
+}
+
+// PasswordPolicy reads the server's password policy; a handler without an
+// auth service applies the default one. v2 getPasswordPolicy calls it.
+func (h *AuthHandler) PasswordPolicy(ctx context.Context) (auth.PasswordPolicy, error) {
+	if h.service == nil {
+		return auth.DefaultPasswordPolicy(), nil
+	}
+	return h.service.PasswordPolicy(ctx)
 }
 
 // Signup creates an account from an invite code and opens its session. v1

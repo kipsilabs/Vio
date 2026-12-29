@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, type ReactNode } from "react";
 import { Lock, Unlock } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -71,9 +71,55 @@ const FIELD_LOCK_MAPS: Partial<Record<ItemDetail["type"], Record<string, number>
 };
 
 interface EditMetadataDialogProps {
+  libraryId?: number;
   item: ItemDetail;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Renders the editor in place (Metadata Manager) instead of in a dialog. */
+  inline?: boolean;
+  /** Omits the outer card border and duplicate title header (when hosted inside ItemWorkspace). */
+  flush?: boolean;
+  /** Omits the Images section when artwork lives in the host's Artwork tab. */
+  hideImages?: boolean;
+  /** Opens this section; a new request object opens it again. */
+  sectionRequest?: SectionRequest;
+  /** Optional inline notice shown below the dialog header (e.g. stale refresh warning). */
+  banner?: ReactNode;
+}
+
+/** Asks an inline editor to show a section, keeping its unsaved edits. */
+export interface SectionRequest {
+  section: Section;
+}
+
+/**
+ * The same editor as EditMetadataDialog, laid out in the page. Saving or
+ * discarding starts a fresh form from the item as it now is.
+ */
+export function EditMetadataPanel({
+  item,
+  sectionRequest,
+  flush = false,
+  hideImages = false,
+}: {
+  item: ItemDetail;
+  sectionRequest?: SectionRequest;
+  flush?: boolean;
+  hideImages?: boolean;
+}) {
+  const [generation, setGeneration] = useState(0);
+  return (
+    <EditMetadataForm
+      key={`${item.content_id}:${generation}`}
+      item={item}
+      open
+      inline
+      flush={flush}
+      hideImages={hideImages}
+      sectionRequest={sectionRequest}
+      onOpenChange={() => setGeneration((g) => g + 1)}
+    />
+  );
 }
 
 // The item pages keep this dialog mounted while it is closed, and a page stays
@@ -91,9 +137,18 @@ export default function EditMetadataDialog(props: EditMetadataDialogProps) {
   return <EditMetadataForm key={`${props.item.content_id}:${opening.count}`} {...props} />;
 }
 
-function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps) {
+function EditMetadataForm({ libraryId, item, open, onOpenChange, inline = false, flush = false, hideImages = false, sectionRequest, banner }: EditMetadataDialogProps) {
   const t = useT();
-  const [activeSection, setActiveSection] = useState<Section>("general");
+  const [activeSection, setActiveSection] = useState<Section>(sectionRequest?.section ?? "general");
+  // A new request switches sections without a remount, which would drop edits.
+  const [seenRequest, setSeenRequest] = useState(sectionRequest);
+  if (sectionRequest !== seenRequest) {
+    setSeenRequest(sectionRequest);
+    if (sectionRequest) setActiveSection(sectionRequest.section);
+  }
+  void libraryId;
+  void inline;
+  void flush;
   // Keep only the fields this opening edited, like the locks below. The rest
   // show the item as it is now, so a refetch that lands while the dialog is
   // open, after a save or Reset to Provider, shows through instead of being
@@ -127,7 +182,7 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
   const canResetToProvider = fieldLockMap !== undefined && item.type !== "audiobook";
   const canEditImages = useIsActingAdmin();
   const visibleSections = SECTIONS.filter(
-    (s) => s.types.includes(item.type) && (s.key !== "images" || canEditImages),
+    (s) => s.types.includes(item.type) && (s.key !== "images" || (canEditImages && !hideImages)),
   );
   const effectiveActiveSection = visibleSections.some((section) => section.key === activeSection)
     ? activeSection
@@ -265,7 +320,7 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
         type="button"
         onClick={() => toggleLock(metadataField)}
         className={cn(
-          "inline-flex items-center gap-1 text-[10px] transition-colors",
+          "inline-flex items-center gap-1 text-[0.625rem] transition-colors",
           // Unlocked keeps 3:1 on the dialog surface (the icon is the only visible
           // sign it's a control) and stays quieter than locked amber, also in high
           // contrast mode, which brightens the muted colour.
@@ -299,20 +354,21 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
               the title keeps its whole words instead of breaking mid-word. */}
           <DialogHeader className="border-border/10 shrink-0 flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b px-5 py-4 pe-12">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-              <DialogTitle className="text-[15px] font-semibold">
+              <DialogTitle className="text-[0.9375rem] font-semibold">
                 {t("web.item.dialog.editMetadataTitle")}
               </DialogTitle>
-              <span className="bg-muted/50 text-muted-foreground rounded px-2 py-0.5 text-[11px]">
+              <span className="bg-muted/50 text-muted-foreground rounded px-2 py-0.5 text-[0.6875rem]">
                 {typeLabel}
               </span>
             </div>
             {fieldLockMap && lockedCount > 0 && (
-              <span className="text-muted-foreground flex items-center gap-1 text-[11px]">
+              <span className="text-muted-foreground flex items-center gap-1 text-[0.6875rem]">
                 <Lock className="size-3" />
                 {t("web.item.editMetadata.lockedCount", { count: lockedCount })}
               </span>
             )}
           </DialogHeader>
+          {banner ? <div className="shrink-0 px-5 pt-3">{banner}</div> : null}
 
           <div
             className="flex min-h-0 flex-1 flex-col sm:flex-row"
@@ -326,7 +382,7 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
                   type="button"
                   onClick={() => setActiveSection(section.key)}
                   className={cn(
-                    "px-4 py-2 text-start text-[13px] font-medium whitespace-nowrap transition-colors sm:break-words sm:whitespace-normal sm:focus-visible:-outline-offset-2!",
+                    "px-4 py-2 text-start text-[0.8125rem] font-medium whitespace-nowrap transition-colors sm:break-words sm:whitespace-normal sm:focus-visible:-outline-offset-2!",
                     effectiveActiveSection === section.key
                       ? "border-primary bg-primary/8 text-primary max-sm:border-b-2 sm:border-e-2"
                       : "text-muted-foreground hover:text-foreground",
@@ -575,7 +631,7 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
 
                   {(item.type === "movie" || item.type === "series") && (
                     <>
-                      <div className="text-muted-foreground pt-2 text-[11px] font-semibold tracking-wider uppercase">
+                      <div className="text-muted-foreground pt-2 text-[0.6875rem] font-semibold tracking-wider uppercase">
                         {t("web.item.editMetadata.ratings")}
                       </div>
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -809,7 +865,7 @@ function FieldRow({
   return (
     <div>
       <div className="mb-1.5 flex items-center justify-between">
-        <Label className="text-muted-foreground text-[12px] font-medium">{label}</Label>
+        <Label className="text-muted-foreground text-[0.75rem] font-medium">{label}</Label>
         {lockIcon}
       </div>
       {children}

@@ -82,6 +82,8 @@ type TokenPair struct {
 	// User is the account read while an OAuth completion opens its session.
 	// Other token-pair paths return their account separately.
 	User *models.User
+	// GrantedApp marks a pair whose session another app's key opened.
+	GrantedApp bool
 }
 
 // SettingsGetter retrieves server settings by key.
@@ -120,6 +122,9 @@ type Service struct {
 	order        []string
 	pluginSource PluginProviderSource
 	accounts     *AccountProvisioner
+	// withdrawer withdraws the direct-connection entries of a key session
+	// the app-key switch ended at renewal; nil until SetSessionWithdrawer.
+	withdrawer SessionWithdrawer
 	// recheck re-checks sessions opened through an external provider at
 	// refresh; nil skips it.
 	recheck *ProviderRecheck
@@ -1451,6 +1456,10 @@ type sessionStanding struct {
 // impersonating administrator still holds the role, and a session opened
 // through an external provider passes the provider re-check under its outage
 // policy. Errors follow Refresh's contract.
+// SetSessionWithdrawer wires what runs for a key session that renewal ended
+// because the app-key switch is off (direct-connection entry withdrawal).
+func (s *Service) SetSessionWithdrawer(w SessionWithdrawer) { s.withdrawer = w }
+
 func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*sessionStanding, error) {
 	session, err := s.sessions.GetByID(ctx, sessionID)
 	if err != nil {
@@ -1483,6 +1492,20 @@ func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*
 			return nil, err
 		}
 		return nil, sessionCheckUnavailable("checking impersonator", err)
+	}
+	if session.DeviceKeyID != nil {
+		// A session a key opened lives only while the switch is on. Turning
+		// it off ends these sessions in the same transaction; one a
+		// database written by hand left live is ended here, at its next
+		// renewal, so it neither refreshes on nor returns with the switch.
+		ended, err := endKeySessionIfSwitchOff(ctx, s.sessions.pool, session.ID)
+		if err != nil {
+			return nil, sessionCheckUnavailable("ending a key session with the switch off", err)
+		}
+		if ended {
+			withdrawEndedSessions(ctx, s.withdrawer, session.UserID, []string{session.ID})
+			return nil, ErrSessionRevoked
+		}
 	}
 
 	now := time.Now()
@@ -1752,6 +1775,46 @@ func (s *Service) generateTokenPair(claims Claims) (*TokenPair, error) {
 		ExpiresIn:    s.jwt.accessExpiresIn(claims),
 		SessionID:    claims.SessionID,
 	}, nil
+}
+
+// errProviderChainEnded is the ErrSessionRevoked of a session past its
+// absolute age: the provider can't re-check it and last vouched more than
+// refresh_token_expiry ago. Opening a session by app key tells it apart from
+// a refusal.
+var errProviderChainEnded = fmt.Errorf("%w: the provider has not vouched for the person recently enough", ErrSessionRevoked)
+
+// providerExpiry is the furthest session may run under its provider chain,
+// from now: refresh_token_expiry for a session the provider vouches for or
+// that has none, and at most refresh_token_expiry after the provider last
+// vouched (providerAnchor) for one the provider can no longer re-check.
+func (s *Service) providerExpiry(ctx context.Context, session *models.AuthSession, now time.Time) (time.Time, bool, error) {
+	newExpiry := now.Add(s.jwt.RefreshExpiry())
+	absoluteAge := session.IdentityID == nil && session.ProviderSince != nil && session.ImpersonatorUserID == nil
+	rechecked := session.IdentityID != nil && session.ImpersonatorUserID == nil && s.recheck != nil
+	if rechecked {
+		verdict, err := s.recheck.check(ctx, session)
+		if err != nil {
+			if errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrProviderUnavailable) {
+				return time.Time{}, rechecked, err
+			}
+			if errors.Is(err, errAnswerNotApplied) {
+				return time.Time{}, rechecked, fmt.Errorf("re-checking provider identity: %w", err)
+			}
+			return time.Time{}, rechecked, sessionCheckUnavailable("re-checking provider identity", err)
+		}
+		absoluteAge = verdict == verdictAbsoluteAge
+	}
+	if absoluteAge {
+		limit := providerAnchor(session).Add(s.jwt.RefreshExpiry())
+		if !limit.After(now) {
+			return time.Time{}, rechecked, errProviderChainEnded
+		}
+		newExpiry = limit
+		if !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(limit) {
+			newExpiry = session.ExpiresAt
+		}
+	}
+	return newExpiry, rechecked, nil
 }
 
 // providerAnchor is when the provider last vouched for session's chain: its

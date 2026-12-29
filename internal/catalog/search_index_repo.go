@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/database"
 )
 
 const (
@@ -71,6 +73,101 @@ func (r *SearchIndexEventRepository) WithActiveProvider(provider string) *Search
 
 func (r *SearchIndexEventRepository) disabledByActiveProvider() bool {
 	return r != nil && r.activeProviderKnown && r.activeProvider != SearchProviderMeilisearch
+}
+
+// enqueueKnownDisabled reports, without a query, that enqueues on ctx are
+// no-ops: the repository, the process latch, or ctx's provider memo already
+// resolved a provider other than Meilisearch. A write that queues no event can
+// then skip the transaction it would otherwise share with the event.
+func (r *SearchIndexEventRepository) enqueueKnownDisabled(ctx context.Context) bool {
+	if r == nil {
+		return false
+	}
+	if r.activeProviderKnown {
+		return r.activeProvider != SearchProviderMeilisearch
+	}
+	if provider, ok := globalActiveSearchProvider.Load().(string); ok {
+		return provider != SearchProviderMeilisearch
+	}
+	enabled, known := searchIndexProviderMemoFrom(ctx).load()
+	return known && !enabled
+}
+
+// searchIndexProviderMemo remembers the settings lookup that shouldEnqueue
+// falls back to while the process provider is unlatched, for one bounded unit
+// of work. Without it a match batch re-reads server_settings, inside a
+// savepoint, in every write transaction that queues a search event.
+type searchIndexProviderMemo struct {
+	state atomic.Int32
+}
+
+const (
+	searchIndexMemoUnknown int32 = iota
+	searchIndexMemoDisabled
+	searchIndexMemoEnabled
+)
+
+type searchIndexProviderMemoKey struct{}
+
+// searchIndexProviderMemoFrom returns ctx's memo, or nil.
+func searchIndexProviderMemoFrom(ctx context.Context) *searchIndexProviderMemo {
+	memo, _ := ctx.Value(searchIndexProviderMemoKey{}).(*searchIndexProviderMemo)
+	return memo
+}
+
+// load reports the remembered provider check; known is false until a lookup
+// is stored. A nil memo knows nothing.
+func (m *searchIndexProviderMemo) load() (enabled, known bool) {
+	if m == nil {
+		return false, false
+	}
+	state := m.state.Load()
+	return state == searchIndexMemoEnabled, state != searchIndexMemoUnknown
+}
+
+func (m *searchIndexProviderMemo) store(enabled bool) {
+	state := searchIndexMemoDisabled
+	if enabled {
+		state = searchIndexMemoEnabled
+	}
+	m.state.Store(state)
+}
+
+// WithSearchIndexProviderMemo returns a context whose search-event enqueues
+// share one catalog.search.provider lookup. Scope it to a unit of work, such
+// as one match batch: the memo never expires, and a setting written after the
+// first lookup is not seen until the next unit. The setting is restart-keyed,
+// so that only matters before SetActiveSearchIndexProvider latches it. A
+// context that already carries a memo is returned as is.
+func WithSearchIndexProviderMemo(ctx context.Context) context.Context {
+	if searchIndexProviderMemoFrom(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, searchIndexProviderMemoKey{}, &searchIndexProviderMemo{})
+}
+
+// WithResolvedSearchIndexProvider is WithSearchIndexProviderMemo with the
+// lookup done now, on querier, so the unit's first writes can already skip
+// the transaction an event would need. It queries nothing when the provider
+// is latched or the memo is already resolved; a failed lookup leaves the memo
+// to the first enqueue.
+func WithResolvedSearchIndexProvider(ctx context.Context, querier searchIndexProviderQuerier) context.Context {
+	ctx = WithSearchIndexProviderMemo(ctx)
+	if _, latched := globalActiveSearchProvider.Load().(string); latched || querier == nil {
+		return ctx
+	}
+	memo := searchIndexProviderMemoFrom(ctx)
+	if _, known := memo.load(); known {
+		return ctx
+	}
+	enabled, err := querySearchIndexProviderEnabled(ctx, querier)
+	if isSearchIndexSchemaUnavailable(err) {
+		enabled, err = false, nil
+	}
+	if err == nil {
+		memo.store(enabled)
+	}
+	return ctx
 }
 
 // globalActiveSearchProvider latches the resolved catalog search provider for
@@ -326,6 +423,27 @@ func (r *SearchIndexEventRepository) ListPending(ctx context.Context, provider s
 		return nil, err
 	}
 	return events, nil
+}
+
+func (r *SearchIndexEventRepository) HasPending(ctx context.Context, provider string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, nil
+	}
+	var pending bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT (
+			SELECT id
+			FROM catalog_search_index_events
+			WHERE provider = $1
+			  AND processed_at IS NULL
+			ORDER BY available_at, id
+			LIMIT 1
+		) IS NOT NULL
+	`, provider).Scan(&pending)
+	if isSearchIndexSchemaUnavailable(err) {
+		return false, nil
+	}
+	return pending, err
 }
 
 func (r *SearchIndexEventRepository) PendingCount(ctx context.Context, provider string) (int, error) {
@@ -603,4 +721,74 @@ func isSearchIndexSchemaUnavailable(err error) bool {
 		return pgErr.Code == "42P01"
 	}
 	return false
+}
+
+func (r *SearchIndexEventRepository) PendingEventIDs(ctx context.Context, provider string) ([]int64, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id
+		FROM catalog_search_index_events
+		WHERE provider = $1
+		  AND processed_at IS NULL
+		ORDER BY id
+	`, provider)
+	if err != nil {
+		if isSearchIndexSchemaUnavailable(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		if isSearchIndexSchemaUnavailable(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (r *SearchIndexEventRepository) ListPendingForTitles(ctx context.Context, provider string, contentIDs []string, limit int) ([]SearchIndexEvent, error) {
+	if r == nil || r.pool == nil || len(contentIDs) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, action, content_id, previous_content_id
+		FROM catalog_search_index_events
+		WHERE provider = $1
+		  AND processed_at IS NULL
+		  AND action <> 'rename'
+		  AND content_id = ANY($2::text[])
+		LIMIT $3
+	`, database.PlanPerRunArgs(r.pool, []any{provider, contentIDs, limit})...)
+	if err != nil {
+		if isSearchIndexSchemaUnavailable(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+
+	var events []SearchIndexEvent
+	for rows.Next() {
+		event := SearchIndexEvent{Provider: provider}
+		if err := rows.Scan(&event.ID, &event.Action, &event.ContentID, &event.PreviousContentID); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
 }

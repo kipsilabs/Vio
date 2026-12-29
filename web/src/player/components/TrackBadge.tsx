@@ -9,7 +9,7 @@ export function TrackBadge({
   variant?: "solid" | "outline";
 }) {
   const base =
-    "inline-flex items-center rounded px-1.5 py-[1px] text-[9.5px] font-semibold tracking-wide whitespace-nowrap uppercase leading-4";
+    "inline-flex items-center rounded px-1.5 py-[1px] text-[0.59375rem] font-semibold tracking-wide whitespace-nowrap uppercase leading-4";
   const skin =
     variant === "outline" ? "border border-white/25 text-white/70" : "bg-white/10 text-white/75";
   return <span className={`${base} ${skin}`}>{children}</span>;

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { fetchAdminCollectionSnapshot } from "@/api/adminCollections";
 import { deleteAdminCollectionRows, fetchAdminCollectionRows } from "@/api/adminCollectionRows";
 import type { CollectionRow } from "@/lib/collections/rows";
 import { adminKeys, sectionKeys } from "../keys";
@@ -27,13 +28,21 @@ export function useDeleteCollectionRows() {
   const queryClient = useQueryClient();
   return useMutation({
     retry: false,
-    mutationFn: ({
+    mutationFn: async ({
       collectionId,
       rows,
+      etag,
     }: {
       collectionId: string;
       rows: readonly CollectionRow[];
-    }) => deleteAdminCollectionRows(collectionId, rows),
+      /** The collection's ETag, read before the run; read here when absent. */
+      etag?: string;
+    }) =>
+      deleteAdminCollectionRows(
+        collectionId,
+        rows,
+        etag ?? (await fetchAdminCollectionSnapshot(collectionId)).etag,
+      ),
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: sectionKeys.all }),

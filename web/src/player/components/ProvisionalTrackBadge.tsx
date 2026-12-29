@@ -7,7 +7,7 @@
 export function ProvisionalTrackBadge() {
   return (
     <span
-      className="inline-flex items-center rounded border border-white/25 px-1.5 py-[1px] text-[9.5px] leading-4 font-semibold tracking-wide whitespace-nowrap text-white/60 uppercase"
+      className="inline-flex items-center rounded border border-white/25 px-1.5 py-[1px] text-[0.59375rem] leading-4 font-semibold tracking-wide whitespace-nowrap text-white/60 uppercase"
       title="This track list comes from metadata and has not been confirmed against the file yet."
     >
       Unverified

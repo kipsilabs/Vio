@@ -467,7 +467,7 @@ func checkCredentials(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn, in
 		t.Fatal(err)
 	}
 
-	carried, err := loader.CarryCredentials(ctx, into, dsn)
+	carried, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func checkOtherDeployment(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn
 	if got, err := loader.ServerID(ctx, dsn); err != nil || got != want || got == "" {
 		t.Fatalf("live server id = %q (%v), want %q", got, err, want)
 	}
-	if _, err := loader.CarryCredentials(ctx, into, ""); err != nil {
+	if _, err := loader.CarryCredentials(ctx, into, "", AppKeysLeftOut); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range secretTablesHandled(secretCarried) {
@@ -667,7 +667,7 @@ func checkStricterFlags(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn, 
 		VALUES (987654321, 'removed', 'plex', 'http://plex.example', true) RETURNING id::text`).Scan(&history); err != nil {
 		t.Fatal(err)
 	}
-	carried, err := loader.CarryCredentials(ctx, into, dsn)
+	carried, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +764,7 @@ func checkLiveReleasesAndNodes(t *testing.T, loader PGLoader, pool *pgxpool.Pool
 		_, _ = pool.Exec(context.Background(), `DELETE FROM plugin_repositories WHERE id = $1`, catalogID)
 	})
 	exec(pool, `UPDATE plugin_installations SET repository_id = $2, version = '3.0.0' WHERE id = $1`, same, catalogID)
-	if _, err := loader.CarryCredentials(ctx, into, dsn); err != nil {
+	if _, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loader.CarryPluginReleases(ctx, into, dsn); err != nil {
@@ -777,7 +777,7 @@ func checkLiveReleasesAndNodes(t *testing.T, loader PGLoader, pool *pgxpool.Pool
 	}
 	exec(pool, `INSERT INTO stream_nodes (name, type, url, enabled) VALUES ('live-node', 'transcode', 'http://live.invalid', true)`)
 	exec(restored, `INSERT INTO stream_nodes (name, type, url, enabled) VALUES ('removed-node', 'transcode', 'http://removed.invalid', true)`)
-	if _, err := loader.CarryCredentials(ctx, into, dsn); err != nil {
+	if _, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil {
 		t.Fatal(err)
 	}
 	var removed, liveNodes int
@@ -874,7 +874,7 @@ func checkOutboundConnections(t *testing.T, loader PGLoader, pool *pgxpool.Pool,
 	})
 	source(restored, kept, "https://then.invalid", "backup-token")
 	source(restored, gone, "https://gone.invalid", "gone-token")
-	carried, err := loader.CarryCredentials(ctx, into, dsn)
+	carried, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -943,14 +943,14 @@ func checkCarryAutoProvision(t *testing.T, loader PGLoader, pool *pgxpool.Pool, 
 	limited := func(c CarriedCredentials) bool {
 		return slices.ContainsFunc(c.Limited, func(s string) bool { return strings.HasPrefix(s, fmt.Sprintf("sign-in provider %d (oidc)", binding)) })
 	}
-	carried, err := loader.CarryCredentials(ctx, into, dsn)
+	carried, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept)
 	if err != nil || !limited(carried) || provisions() {
 		t.Fatalf("carried %+v (%v), provisions %v; want the provider kept with account creation off", carried, err, provisions())
 	}
 	if _, err := restored.Exec(ctx, `UPDATE access_groups SET max_streams = 1 WHERE is_default`); err != nil {
 		t.Fatal(err)
 	}
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil || limited(carried) || !provisions() {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil || limited(carried) || !provisions() {
 		t.Fatalf("carried %+v (%v), provisions %v; want account creation kept under the same policy", carried, err, provisions())
 	}
 }
@@ -986,13 +986,13 @@ func checkCarryInvitation(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn
 	}
 	setStreams(pool, 1)
 	setStreams(restored, 0)
-	carried, err := loader.CarryCredentials(ctx, into, dsn)
+	carried, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept)
 	want := fmt.Sprintf("invitation %d", id)
 	if err != nil || !slices.Contains(carried.Dropped, want) || invited() != 0 {
 		t.Fatalf("carried %+v (%v), want %q dropped: its group had no stream cap in the backup", carried, err, want)
 	}
 	setStreams(restored, 1)
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil || slices.Contains(carried.Dropped, want) || invited() != 1 {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil || slices.Contains(carried.Dropped, want) || invited() != 1 {
 		t.Fatalf("carried %+v (%v), want the invitation kept under the same policy", carried, err)
 	}
 	// The group stopped allowing the permissions a new account gets by
@@ -1012,11 +1012,11 @@ func checkCarryInvitation(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn
 	}
 	setPermissions(pool, []string{})
 	setPermissions(restored, auth.DefaultUserPermissions())
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil || !slices.Contains(carried.Dropped, want) || invited() != 0 {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil || !slices.Contains(carried.Dropped, want) || invited() != 0 {
 		t.Fatalf("carried %+v (%v), want %q dropped: its group allowed more permissions in the backup", carried, err, want)
 	}
 	setPermissions(restored, []string{})
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil || slices.Contains(carried.Dropped, want) || invited() != 1 {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil || slices.Contains(carried.Dropped, want) || invited() != 1 {
 		t.Fatalf("carried %+v (%v), want the invitation kept once the permissions match", carried, err)
 	}
 }
@@ -1032,7 +1032,7 @@ func checkCarryAuthority(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn,
 	if _, err := restored.Exec(ctx, `UPDATE users SET role = 'admin' WHERE id = $1`, userID); err != nil {
 		t.Fatal(err)
 	}
-	carried, err := loader.CarryCredentials(ctx, into, dsn)
+	carried, err := loader.CarryCredentials(ctx, into, dsn, AppKeysKept)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1054,7 +1054,7 @@ func checkCarryAuthority(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn,
 	if _, err := pool.Exec(ctx, `UPDATE users SET library_ids = ARRAY[$2::int] WHERE id = $1`, userID, library); err != nil {
 		t.Fatal(err)
 	}
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(carried.Dropped, demoted) {
@@ -1064,7 +1064,7 @@ func checkCarryAuthority(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn,
 	if _, err := restored.Exec(ctx, `UPDATE users SET library_ids = ARRAY[$2::int] WHERE id = $1`, userID, library); err != nil {
 		t.Fatal(err)
 	}
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(carried.Dropped, demoted) || carried.Kept["api_keys"] != liveKeys-1 {
@@ -1098,7 +1098,7 @@ func checkCarryAuthority(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn,
 	}
 	exec(restored, `INSERT INTO request_user_limits (user_id, limit_mode, approval_mode) VALUES ($1, 'unlimited', 'auto')
 		ON CONFLICT (user_id) DO UPDATE SET limit_mode = 'unlimited', approval_mode = 'auto'`, userID)
-	if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil {
+	if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(carried.Dropped, demoted) {
@@ -1111,7 +1111,7 @@ func checkCarryAuthority(t *testing.T, loader PGLoader, pool *pgxpool.Pool, dsn,
 	exec(restored, `UPDATE request_user_limits SET limit_mode = 'blocked', approval_mode = 'inherit' WHERE user_id = $1`, userID)
 	keptAs := func(want bool, why string) {
 		t.Helper()
-		if carried, err = loader.CarryCredentials(ctx, into, dsn); err != nil {
+		if carried, err = loader.CarryCredentials(ctx, into, dsn, AppKeysKept); err != nil {
 			t.Fatal(err)
 		}
 		if slices.Contains(carried.Dropped, demoted) == want {
@@ -1702,7 +1702,7 @@ func TestServerSpecificSettingsComeFromTheLiveServerDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (PGLoader{}).CarryServerSpecificSettings(ctx, restoredURL, liveURL); err != nil {
+	if _, err := (PGLoader{}).CarryServerSpecificSettings(ctx, restoredURL, liveURL, false); err != nil {
 		t.Fatal(err)
 	}
 	var fromLive []string
@@ -1879,7 +1879,7 @@ func TestCarryMatchesAProfileWithinItsAccountDB(t *testing.T) {
 	}
 	kidsMapping, defaultMapping := mapping("kids"), mapping("default")
 
-	carried, err := PGLoader{}.CarryCredentials(ctx, restoredURL, liveURL)
+	carried, err := PGLoader{}.CarryCredentials(ctx, restoredURL, liveURL, AppKeysKept)
 	if err != nil {
 		t.Fatal(err)
 	}

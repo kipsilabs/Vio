@@ -139,7 +139,7 @@ func TestTVLibrarySectionFillsFromTheMainRowTailPostgres(t *testing.T) {
 	repo := NewRepo(pool)
 	taste := axisVector(axis, nil)
 	now := time.Now()
-	if err := repo.UpsertTasteProfile(ctx, userID, profile, taste, map[string]int{"watch_high": 30}, "", now); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, userID, profile, taste, tasteTerms{}, map[string]int{"watch_high": 30}, "", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.UpsertTasteClusters(ctx, userID, profile, []TasteCluster{{ClusterIdx: 0, Embedding: taste, Label: "Test", MemberCount: 30, TotalWeight: 20}}); err != nil {

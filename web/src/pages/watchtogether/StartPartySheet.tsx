@@ -1,4 +1,6 @@
 import { captureRoomCreationDraft } from "@/api/v2/watchTogetherCreate";
+import { episodeName, episodeSubtitle } from "@/lib/episodeCardLabels";
+import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
 import { updateRoomPolicy } from "@/api/v2/watchTogetherPolicy";
 import { stageRoomItem } from "@/api/v2/watchTogetherStage";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -28,7 +30,10 @@ import { rememberRecentRoom } from "./hooks/useRecentRooms";
 /** What the sheet will stage: a movie or one episode. */
 export interface StartPartyTarget {
   content_id: string;
+  /** As stored: the party gets it, so it stays out of the host's language. */
   title: string;
+  /** Lets the sheet name an untitled episode in the app's language. */
+  episode_number?: number | null;
   subtitle?: string;
   poster_url?: string;
   poster_thumbhash?: string;
@@ -133,9 +138,12 @@ function EpisodeChooser({
                   number: codeNumber(episode.episode_number),
                 })}
               </span>
-              <span className="min-w-0 flex-1 truncate text-sm">{episode.title}</span>
+              <span className="min-w-0 flex-1 truncate text-sm">
+                {episodeName(t, episode.episode_number, episode.title)}
+              </span>
+              <EpisodeRangeBadge episode={episode} />
               {episode.user_data?.played ? (
-                <span className="text-muted-foreground text-[11px]">
+                <span className="text-muted-foreground text-[0.6875rem]">
                   {t("web.watchTogether.startSheet.watched")}
                 </span>
               ) : null}
@@ -203,6 +211,7 @@ export function StartPartySheet({
     }
   }
   const target = picked ?? defaultTarget;
+  const targetName = episodeName(t, target?.episode_number, target?.title);
   useEffect(() => {
     if (open) {
       setGuestsCanPause(null);
@@ -328,7 +337,7 @@ export function StartPartySheet({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-w-md flex-col gap-4">
         <DialogHeader>
-          <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.18em] uppercase">
             {t("web.watchTogether.startSheet.eyebrow")}
           </p>
           <DialogTitle>{t("web.watchTogether.startSheet.title")}</DialogTitle>
@@ -351,7 +360,11 @@ export function StartPartySheet({
             ) : null}
           </div>
           <div className="min-w-0">
-            <div className="truncate font-semibold">{item.title}</div>
+            <div className="truncate font-semibold">
+              {item.type === "season"
+                ? item.series_title || seasonLabel
+                : episodeName(t, item.episode_number, item.title)}
+            </div>
             <div className="text-muted-foreground truncate text-xs">
               {item.type === "series"
                 ? item.season_count
@@ -378,7 +391,14 @@ export function StartPartySheet({
                 setPicked({
                   content_id: episode.content_id,
                   title: episode.title,
-                  subtitle: `S${seasonNumber} E${episode.episode_number}`,
+                  episode_number: episode.episode_number,
+                  subtitle: episodeSubtitle(
+                    item.episode_labels,
+                    episode.air_date,
+                    seasonNumber,
+                    episode.episode_number,
+                    episode.episode_number_end,
+                  ),
                   poster_url: item.poster_url,
                   poster_thumbhash: item.poster_thumbhash,
                 });
@@ -389,7 +409,7 @@ export function StartPartySheet({
           ) : (
             <div className="surface-panel-subtle flex items-center gap-3 rounded-xl px-3 py-2.5">
               <div className="min-w-0 flex-1">
-                <div className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+                <div className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.18em] uppercase">
                   {t("web.watchTogether.startSheet.episode")}
                 </div>
                 <div className="truncate text-sm font-medium">
@@ -397,9 +417,9 @@ export function StartPartySheet({
                     ? target.subtitle
                       ? t("web.watchTogether.startSheet.episodeWithCode", {
                           code: target.subtitle,
-                          title: target.title,
+                          title: targetName,
                         })
-                      : t("web.watchTogether.startSheet.episodeTitle", { title: target.title })
+                      : t("web.watchTogether.startSheet.episodeTitle", { title: targetName })
                     : t("web.watchTogether.startSheet.chooseEpisode")}
                 </div>
               </div>
@@ -417,7 +437,7 @@ export function StartPartySheet({
           aria-label={t("web.watchTogether.startSheet.howToPick")}
           className="flex flex-col gap-2"
         >
-          <div className="text-muted-foreground text-[11px] font-semibold tracking-[0.18em] uppercase">
+          <div className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.18em] uppercase">
             {t("web.watchTogether.startSheet.howToPick")}
           </div>
           {modeOptions.map((option) => {

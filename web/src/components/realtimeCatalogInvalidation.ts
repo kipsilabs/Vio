@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { Query, QueryClient } from "@tanstack/react-query";
 import {
   adminKeys,
   calendarKeys,
@@ -26,6 +26,24 @@ export interface CatalogInvalidationOptions {
    * pages may finish loading before they refresh (refreshSectionsForCatalogEvent).
    */
   fromEventStream?: boolean;
+}
+
+/**
+ * Reads the season request states of the named series and seasons again (a
+ * season's key holds both ids). A read still in flight started before the
+ * change: one off screen, or a season's first read (an invalidation restarts
+ * only a read that already has an answer), is cancelled so its answer cannot
+ * settle the state.
+ */
+export async function rereadSeasonStates(queryClient: QueryClient, itemIds?: ReadonlySet<string>) {
+  const named = (query: Query) =>
+    !itemIds || itemIds.has(String(query.queryKey[2])) || itemIds.has(String(query.queryKey[3]));
+  const queryKey = requestKeys.seasonStateAll();
+  await queryClient.cancelQueries({
+    queryKey,
+    predicate: (query) => named(query) && (!query.isActive() || query.state.data === undefined),
+  });
+  return queryClient.invalidateQueries({ queryKey, predicate: named });
 }
 
 export function invalidateCatalogState(

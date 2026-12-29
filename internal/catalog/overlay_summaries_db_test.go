@@ -523,7 +523,13 @@ func TestOverlaySummariesReadWinnersFromRankIndexDB(t *testing.T) {
 		if err := pool.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&custom); err != nil {
 			t.Fatal(err)
 		}
-		for kind, raw := range map[string][]byte{"custom": custom, "generic": explainPlayableTargetPlan(t, pool, query, args)} {
+		conn, err := pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		generic := explainPlayableTargetPlan(t, conn.Conn(), query, args)
+		conn.Release()
+		for kind, raw := range map[string][]byte{"custom": custom, "generic": generic} {
 			checkOverlayRankIndexPlan(t, kind, tc, raw)
 		}
 	}

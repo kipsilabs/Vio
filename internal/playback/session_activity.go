@@ -37,12 +37,13 @@ func (m *SessionManager) SetDeliveryActivityReader(reader SessionActivityReader)
 // as the media they receive, so they keep counting toward stream limits between
 // sweeps, a session that goes idle during the lookup was still checked, and the
 // paused grace runs from the last delivery however long it is.
-func (m *SessionManager) refreshDeliveryActivity(activeIdle, pausedIdle, startupIdle time.Duration) {
+func (m *SessionManager) refreshDeliveryActivity(activeIdle, pausedIdle, startupIdle time.Duration) map[*Session]bool {
 	m.mu.RLock()
 	reader := m.deliveryActivityReader
 	m.mu.RUnlock()
-	m.refreshExternalActivity("node_delivery", reader, activeIdle, pausedIdle, startupIdle, false, func(s *Session, _ bool) bool {
-		return s.remoteTransport
+	now := time.Now()
+	return m.refreshExternalActivity("node_delivery", reader, activeIdle, pausedIdle, startupIdle, func(s *Session, _ bool) bool {
+		return s.remoteTransport || playbackStalled(s, now, time.Minute)
 	})
 }
 
@@ -50,7 +51,7 @@ func (m *SessionManager) refreshCompatActivity(activeIdle, pausedIdle, startupId
 	m.mu.RLock()
 	reader := m.compatActivityReader
 	m.mu.RUnlock()
-	return m.refreshExternalActivity("compat", reader, activeIdle, pausedIdle, startupIdle, true, func(s *Session, inactive bool) bool {
+	return m.refreshExternalActivity("compat", reader, activeIdle, pausedIdle, startupIdle, func(s *Session, inactive bool) bool {
 		return s.IsJellyfinCompat && inactive
 	})
 }
@@ -60,7 +61,7 @@ func (m *SessionManager) refreshCompatActivity(activeIdle, pausedIdle, startupId
 // include is told whether the session is already inactive. When protectOnError
 // is set, a failed lookup keeps that batch from expiring in this sweep; the
 // returned map lists those sessions.
-func (m *SessionManager) refreshExternalActivity(source string, reader SessionActivityReader, activeIdle, pausedIdle, startupIdle time.Duration, protectOnError bool, include func(s *Session, inactive bool) bool) map[*Session]bool {
+func (m *SessionManager) refreshExternalActivity(source string, reader SessionActivityReader, activeIdle, pausedIdle, startupIdle time.Duration, include func(s *Session, inactive bool) bool) map[*Session]bool {
 	if reader == nil {
 		return nil
 	}
@@ -70,7 +71,7 @@ func (m *SessionManager) refreshExternalActivity(source string, reader SessionAc
 	originals := make(map[string]*Session)
 	for id, s := range m.sessions {
 		active, paused := remoteTransportGrace(s, activeIdle, pausedIdle)
-		if s.activeTransportCount == 0 && include(s, m.sessionIsInactiveLocked(s, now, active, paused)) {
+		if include(s, m.sessionIsInactiveLocked(s, now, active, paused)) {
 			candidates = append(candidates, *s)
 			originals[id] = s
 		}
@@ -86,7 +87,7 @@ func (m *SessionManager) refreshExternalActivity(source string, reader SessionAc
 		batch := candidates[offset:min(offset+256, len(candidates))]
 		activity, err := reader(ctx, batch)
 		if err != nil {
-			slog.Warn("could not refresh external playback activity", "source", source, "error", err, "sessions", len(batch), "protecting", protectOnError)
+			slog.Warn("could not refresh external playback activity", "source", source, "error", err, "sessions", len(batch))
 		}
 		m.mu.Lock()
 		for _, candidate := range batch {
@@ -95,14 +96,13 @@ func (m *SessionManager) refreshExternalActivity(source string, reader SessionAc
 				continue
 			}
 			if err != nil {
-				if protectOnError {
-					protected[current] = true
-				}
+				protected[current] = true
 				continue
 			}
 			stamp := activity[candidate.ID]
 			if stamp.After(current.LastActivityAt) {
 				current.LastActivityAt = stamp
+				current.progressLocked(stamp)
 				if stamp.After(current.UpdatedAt) {
 					current.UpdatedAt = stamp
 				}
@@ -118,6 +118,11 @@ func (m *SessionManager) refreshExternalActivity(source string, reader SessionAc
 type SessionExpiryCandidate struct {
 	Session
 	InactiveBefore time.Time
+	// ByProgress marks a session offered because its playback stalled while
+	// its contact is fresh. The claimer then compares the play's shared
+	// progress (SharedProgressSQL) with NoProgressSessionGrace plus
+	// SharedProgressMargin instead of its contact with InactiveBefore.
+	ByProgress bool
 }
 
 type SessionExpiryClaimer func(context.Context, []SessionExpiryCandidate) (map[string]bool, error)
@@ -130,14 +135,16 @@ func (m *SessionManager) SetCompatExpiryClaimer(claimer SessionExpiryClaimer) {
 
 // Called with m.mu held so a successful claim cannot race local activity or a
 // new transport. A single batched round trip has a strict 250ms deadline.
-func (m *SessionManager) claimCompatExpiryLocked(now time.Time, activeIdle, pausedIdle, startupIdle time.Duration, protected map[*Session]bool) map[string]bool {
+func (m *SessionManager) claimCompatExpiryLocked(now time.Time, activeIdle, pausedIdle, startupIdle time.Duration, protected, unread map[*Session]bool) map[string]bool {
 	if m.compatExpiryClaimer == nil {
 		return nil
 	}
 	var candidates []SessionExpiryCandidate
 	for _, s := range m.sessions {
 		active, paused := remoteTransportGrace(s, activeIdle, pausedIdle)
-		if !s.IsJellyfinCompat || protected[s] || s.activeTransportCount > 0 || !m.sessionIsInactiveLocked(s, now, active, paused) {
+		idle := m.idleLocked(s, now, activeIdle, pausedIdle, startupIdle)
+		stalled := !unread[s] && playbackStalled(s, now, NoProgressSessionGrace)
+		if !s.IsJellyfinCompat || protected[s] || !idle && !stalled {
 			continue
 		}
 		if len(candidates) == 256 {
@@ -147,7 +154,15 @@ func (m *SessionManager) claimCompatExpiryLocked(now time.Time, activeIdle, paus
 		if s.IsPaused {
 			grace = paused
 		}
-		candidates = append(candidates, SessionExpiryCandidate{Session: *s, InactiveBefore: now.Add(-max(grace, 0))})
+		// A stalled copy whose contact is fresh can be one whose play another
+		// replica is progressing. Judged by contact alone, it could retire that
+		// play; the play's shared progress refuses it. A copy whose contact
+		// stopped also checks for newer progress on another server.
+		candidate := SessionExpiryCandidate{
+			Session: *s, InactiveBefore: now.Add(-max(grace, 0)),
+			ByProgress: !idle,
+		}
+		candidates = append(candidates, candidate)
 	}
 	claimed := make(map[string]bool)
 	if len(candidates) == 0 {

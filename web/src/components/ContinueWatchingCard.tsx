@@ -1,6 +1,12 @@
 import ViewTransitionLink from "@/components/ViewTransitionLink";
+import {
+  AIR_DATE_TITLE_SEPARATOR,
+  episodeAirDateLabel,
+  episodeName,
+  episodeOwnTitle,
+} from "@/lib/episodeCardLabels";
 import { BookOpen, Play } from "lucide-react";
-import { Children, memo, useCallback, useRef } from "react";
+import { Children, memo, useCallback, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import type { ItemDetail, SectionItem } from "@/api/types";
 import { homeDismissalForCard } from "@/hooks/queries/homeDismissals";
@@ -90,6 +96,10 @@ function ContinueWatchingCardView({ spoilerPrefs, ...props }: ContinueWatchingCa
           seriesTitle: props.sectionItem.series_title,
           seasonNumber: props.sectionItem.season_number,
           episodeNumber: props.sectionItem.episode_number,
+          airDateLabel: episodeAirDateLabel(
+            props.sectionItem.episode_labels,
+            props.sectionItem.air_date,
+          ),
           backdropIsStill: props.sectionItem.backdrop_is_episode_still,
           posterIsStill: props.sectionItem.poster_is_episode_still,
           backdropUrl: props.sectionItem.backdrop_url,
@@ -114,6 +124,7 @@ function ContinueWatchingCardView({ spoilerPrefs, ...props }: ContinueWatchingCa
           seriesTitle: props.detail.series_title,
           seasonNumber: props.detail.season_number,
           episodeNumber: props.detail.episode_number,
+          airDateLabel: episodeAirDateLabel(props.detail.episode_labels, props.detail.air_date),
           backdropIsStill: props.detail.backdrop_is_episode_still ?? false,
           posterIsStill: props.detail.poster_is_episode_still ?? props.detail.type === "episode",
           backdropUrl: props.detail.backdrop_url,
@@ -144,7 +155,12 @@ function ContinueWatchingCardView({ spoilerPrefs, ...props }: ContinueWatchingCa
   // is an internal page that loops back into the reader.
   const isMangaChapter = card.type === "ebook" && !!card.seriesId && !!card.seriesTitle;
   const headingIsSeries = (hasEpisodeMeta && !!card.seriesTitle) || isMangaChapter;
-  const heading = headingIsSeries ? card.seriesTitle : card.title;
+  const ownTitle = episodeOwnTitle(card.episodeNumber, card.title);
+  const heading = headingIsSeries
+    ? card.seriesTitle
+    : hasEpisodeMeta
+      ? episodeName(t, card.episodeNumber, card.title)
+      : card.title;
   const playTitle = heading ?? card.title ?? t("web.home.continueWatching.fallbackTitle");
   // The heading shows the series title for episodes, so it should navigate to
   // the series page; everything else heads to the item's own page.
@@ -158,18 +174,27 @@ function ContinueWatchingCardView({ spoilerPrefs, ...props }: ContinueWatchingCa
   const episodeNumbers = { season: card.seasonNumber, episode: card.episodeNumber };
   // The episode or chapter title is cut in its own box, in its own direction,
   // so an English title after Arabic words keeps its start.
-  const episodeTitle = card.title ? (
+  const episodeTitle = ownTitle ? (
     <span dir="auto" className="bidi-text max-w-max grow basis-[2.5em] truncate">
-      {card.title}
+      {ownTitle}
     </span>
   ) : null;
-  const episodeMeta = hasEpisodeMeta
-    ? card.seriesTitle && card.title
-      ? t("web.home.continueWatching.episodeLabelWithTitle", {
-          ...episodeNumbers,
-          title: episodeTitle,
-        })
-      : t("web.home.continueWatching.episodeLabel", episodeNumbers)
+  // Typed as ReactNode so Children.map below accepts the date-and-title array.
+  const episodeMeta: ReactNode = hasEpisodeMeta
+    ? card.airDateLabel
+      ? // A date-labeled series (sports): the game's date replaces its
+        // synthetic season and episode numbers. The parts are an array, not a
+        // fragment, because Children.map below doesn't look inside a fragment
+        // and the date would lose its own non-shrinking box.
+        ownTitle && card.seriesTitle
+        ? [`${card.airDateLabel}${AIR_DATE_TITLE_SEPARATOR}`, episodeTitle]
+        : card.airDateLabel
+      : card.seriesTitle && ownTitle
+        ? t("web.home.continueWatching.episodeLabelWithTitle", {
+            ...episodeNumbers,
+            title: episodeTitle,
+          })
+        : t("web.home.continueWatching.episodeLabel", episodeNumbers)
     : isMangaChapter
       ? episodeTitle
       : null;

@@ -65,6 +65,59 @@ type OwnerActor struct {
 // CheckOwnerTarget refuses actor acting on target when target is the Owner
 // and actor is not, or when target is another admin and actor is not the
 // Owner. Every account may act on itself.
+const ownershipLock = "silo:auth:ownership"
+
+// LockOwnershipShared takes the ownership lock in shared mode for the rest of
+// tx. A settings write that could turn the app key switch off takes it first,
+// before the settings lock.
+func LockOwnershipShared(ctx context.Context, tx pgx.Tx) error {
+	return lockOwnership(ctx, tx, true)
+}
+
+func lockOwnership(ctx context.Context, tx pgx.Tx, shared bool) error {
+	fn := "pg_advisory_xact_lock"
+	if shared {
+		fn = "pg_advisory_xact_lock_shared"
+	}
+	if _, err := tx.Exec(ctx, `SELECT `+fn+`(hashtextextended($1, 0))`, ownershipLock); err != nil {
+		return fmt.Errorf("locking ownership: %w", err)
+	}
+	return nil
+}
+
+func lockAdminActorAndTarget(ctx context.Context, tx pgx.Tx, actorID, userID int) error {
+	rows, err := tx.Query(ctx, `SELECT id, role, enabled, is_owner FROM users
+		WHERE id = ANY($1) ORDER BY id FOR UPDATE`, append([]int{actorID, userID}, auditmutation.ActorIDs(ctx)...))
+	if err != nil {
+		return err
+	}
+	var actor, target *models.User
+	for rows.Next() {
+		var user models.User
+		if err := rows.Scan(&user.ID, &user.Role, &user.Enabled, &user.IsOwner); err != nil {
+			rows.Close()
+			return err
+		}
+		if user.ID == actorID {
+			actor = &user
+		}
+		if user.ID == userID {
+			target = &user
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if target == nil {
+		return ErrNotFound
+	}
+	if actor == nil || actor.Role != models.RoleAdmin || !actor.Enabled {
+		return ErrAdminProtected
+	}
+	return CheckOwnerTarget(OwnerActor{ID: actor.ID, IsOwner: actor.IsOwner}, target)
+}
+
 func CheckOwnerTarget(actor OwnerActor, target *models.User) error {
 	if target == nil || target.ID == actor.ID {
 		return nil
@@ -344,7 +397,8 @@ func moveOwnership(ctx context.Context, tx pgx.Tx, fromID, toID int) error {
 	}
 	// The previous Owner may have created keys and a reset link on the
 	// account before handing it over; none of them may carry Owner authority.
-	return revokeCredentialsIssuedToNonAdmin(ctx, tx, toID)
+	_, err := revokeCredentialsIssuedToNonAdmin(ctx, tx, toID)
+	return err
 }
 
 // SetOwner makes the account username the Owner, for recovery from the

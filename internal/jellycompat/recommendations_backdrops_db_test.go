@@ -23,6 +23,12 @@ func TestRecommendationsListEveryBackdropDB(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM media_items WHERE content_id = $1`, movie)
 	})
 	jellyfin12Exec(t, pool, `INSERT INTO media_items (content_id, type, title, backdrop_path) VALUES ($1, 'movie', $1, 'local/movies/' || $1 || '/aa/backdrop/original.r.webp')`, movie)
+	var folder int
+	if err := pool.QueryRow(context.Background(), `INSERT INTO media_folders(type,name) VALUES('movie',$1) RETURNING id`, movie).Scan(&folder); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM media_folders WHERE id = $1`, folder) })
+	jellyfin12Exec(t, pool, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, movie, folder)
 	jellyfin12Exec(t, pool, `INSERT INTO media_item_backdrops (content_id, ordinal, path, source_path) VALUES
 		($1, 1, 'local/movies/' || $1 || '/bb-1/backdrop/original.r1.webp', 'file:///m/fanart-1.jpg'),
 		($1, 2, 'local/movies/' || $1 || '/cc-2/backdrop/original.r2.webp', 'file:///m/fanart-2.jpg')`, movie)

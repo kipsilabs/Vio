@@ -1087,7 +1087,7 @@ func (h *ItemsHandler) resolvePlayableTargets(ctx context.Context, v ItemViewer,
 	if h == nil || h.playableTargets == nil || len(inputs) == 0 {
 		return map[string]catalog.PlayableTarget{}
 	}
-	store, _, _ := h.viewerUserStore(ctx, v.ProfileID)
+	store, _, _ := h.viewerUserStore(ctx, v)
 	targets, err := h.playableTargets.ResolveTargets(ctx, catalog.PlayableTargetQuery{
 		UserID:        apimw.GetUserID(ctx),
 		ProfileID:     v.ProfileID,
@@ -1429,7 +1429,7 @@ func listEpisodeCardMetadata(
 }
 
 func (h *ItemsHandler) listItemUserStates(ctx context.Context, v ItemViewer, items []*models.MediaItem) map[string]*itemUserStateResponse {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return map[string]*itemUserStateResponse{}
 	}
@@ -2289,7 +2289,7 @@ func stringPtrOrNil(v string) *string {
 // listLeafUserData batch-fetches watch progress for the given content IDs in a
 // single query; the result only holds entries for items with progress rows.
 func (h *ItemsHandler) listLeafUserData(ctx context.Context, v ItemViewer, contentIDs []string) map[string]*catalog.SeasonUserData {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok || len(contentIDs) == 0 {
 		return nil
 	}
@@ -2367,12 +2367,27 @@ func applyEffectiveEditionPreference(userData *catalog.SeasonUserData, target **
 	}
 }
 
+func projectEditionPreference(aliases catalog.EditionAliases, userData *catalog.SeasonUserData, effective **string) {
+	if userData != nil && userData.LastEditionKey != nil {
+		key := *userData.LastEditionKey
+		if grouped := aliases.Key(key); grouped != key {
+			userData.LastEditionKey = new(grouped)
+		}
+	}
+	if *effective != nil {
+		key := **effective
+		if grouped := aliases.Key(key); grouped != key {
+			*effective = new(grouped)
+		}
+	}
+}
+
 func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, episodes []*models.Episode) *catalog.SeasonUserData {
 	if len(episodes) == 0 {
 		return nil
 	}
 
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil
 	}
@@ -2388,7 +2403,7 @@ func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, e
 // watch state in SQL (the Postgres backend). Other stores fold per-episode
 // progress instead.
 func (h *ItemsHandler) episodeRollupStore(ctx context.Context, v ItemViewer) (userstore.SeriesEpisodeRollupStore, bool) {
-	store, _, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, _, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil, false
 	}
@@ -2477,7 +2492,7 @@ func (h *ItemsHandler) seriesSeasonRollups(ctx context.Context, v ItemViewer, se
 }
 
 func (h *ItemsHandler) progressMapForEpisodes(ctx context.Context, v ItemViewer, episodes []*models.Episode) (map[string]userstore.WatchProgress, bool) {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil, false
 	}
@@ -2547,9 +2562,9 @@ func requestProfileID(r *http.Request) string {
 }
 
 // viewerUserStore resolves a declared profile against the authenticated account.
-func (h *ItemsHandler) viewerUserStore(ctx context.Context, profileID string) (userstore.UserStore, string, bool) {
-	store, ok := h.userStoreFor(ctx, apimw.GetUserID(ctx), profileID)
-	return store, profileID, ok
+func (h *ItemsHandler) viewerUserStore(ctx context.Context, v ItemViewer) (userstore.UserStore, string, bool) {
+	store, ok := h.userStoreFor(ctx, v.accountID(ctx), v.ProfileID)
+	return store, v.ProfileID, ok
 }
 
 func (h *ItemsHandler) userStoreForRequest(r *http.Request) (userstore.UserStore, string, bool) {
@@ -2782,6 +2797,35 @@ func (h *ItemsHandler) ContextAccessFilter(ctx context.Context, opts AccessFilte
 type ItemViewer struct {
 	Access    catalog.AccessFilter
 	ProfileID string
+	// UserID is the account whose view the read answers when it is not the
+	// caller's own: an administrator reading one profile of another account
+	// sets it, with Access built from that profile's scope. Watch state,
+	// marks, ratings and file-path visibility then come from that account,
+	// never from the identity on the context. Zero answers for the caller.
+	UserID int
+	// IncludeCardAvailability runs the season/series presence lookup for
+	// poster badges. Only /api/v2 sets it, and only for a profile that draws
+	// the availability badge (access.Scope.CardAvailability): Availability is
+	// json:"-" on the frozen v1 card and season shapes, and nobody else shows
+	// the counts, so neither pays for the aggregation.
+	IncludeCardAvailability bool
+	// SkipWatchlistPromotion keeps the read from moving the profile's
+	// watchlist title entries onto its library watchlist, which item detail
+	// and a watchlist-source browse otherwise do first. An administrator
+	// reading another account's profile sets it, since a read must not
+	// change the profile's watchlist; in_watchlist and the watchlist source
+	// then report the stored library watchlist only. Browse carries it onto
+	// the catalog request (catalog.CatalogRequest.SkipWatchlistPromotion).
+	SkipWatchlistPromotion bool
+}
+
+// accountID is the account whose per-viewer state the read reports: UserID
+// when set, otherwise the authenticated account.
+func (v ItemViewer) accountID(ctx context.Context) int {
+	if v.UserID != 0 {
+		return v.UserID
+	}
+	return apimw.GetUserID(ctx)
 }
 
 // viewerFromRequest pairs an already-resolved access filter with the

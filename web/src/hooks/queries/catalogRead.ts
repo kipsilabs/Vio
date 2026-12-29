@@ -7,6 +7,7 @@ import type {
   FileVersion,
   ItemDetail,
   MangaSeriesFiles,
+  Season,
   SeasonDetailResponse,
   SeasonsResponse,
 } from "@/api/types";
@@ -296,26 +297,47 @@ export function usePrefetchCatalogItemDetail(libraryId?: number) {
  * so opening it from a series page renders without a request waterfall.
  * Prefetches are no-ops while the cached data is fresh.
  */
-export function usePrefetchCatalogSeason(libraryId?: number) {
+export function usePrefetchCatalogSeason(
+  seriesIdOrLibraryId?: string | number,
+  libraryIdArg?: number,
+): ((season: Season) => Promise<unknown>) & ((seasonId: string) => Promise<unknown>) {
   const queryClient = useQueryClient();
+  const bySeries = typeof seriesIdOrLibraryId === "string";
+  const seriesId = bySeries ? seriesIdOrLibraryId : undefined;
+  const libraryId = bySeries ? libraryIdArg : (seriesIdOrLibraryId as number | undefined);
   return useCallback(
-    (seasonId: string) =>
-      Promise.all([
+    (seasonOrId: Season | string) => {
+      const season: Season =
+        typeof seasonOrId === "string" ? ({ content_id: seasonOrId } as Season) : seasonOrId;
+      if (seriesId) {
+        return queryClient.prefetchQuery({
+          queryKey: catalogKeys.seasonEpisodes(seriesId, season.season_number, libraryId),
+          queryFn: ({ signal }) =>
+            fetchCatalogSeasonEpisodes(seriesId, season.season_number, libraryId, { signal }),
+        });
+      }
+      const seasonId = season.content_id;
+      return Promise.all([
         prefetchCatalogItemDetail(queryClient, seasonId, libraryId),
         queryClient.prefetchQuery({
           queryKey: catalogKeys.itemEpisodes(seasonId, libraryId),
           queryFn: ({ signal }) => fetchCatalogItemEpisodes(seasonId, libraryId, { signal }),
         }),
-      ]),
-    [queryClient, libraryId],
+      ]);
+    },
+    [queryClient, seriesId, libraryId],
   );
 }
 
-export function useCatalogSeriesSeasons(seriesId: string | undefined, libraryId?: number) {
+export function useCatalogSeriesSeasons(
+  seriesId: string | undefined,
+  libraryId?: number,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   return useQuery({
     queryKey: catalogKeys.seriesSeasons(seriesId!, libraryId),
     queryFn: ({ signal }) => fetchCatalogSeriesSeasons(seriesId!, libraryId, { signal }),
-    enabled: !!seriesId,
+    enabled: enabled && !!seriesId,
   });
 }
 
@@ -344,3 +366,29 @@ export function useCatalogSeasonEpisodes(
     enabled: !!seriesId && seasonNum >= 0,
   });
 }
+/** Whether the server lists a season's episodes that have no file (getUnavailableEpisodesCapability). */
+export async function fetchUnavailableEpisodesAvailable(options?: ReadOptions): Promise<boolean> {
+  const capability = await v2("GET /api/v2/capabilities/unavailable-episodes", {
+    signal: signalOf(options),
+  });
+  return capability.state === "available";
+}
+
+/**
+ * Whether the server lists unavailable episodes and answers season request
+ * states. Reads the capability only while enabled, and answers no while the
+ * last read failed.
+ */
+export function useUnavailableEpisodesAvailable(enabled: boolean): boolean {
+  const capability = useQuery({
+    queryKey: catalogKeys.unavailableEpisodesCapability(),
+    queryFn: ({ signal }) => fetchUnavailableEpisodesAvailable({ signal }),
+    refetchOnWindowFocus: "always",
+    staleTime: 60 * 1000,
+    enabled,
+  });
+  // TanStack keeps the cached answer when a refresh fails; the server may
+  // have changed since, so a failed read counts as no.
+  return enabled && !capability.isError && capability.data === true;
+}
+

@@ -8,16 +8,17 @@ import (
 
 func baseItem() *models.MediaItem {
 	return &models.MediaItem{
-		ContentID:         "c1",
-		Title:             "Base Title",
-		SortTitle:         "Base Title, The",
-		Overview:          "Base overview.",
-		Tagline:           "Base tagline.",
-		PosterPath:        "posters/base.jpg",
-		PosterThumbhash:   "hash-poster",
-		BackdropPath:      "backdrops/base.jpg",
-		BackdropThumbhash: "hash-backdrop",
-		LogoPath:          "logos/base.png",
+		ContentID:               "c1",
+		Title:                   "Base Title",
+		SortTitle:               "Base Title, The",
+		Overview:                "Base overview.",
+		Tagline:                 "Base tagline.",
+		PosterPath:              "posters/base.jpg",
+		PosterThumbhash:         "hash-poster",
+		BackdropPath:            "backdrops/base.jpg",
+		BackdropThumbhash:       "hash-backdrop",
+		LogoPath:                "logos/base.png",
+		DefaultMetadataLanguage: "en",
 	}
 }
 
@@ -25,6 +26,7 @@ func TestApplyItemLocalizationKeepsManuallySelectedArtwork(t *testing.T) {
 	item := baseItem()
 	item.LockedFields = []int{fieldImagesLocked}
 	loc := &models.MediaItemLocalization{
+		Language:           "fr",
 		Title:              "Titre",
 		PosterPath:         "posters/fr.jpg",
 		BackdropPath:       "backdrops/fr.jpg",
@@ -46,8 +48,8 @@ func TestApplyItemLocalizationKeepsManuallySelectedArtwork(t *testing.T) {
 }
 
 func TestApplySeasonLocalizationKeepsManuallySelectedPoster(t *testing.T) {
-	season := &models.Season{ContentID: "s1", Title: "Season 1", PosterPath: "manual.jpg", PosterSourcePath: "manual-source", PosterThumbhash: "manual-hash"}
-	loc := &models.SeasonLocalization{Title: "Saison 1", PosterPath: "provider.jpg", PosterSourcePath: "provider-source", PosterThumbhash: "provider-hash"}
+	season := &models.Season{ContentID: "s1", Title: "Season 1", PosterPath: "manual.jpg", PosterSourcePath: "manual-source", PosterThumbhash: "manual-hash", DefaultMetadataLanguage: "en"}
+	loc := &models.SeasonLocalization{Language: "fr", Title: "Saison 1", PosterPath: "provider.jpg", PosterSourcePath: "provider-source", PosterThumbhash: "provider-hash"}
 	got := applySeasonLocalization(season, loc, true)
 	if got.Title != "Saison 1" {
 		t.Errorf("localized title lost: %q", got.Title)
@@ -75,18 +77,61 @@ func TestSeasonEpisodeLocalizationRespectsLocks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			episode := applyEpisodeLocalization(
-				&models.Episode{Title: "Edited", Overview: "Edited overview", LockedFields: tc.locks},
-				&models.EpisodeLocalization{Title: "Titre", Overview: "Résumé", OverviewSource: tc.source},
+				&models.Episode{Title: "Edited", Overview: "Edited overview", LockedFields: tc.locks, DefaultMetadataLanguage: "en"},
+				&models.EpisodeLocalization{Language: "fr", Title: "Titre", Overview: "Résumé", OverviewSource: tc.source},
 			)
 			if episode.Title != tc.wantTitle || episode.Overview != tc.wantOverview {
 				t.Errorf("episode = %q, %q, want %q, %q", episode.Title, episode.Overview, tc.wantTitle, tc.wantOverview)
 			}
 			season := applySeasonLocalization(
-				&models.Season{Title: "Edited", Overview: "Edited overview", LockedFields: tc.locks},
-				&models.SeasonLocalization{Title: "Titre", Overview: "Résumé", OverviewSource: tc.source}, false,
+				&models.Season{Title: "Edited", Overview: "Edited overview", LockedFields: tc.locks, DefaultMetadataLanguage: "en"},
+				&models.SeasonLocalization{Language: "fr", Title: "Titre", Overview: "Résumé", OverviewSource: tc.source}, false,
 			)
 			if season.Title != tc.wantTitle || season.Overview != tc.wantOverview {
 				t.Errorf("season = %q, %q, want %q, %q", season.Title, season.Overview, tc.wantTitle, tc.wantOverview)
+			}
+		})
+	}
+}
+
+// A row and its description can be in different languages. The localized
+// description replaces one in another language, a provider's also one in the
+// same language on another language's row, and the row's own title and artwork
+// give way only to another language's.
+func TestLocalizationFollowsTheLanguageOfEachText(t *testing.T) {
+	for _, tc := range []struct {
+		name, row, overview, source string
+		wantTitle, wantOverview     string
+	}{
+		{"fallback text on the viewer's row", "sk", "en", models.LocalizationSourceAI, "Base", "Localized"},
+		{"the row's own text", "sk", "", models.LocalizationSourceProvider, "Base", "Base"},
+		{"another language's row", "en", "", models.LocalizationSourceAI, "Localized", "Localized"},
+		{"viewer's text on another row, machine translation", "de", "sk", models.LocalizationSourceAI, "Localized", "Base"},
+		{"viewer's text on another row, provider", "de", "sk", models.LocalizationSourceProvider, "Localized", "Localized"},
+		{"unknown language", "", "", models.LocalizationSourceAI, "Localized", "Localized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := applyItemLocalization(
+				&models.MediaItem{Title: "Base", PosterPath: "Base", Overview: "Base", Tagline: "Base", DefaultMetadataLanguage: tc.row, OverviewLanguage: tc.overview, TaglineLanguage: tc.overview},
+				&models.MediaItemLocalization{Language: "sk", Title: "Localized", PosterPath: "Localized", Overview: "Localized", Tagline: "Localized", OverviewSource: tc.source, TaglineSource: tc.source},
+			)
+			season := applySeasonLocalization(
+				&models.Season{Title: "Base", PosterPath: "Base", Overview: "Base", DefaultMetadataLanguage: tc.row, OverviewLanguage: tc.overview},
+				&models.SeasonLocalization{Language: "sk", Title: "Localized", PosterPath: "Localized", Overview: "Localized", OverviewSource: tc.source}, false,
+			)
+			episode := applyEpisodeLocalization(
+				&models.Episode{Title: "Base", Overview: "Base", DefaultMetadataLanguage: tc.row, OverviewLanguage: tc.overview},
+				&models.EpisodeLocalization{Language: "sk", Title: "Localized", Overview: "Localized", OverviewSource: tc.source},
+			)
+			for field, got := range map[string][2]string{
+				"item title": {item.Title, tc.wantTitle}, "item poster": {item.PosterPath, tc.wantTitle},
+				"item overview": {item.Overview, tc.wantOverview}, "item tagline": {item.Tagline, tc.wantOverview},
+				"season title": {season.Title, tc.wantTitle}, "season poster": {season.PosterPath, tc.wantTitle}, "season overview": {season.Overview, tc.wantOverview},
+				"episode title": {episode.Title, tc.wantTitle}, "episode overview": {episode.Overview, tc.wantOverview},
+			} {
+				if got[0] != got[1] {
+					t.Errorf("%s = %q, want %q", field, got[0], got[1])
+				}
 			}
 		})
 	}

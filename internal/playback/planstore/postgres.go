@@ -170,16 +170,21 @@ func (s *Postgres) GetAttemptIdentityByPlaybackAttemptID(ctx context.Context, at
 	return s.getAttemptIdentity(ctx, "playback_attempt_id = $1", attemptID)
 }
 
-// getAttemptIdentity fetches only the ownership columns; route-event
-// authorization runs per event and must not pay for the plan JSONB decode.
+// attemptIdentityColumns are the ownership columns the identity reads select;
+// route-event authorization runs per event and must not pay for the plan JSONB
+// decode.
+const attemptIdentityColumns = `playback_attempt_id, COALESCE(session_id::text, ''), user_id, profile_id, stopped_at IS NOT NULL,
+		       COALESCE(stop_receipt->>'stop_id', ''), COALESCE(normalized_request->'client_features', '[]'::jsonb), login_session_id`
+
+// getAttemptIdentity fetches only the ownership columns.
 func (s *Postgres) getAttemptIdentity(ctx context.Context, predicate string, value any) (*playback.AttemptIdentityV3, error) {
 	var identity playback.AttemptIdentityV3
 	err := s.db.QueryRow(ctx, `
-		SELECT playback_attempt_id, COALESCE(session_id::text, ''), user_id, profile_id, login_session_id
+		SELECT `+attemptIdentityColumns+`
 		FROM playback_v3_attempts
 		WHERE `+predicate+` AND expires_at > NOW()`, value).Scan(
-		&identity.PlaybackAttemptID, &identity.SessionID, &identity.UserID, &identity.ProfileID,
-		&identity.LoginSessionID,
+		&identity.PlaybackAttemptID, &identity.SessionID, &identity.UserID, &identity.ProfileID, &identity.Stopped,
+		&identity.StopID, &identity.ClientFeatures, &identity.LoginSessionID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, playback.ErrSessionNotFound
@@ -218,6 +223,9 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 		return nil, err
 	}
 	if record.LastSample, err = decodeProgressSample(sampleJSON); err != nil {
+		return nil, err
+	}
+	if record.PauseSequence, err = decodePauseSequence(sampleJSON); err != nil {
 		return nil, err
 	}
 	if len(desiredJSON) > 0 {
@@ -734,10 +742,17 @@ func (s *Postgres) ApplyProgress(ctx context.Context, sessionID string, sample p
 		return playback.ProgressReceiptV3{}, err
 	}
 	if result.RowsAffected() == 1 {
-		receipt := playback.ProgressReceiptV3{Outcome: playback.ProgressAppliedV3, Accepted: &sample}
+		var wasPaused bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((last_sample->>'is_paused')::boolean, FALSE) FROM playback_v3_attempts WHERE session_id = $1::uuid`, sessionID).Scan(&wasPaused); err != nil {
+			return playback.ProgressReceiptV3{}, err
+		}
+		receipt := playback.ProgressReceiptV3{Outcome: playback.ProgressAppliedV3, Accepted: &sample, PauseChanged: sample.IsPaused != wasPaused}
 		if err := tx.QueryRow(ctx, `
 			UPDATE playback_v3_attempts
-			SET last_sequence = $2, last_sample = $3::jsonb || jsonb_build_object('accepted_at', clock_timestamp()), updated_at = NOW()
+			SET last_sequence = $2, last_sample = $3::jsonb || jsonb_build_object('accepted_at', clock_timestamp(),
+				'pause_sequence', CASE
+				WHEN ($3::jsonb->>'is_paused')::boolean = COALESCE((last_sample->>'is_paused')::boolean, FALSE)
+				THEN COALESCE(last_sample->'pause_sequence', '0'::jsonb) ELSE $3::jsonb->'sequence' END), updated_at = NOW()
 			WHERE session_id = $1::uuid
 			RETURNING (last_sample->>'accepted_at')::timestamptz`, sessionID, sample.Sequence, sampleJSON).Scan(&receipt.AcceptedAt); err != nil {
 			return playback.ProgressReceiptV3{}, err

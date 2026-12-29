@@ -23,7 +23,7 @@ func (h *SettingValuesHandler) ListAdminAccountSettings(ctx context.Context, use
 	if !ok {
 		return nil, false, apiError(501, "capability_unsupported", "Administrator settings pagination is unavailable")
 	}
-	rows, more, pageErr := pager.ListAdminSettingValuesPage(ctx, after, limit)
+	rows, more, pageErr := pager.ListAdminSettingValuesPage(ctx, userstore.AdminSettingValueFilter{}, after, limit)
 	if pageErr != nil {
 		return nil, false, pageErr
 	}

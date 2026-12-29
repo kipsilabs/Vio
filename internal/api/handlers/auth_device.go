@@ -237,6 +237,10 @@ type DeviceLoginPollView struct {
 
 // TokenPairView is the credential response shape login, setup, signup and
 // device poll share: the token pair plus the account it authenticates.
+// ActingAsAccountDetail answers an administrator acting as the account
+// where only the account's own sign-in may act.
+const ActingAsAccountDetail = "An administrator acting as this account can't do that; only the account's own sign-in can."
+
 type TokenPairView struct {
 	AccessToken  string
 	RefreshToken string

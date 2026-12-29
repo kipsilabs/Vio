@@ -20,14 +20,22 @@ const MaxEpisodeSpan = 10
 
 // spannedEpisodeJoinSQL joins episodes "covered" to the present multi-episode
 // files "mf" spanning it, linked to an earlier episode "first" of its season.
-var spannedEpisodeJoinSQL = fmt.Sprintf(`
+var spannedEpisodeJoinSQL = spannedEpisodeJoin("AND mf.missing_since IS NULL")
+
+// spannedEpisodeJoin joins episodes "covered" to the present multi-episode
+// files "mf" spanning it, with fileCondition (an SQL condition on media_files
+// mf starting with AND) in place of the presence check. Fork-shaped: plain
+// season/episode numbers, as spannedEpisodeJoinSQL has always read here.
+func spannedEpisodeJoin(fileCondition string) string {
+	return fmt.Sprintf(`
 	JOIN episodes first ON first.series_id = covered.series_id
 	     AND first.season_number = covered.season_number
 	     AND first.episode_number BETWEEN covered.episode_number - %d AND covered.episode_number - 1
 	JOIN media_files mf ON mf.episode_id = first.content_id
-	     AND mf.missing_since IS NULL
+	     %s
 	     AND mf.multi_episode_end > mf.multi_episode_start
-	     AND covered.episode_number BETWEEN mf.multi_episode_start AND mf.multi_episode_end`, MaxEpisodeSpan)
+	     AND covered.episode_number BETWEEN mf.multi_episode_start AND mf.multi_episode_end`, MaxEpisodeSpan, fileCondition)
+}
 
 // ServedEpisodeFilesSQL selects (episode_id, media_file_id) for every present
 // file serving an episode in $1::text[]: a file linked to it, or a

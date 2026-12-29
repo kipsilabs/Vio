@@ -40,6 +40,10 @@ const (
 	// requests approved for that profile through one identity are still
 	// retained and the two lock them in opposite orders.
 	knownGap = "known gap: several requests, no identity lock"
+	// Ends app-key sessions across accounts, locking the sessions in id
+	// order and never taking an identity: an uninstall may wait on those
+	// sessions, but the sweep waits on nothing the uninstall holds.
+	sessionsInOrder = "sessions locked in id order, no identities taken"
 )
 
 // signInRowWriters is every statement outside tests that writes
@@ -68,18 +72,24 @@ var signInRowWriters = map[string]string{
 	"internal/auth/device_login.go:Approve":                                    identitiesFirst,
 	"internal/auth/device_login.go:approveForProfile":                          identitiesFirst,
 	"internal/auth/device_login.go:poll":                                       identitiesFirst,
+	"internal/auth/device_login_preapproval.go:Preapprove":                     identitiesFirst,
+	"internal/auth/device_login_preapproval.go:preapprovedSession":             identitiesFirst,
+	"internal/auth/app_key_repository.go:revokeAccountKeysTx":                  identitiesFirst,
+	"internal/auth/app_key_repository.go:revokeIdentityKeysTx":                 identitiesFirst,
+	"internal/auth/app_key_repository.go:endDeviceKeySessions":                 identitiesFirst,
 
-	"internal/auth/session.go:createWithQuerier":                 oneRow,
-	"internal/auth/device_login.go:markOpened":                   oneRow,
-	"internal/auth/device_login.go:Cancel":                       oneRow,
-	"internal/auth/device_login.go:Deny":                         oneRow,
-	"internal/auth/device_login.go:withdrawQuickConnectApproval": oneRow,
-	"internal/auth/device_login.go:create":                       oneRow,
-	"internal/auth/device_login.go:createWithFreshCodes":         oneRow,
-	"internal/auth/session.go:Revoke":                            oneRow,
-	"internal/auth/session.go:revokeChecked":                     oneRow,
-	"internal/auth/session.go:UpdateLastSeen":                    oneRow,
-	"internal/auth/session.go:ExtendExpiresAt":                   oneRow,
+	"internal/auth/session.go:createWithQuerier":                    oneRow,
+	"internal/auth/device_login.go:markOpened":                      oneRow,
+	"internal/auth/device_login.go:Cancel":                          oneRow,
+	"internal/auth/device_login.go:Deny":                            oneRow,
+	"internal/auth/device_login.go:withdrawQuickConnectApproval":    oneRow,
+	"internal/auth/device_login.go:create":                          oneRow,
+	"internal/auth/device_login.go:createWithFreshCodes":            oneRow,
+	"internal/auth/device_login_preapproval.go:revokePreapprovalTx": oneRow,
+	"internal/auth/session.go:Revoke":                               oneRow,
+	"internal/auth/session.go:revokeChecked":                        oneRow,
+	"internal/auth/session.go:UpdateLastSeen":                       oneRow,
+	"internal/auth/session.go:ExtendExpiresAt":                      oneRow,
 
 	// Only sessions without an identity change. The target identity is
 	// either newly inserted or locked FOR SHARE when break-glass ends.
@@ -90,7 +100,8 @@ var signInRowWriters = map[string]string{
 	"internal/auth/session.go:DeleteExpired":      neverWaits,
 	"internal/auth/device_login.go:DeleteExpired": neverWaits,
 
-	"internal/auth/repository.go:Delete":                          newAccount,
+	"internal/auth/user_delete.go:Delete":                         newAccount,
+	"internal/auth/app_key_switch.go:endKeySessionsTx":            sessionsInOrder,
 	"internal/auth/session.go:RevokeAllByUser":                    unused,
 	"internal/auth/session.go:RevokeAllByImpersonator":            unused,
 	"internal/userstore/pgstore/profiles.go:DeleteProfileAudited": knownGap,

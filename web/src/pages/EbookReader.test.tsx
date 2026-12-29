@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, useEffect, useImperativeHandle, forwardRef } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -275,11 +276,11 @@ describe("EbookReader", () => {
   async function openReader(entry = "/reader/ebook/ebook-1") {
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={[entry]}>
+        <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[entry]}>
           <Routes>
             <Route path="/reader/ebook/:contentId" element={<EbookReader />} />
           </Routes>
-        </MemoryRouter>,
+        </MemoryRouter></QueryClientProvider>,
       );
     });
   }
@@ -359,7 +360,7 @@ describe("EbookReader", () => {
     const backTo = encodeURIComponent("/item/manga-series-1?libraryId=7");
     await act(async () => {
       root.render(
-        <MemoryRouter
+        <QueryClientProvider client={new QueryClient()}><MemoryRouter
           initialEntries={["/came-from-here", `/reader/ebook/ebook-1?libraryId=7&backTo=${backTo}`]}
           initialIndex={1}
         >
@@ -368,7 +369,7 @@ describe("EbookReader", () => {
             <Route path="/item/:contentId" element={<div data-testid="pushed-series-page" />} />
             <Route path="/reader/ebook/:contentId" element={<EbookReader />} />
           </Routes>
-        </MemoryRouter>,
+        </MemoryRouter></QueryClientProvider>,
       );
     });
 
@@ -387,7 +388,7 @@ describe("EbookReader", () => {
     const backTo = encodeURIComponent("/item/manga-series-1?libraryId=7");
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={[`/reader/ebook/ebook-1?libraryId=7&backTo=${backTo}`]}>
+        <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[`/reader/ebook/ebook-1?libraryId=7&backTo=${backTo}`]}>
           <Routes>
             <Route
               path="/item/:contentId"
@@ -399,7 +400,7 @@ describe("EbookReader", () => {
             />
             <Route path="/reader/ebook/:contentId" element={<EbookReader />} />
           </Routes>
-        </MemoryRouter>,
+        </MemoryRouter></QueryClientProvider>,
       );
     });
 
@@ -461,7 +462,7 @@ describe("EbookReader", () => {
 
       await act(async () => {
         root.render(
-          <MemoryRouter
+          <QueryClientProvider client={new QueryClient()}><MemoryRouter
             initialEntries={[
               "/item/manga-series-1?libraryId=7",
               `/reader/ebook/chapter-1?libraryId=7&backTo=${backTo}`,
@@ -472,7 +473,7 @@ describe("EbookReader", () => {
               <Route path="/item/:contentId" element={<div data-testid="series-page" />} />
               <Route path="/reader/ebook/:contentId" element={<EbookReader />} />
             </Routes>
-          </MemoryRouter>,
+          </MemoryRouter></QueryClientProvider>,
         );
       });
 

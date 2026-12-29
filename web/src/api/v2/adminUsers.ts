@@ -1,4 +1,7 @@
 import type { ProfileRequestContextSnapshot } from "@/api/client";
+import type { AdminSignInLink as AdminSignInLinkType } from "@/api/types";
+
+export type AdminSignInLink = AdminSignInLinkType;
 import type {
   AdminPolicyDefaultLayer,
   AdminPolicyDefaults,
@@ -52,6 +55,10 @@ export function adminUserFromV2(user: AdminUserV2): AdminUser {
     access_group_id: user.access_group_id === null ? null : numericID(user.access_group_id),
     max_playback_quality: user.max_playback_quality,
     max_streams: user.max_streams,
+    conditional_live_streams: user.conditional_live_streams,
+    reserved_live_streams: user.reserved_live_streams,
+    live_stream_priority: user.live_stream_priority,
+    local_password_allowed: user.password_login,
     max_transcodes: user.max_transcodes,
     max_remote_stream_bitrate_kbps: user.max_remote_stream_bitrate_kbps,
     max_local_stream_bitrate_kbps: user.max_local_stream_bitrate_kbps,
@@ -72,6 +79,7 @@ export function adminUserFromV2(user: AdminUserV2): AdminUser {
           : user.effective_policy.library_ids.map(numericID),
       max_playback_quality: user.effective_policy.max_playback_quality,
       max_streams: user.effective_policy.max_streams,
+      conditional_live_streams: user.effective_policy.conditional_live_streams,
       max_transcodes: user.effective_policy.max_transcodes,
       max_remote_stream_bitrate_kbps: user.effective_policy.max_remote_stream_bitrate_kbps,
       max_local_stream_bitrate_kbps: user.effective_policy.max_local_stream_bitrate_kbps,
@@ -246,6 +254,22 @@ export async function issueAdminPasswordReset(
   requireAdminUserAuthority(profileContext);
   return result;
 }
+export async function createAdminSignInLink(
+  id: number,
+  sendEmail: boolean,
+  profileContext = captureAdminUserAuthority(),
+): Promise<AdminSignInLink> {
+  requireAdminUserAuthority(profileContext);
+  const result = await v2("POST /api/v2/admin/users/{user_id}/sign-in-links", {
+    path: { user_id: String(id) },
+    body: { send_email: sendEmail },
+    profileContext,
+    retryAuthentication: false,
+  });
+  requireAdminUserAuthority(profileContext);
+  return result;
+}
+
 export async function getAdminUserCapabilities(profileContext = captureAdminUserAuthority()) {
   requireAdminUserAuthority(profileContext);
   const result = await v2("GET /api/v2/admin/users/capabilities", { profileContext });
@@ -258,6 +282,7 @@ function policyDefaultLayer(layer: PolicyDefaultLayerV2): AdminPolicyDefaultLaye
   return {
     ...layer,
     library_ids: layer.library_ids === null ? null : layer.library_ids.map(numericID),
+    conditional_live_streams: layer.conditional_live_streams ?? null,
   };
 }
 /** The server's built-in policy for admins and for regular accounts with no group. */

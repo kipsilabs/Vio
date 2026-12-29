@@ -46,6 +46,33 @@ type loginSessionValidator interface {
 	ActiveSession(ctx context.Context, sessionID string, userID int) (auth.SessionAuthority, bool, error)
 }
 
+// grantLogin is what authorized a /stream/v3 request: the login session, and
+// the relay proof its grant carries. The serve paths the grant routes share
+// with the token routes read it from the request context to bind their
+// response to the login (see watchOpenStream) and to relay under the grant.
+type grantLogin struct {
+	userID    int
+	sessionID string
+	// relayProof is AuthorizedGrant's.
+	relayProof string
+}
+
+type grantLoginKey struct{}
+
+// withGrantLogin returns r carrying the login session and relay proof of the
+// grant that authorizeGrant accepted.
+func withGrantLogin(r *http.Request, grant *AuthorizedGrant) *http.Request {
+	login := grantLogin{userID: grant.UserID, sessionID: grant.LoginSessionID, relayProof: grant.RelayProof}
+	return r.WithContext(context.WithValue(r.Context(), grantLoginKey{}, login))
+}
+
+// grantLoginFrom returns what authorized the /stream/v3 request ctx belongs
+// to, and false on a token route.
+func grantLoginFrom(ctx context.Context) (grantLogin, bool) {
+	login, ok := ctx.Value(grantLoginKey{}).(grantLogin)
+	return login, ok
+}
+
 // grantErrorResponse mirrors the API's error body so a client sees one error
 // shape whichever origin served it.
 type grantErrorResponse struct {
@@ -59,6 +86,51 @@ func writeGrantError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(grantErrorResponse{Error: code, Message: message})
 }
 
+// authorizeGrantViaAuthorizer resolves a /stream/v3 request through the
+// installed GrantAuthorizer: the authorizer decides the token, the live
+// login session, ownership and deny markers; this proxy then holds the
+// recipe to the egress the playback plan bound, which only it can check
+// against its own row. The grant names the login session a serve path
+// binds its response to.
+func (s *Server) authorizeGrantViaAuthorizer(w http.ResponseWriter, r *http.Request) (*playback.RecipeCard, *http.Request, bool) {
+	sessionID := chi.URLParam(r, "session_id")
+	if sessionID == "" {
+		writeGrantError(w, http.StatusBadRequest, "bad_request", "Session ID is required")
+		return nil, r, false
+	}
+	token := grantBearerToken(r)
+	if token == "" {
+		writeGrantError(w, http.StatusUnauthorized, "unauthorized", "Missing or malformed authorization header")
+		return nil, r, false
+	}
+	grant, refusal := s.grantAuthorizer.AuthorizeGrant(r.Context(), sessionID, token)
+	if refusal != nil || grant == nil {
+		if refusal == nil {
+			// An authorizer that answers neither has not decided.
+			refusal = &GrantRefusal{Status: http.StatusServiceUnavailable, Code: "service_unavailable", Message: "This node cannot serve header-authenticated media"}
+		}
+		if refusal.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter))
+		}
+		writeGrantError(w, refusal.Status, refusal.Code, refusal.Message)
+		return nil, r, false
+	}
+	card := &grant.Card
+	nodeID, nodeIDKnown := s.currentNodeRowID()
+	if status := proxyEgressStatusV3(
+		card.RoutingWorkload, card.RoutingExecution, card.RoutingEgress,
+		card.RoutingEgressNodeID, nodeID, nodeIDKnown,
+	); status != 0 {
+		if status == http.StatusConflict {
+			writeGrantError(w, status, "playback_route_unbound", "Request a new playback plan before serving media")
+		} else {
+			writeGrantError(w, status, "routing_policy_unsatisfied", "The media request does not match the route bound by the playback plan")
+		}
+		return nil, r, false
+	}
+	return card, withGrantLogin(r, grant), true
+}
+
 // authorizeGrant resolves a /stream/v3 request to the recipe it may serve.
 //
 // It deliberately accepts only a bearer access token in the Authorization
@@ -67,15 +139,20 @@ func writeGrantError(w http.ResponseWriter, status int, code, message string) {
 // enforcement lives on the API). The JWT is verified against the watcher's
 // CURRENT secret, so a rotated secret invalidates in-flight streams here the
 // same way it does on the token routes.
-func (s *Server) authorizeGrant(w http.ResponseWriter, r *http.Request) (*playback.RecipeCard, bool) {
+func (s *Server) authorizeGrant(w http.ResponseWriter, r *http.Request) (*playback.RecipeCard, *http.Request, bool) {
+	// A proxy node started from its core's authorizer (corebackend) decides
+	// grants there; the integrated proxy keeps the Postgres-path below.
+	if s.grantAuthorizer != nil {
+		return s.authorizeGrantViaAuthorizer(w, r)
+	}
 	if s.grants == nil || s.loginSessions == nil {
 		writeGrantError(w, http.StatusServiceUnavailable, "service_unavailable", "This node cannot serve header-authenticated media")
-		return nil, false
+		return nil, r, false
 	}
 	sessionID := chi.URLParam(r, "session_id")
 	if sessionID == "" {
 		writeGrantError(w, http.StatusBadRequest, "bad_request", "Session ID is required")
-		return nil, false
+		return nil, r, false
 	}
 
 	cfg := s.watcher.Config()
@@ -86,12 +163,12 @@ func (s *Server) authorizeGrant(w http.ResponseWriter, r *http.Request) (*playba
 	token := grantBearerToken(r)
 	if token == "" || secret == "" {
 		writeGrantError(w, http.StatusUnauthorized, "unauthorized", "Missing or malformed authorization header")
-		return nil, false
+		return nil, r, false
 	}
 	claims, err := auth.NewJWTService(secret, 0, 0).ValidateToken(token)
 	if err != nil || claims.TokenType != auth.TokenTypeAccess {
 		writeGrantError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired token")
-		return nil, false
+		return nil, r, false
 	}
 	authority, valid, err := s.loginSessions.ActiveSession(r.Context(), claims.SessionID, claims.UserID)
 	if err != nil {
@@ -102,33 +179,33 @@ func (s *Server) authorizeGrant(w http.ResponseWriter, r *http.Request) (*playba
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(auth.SessionCheckRetryAfterSeconds))
 		writeGrantError(w, http.StatusServiceUnavailable, "service_unavailable", "Sign-in could not be checked right now; try again shortly")
-		return nil, false
+		return nil, r, false
 	}
 	if !valid {
 		writeGrantError(w, http.StatusUnauthorized, "unauthorized", "Session is no longer valid")
-		return nil, false
+		return nil, r, false
 	}
 
 	card, ok := s.grants.Get(r.Context(), sessionID)
 	if !ok || card == nil {
 		writeGrantError(w, http.StatusNotFound, "playback_session_not_found", "Playback session not found")
-		return nil, false
+		return nil, r, false
 	}
 	if card.UserID != claims.UserID {
 		writeGrantError(w, http.StatusForbidden, "forbidden", "Session belongs to another user")
-		return nil, false
+		return nil, r, false
 	}
 	// A remote-playback handoff plays only its bound profile's sessions.
 	if authority.IsRemotePlayback() && card.ProfileID != authority.BoundProfileID {
 		writeGrantError(w, http.StatusForbidden, "forbidden", "Session belongs to another profile")
-		return nil, false
+		return nil, r, false
 	}
 	// The grant outlives the session it describes, so the deny marker is what
 	// stops a stopped, expired, or terminated session from serving here. Keep
 	// the JSON error shape the rest of this route family answers with.
 	if grantClaims := card.ToClaims(); s.sessionDenied(r.Context(), &grantClaims) {
 		writeGrantError(w, http.StatusGone, "playback_session_ended", "Playback session ended")
-		return nil, false
+		return nil, r, false
 	}
 	nodeID, nodeIDKnown := s.currentNodeRowID()
 	if status := proxyEgressStatusV3(
@@ -140,9 +217,9 @@ func (s *Server) authorizeGrant(w http.ResponseWriter, r *http.Request) (*playba
 		} else {
 			writeGrantError(w, status, "routing_policy_unsatisfied", "The media request does not match the route bound by the playback plan")
 		}
-		return nil, false
+		return nil, r, false
 	}
-	return card, true
+	return card, r, true
 }
 
 // grantBearerToken extracts the access token from the Authorization header
@@ -166,7 +243,7 @@ func grantBearerToken(r *http.Request) string {
 // the grant, so seek handling, range/ETag behavior and session tracking are the
 // ones the legacy routes already have.
 func (s *Server) handleGrantIdentity(w http.ResponseWriter, r *http.Request) {
-	card, ok := s.authorizeGrant(w, r)
+	card, r, ok := s.authorizeGrant(w, r)
 	if !ok {
 		return
 	}
@@ -195,7 +272,7 @@ func (s *Server) handleGrantIdentity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGrantTranscodeManifest(w http.ResponseWriter, r *http.Request) {
-	card, ok := s.authorizeGrant(w, r)
+	card, r, ok := s.authorizeGrant(w, r)
 	if !ok {
 		return
 	}
@@ -208,7 +285,7 @@ func (s *Server) handleGrantTranscodeManifest(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleGrantTranscodeSegment(w http.ResponseWriter, r *http.Request) {
-	card, ok := s.authorizeGrant(w, r)
+	card, r, ok := s.authorizeGrant(w, r)
 	if !ok {
 		return
 	}

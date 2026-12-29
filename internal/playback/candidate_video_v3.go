@@ -17,15 +17,18 @@ type videoFactsV3 struct {
 	originalSubtitleOK, remuxSubtitleOK, hlsSubtitleOK bool
 	quality                                            QualityResultV3
 	videoOK                                            bool
-	high10                                             *AppliedQuirkV3
-	rangeOK, clientManagedRange                        bool
-	dvBase                                             *dvBaseLayerRouteV3 // the Dolby Vision base-layer route the client may take, if any
-	dvBaseRange                                        string
-	audioOK, originalAudioOK, noAudioTrack             bool
-	audioClaims                                        AudioClaimsV3
-	stripProgressive, stripHLS                         bool
-	clientDV81, clientHDR10, serverDV81                bool
-	base                                               PlanV3
+	// evidenceInsufficient means the client's evidence tier, not a known
+	// decode failure, kept the video from copying.
+	evidenceInsufficient                   bool
+	high10                                 *AppliedQuirkV3
+	rangeOK, clientManagedRange            bool
+	dvBase                                 *dvBaseLayerRouteV3 // the Dolby Vision base-layer route the client may take, if any
+	dvBaseRange                            string
+	audioOK, originalAudioOK, noAudioTrack bool
+	audioClaims                            AudioClaimsV3
+	stripProgressive, stripHLS             bool
+	clientDV81, clientHDR10, serverDV81    bool
+	base                                   PlanV3
 	// mustAdapt means no route that copies the video can work.
 	mustAdapt, remuxActive, transcodeStage, subtitleForced bool
 	transcodeReason                                        string
@@ -58,7 +61,9 @@ func (p *candidatePlannerV3) planVideo() PlannerResultV3 {
 	if p.video.transcodeStage {
 		exhausted = exhaustedV3()
 	}
-	return p.selectCandidateV3(p.videoCandidates(), p.enterVideoRoute, p.evaluateVideo, exhausted)
+	result := p.selectCandidateV3(p.videoCandidates(), p.enterVideoRoute, p.evaluateVideo, exhausted)
+	result.AdaptationReasons = p.videoAdaptationReasonsV3(result)
+	return result
 }
 
 // videoFacts fills p.video, or refuses when no candidate could exist. The
@@ -92,13 +97,13 @@ func (p *candidatePlannerV3) videoFacts() *PlannerResultV3 {
 	if quirk, ok := high10DecodeOverrideV3(source, request); !videoOK && ok {
 		videoOK, f.high10 = true, quirk
 	}
-	f.videoOK = videoOK
+	f.videoOK, f.evidenceInsufficient = videoOK, evidenceInsufficient
 	rangeOK, videoClaims := outputRangeEligibleV3(source, request)
 	f.rangeOK = rangeOK
 	f.clientManagedRange = clientManagesOriginalDynamicRangeV3(source, request)
 	f.dvBase, f.dvBaseRange = clientDVBaseLayerFallbackV3(source, request)
 	audioOK, passthrough, audioClaims := audioEligibilityV3(source, request)
-	f.originalAudioOK = audioSelectionUsesContainerDefaultV3(file, in.AudioTrackIndex) || clientSelectsOriginalAudioTrackV3(request)
+	f.originalAudioOK = originalPlaysAudioV3(file, source, in.AudioTrackIndex, request)
 	// Video-only media has no audio to adapt.
 	f.noAudioTrack = source.AudioCodec == "" && len(file.AudioTracks) == 0
 	if !audioOK && f.noAudioTrack {

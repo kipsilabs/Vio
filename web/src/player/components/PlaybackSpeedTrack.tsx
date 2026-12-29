@@ -118,7 +118,7 @@ export function PlaybackSpeedTrack({ value, onChange, itemRef }: PlaybackSpeedTr
       </div>
       <div
         aria-hidden="true"
-        className="relative mx-1.5 h-3 text-[10px] leading-3 text-white/40 tabular-nums"
+        className="relative mx-1.5 h-3 text-[0.625rem] leading-3 text-white/40 tabular-nums"
       >
         {PLAYBACK_SPEEDS.map((rate, stop) =>
           LABELLED_SPEEDS.has(rate) ? (

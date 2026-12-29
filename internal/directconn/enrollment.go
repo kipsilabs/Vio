@@ -512,6 +512,24 @@ func (c *Coordination) RevokeSession(ctx context.Context, userID int, sessionID 
 	c.revokeOwned(ctx, userID, func(d server.Device) bool { return policyOwnedBy(d.Policy, sessionID) })
 }
 
+// RevokeSessions withdraws every entry the named sessions last enrolled or
+// renewed. An empty session ID selects nothing.
+func (c *Coordination) RevokeSessions(ctx context.Context, userID int, sessionIDs []string) {
+	ending := make(map[string]bool, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if id != "" {
+			ending[id] = true
+		}
+	}
+	if len(ending) == 0 {
+		return
+	}
+	c.revokeOwned(ctx, userID, func(d server.Device) bool {
+		var p devicePolicy
+		return json.Unmarshal(d.Policy, &p) == nil && ending[p.SessionID]
+	})
+}
+
 // RevokeProfileDevice withdraws the account's entry for one device when it
 // belongs to the given profile.
 func (c *Coordination) RevokeProfileDevice(ctx context.Context, userID int, deviceID, profileID string) {

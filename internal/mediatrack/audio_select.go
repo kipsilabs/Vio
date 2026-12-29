@@ -31,6 +31,21 @@ func IsOriginalLanguagePreference(preference string) bool {
 	return strings.EqualFold(preference, OriginalLanguageSentinel) || strings.EqualFold(preference, OriginalLanguageTag)
 }
 
+// ItemOriginalLanguage turns an item's stored original_language into a tag
+// audio and subtitle tracks can match. TMDB spells Cantonese "cn", which is no
+// ISO 639 code; files tag it yue. Its "xx" (no spoken language), like "und"
+// and "zxx", names no language a track could match.
+func ItemOriginalLanguage(value string) string {
+	value = strings.TrimSpace(value)
+	switch strings.ToLower(value) {
+	case "cn":
+		return "yue"
+	case "xx", "und", "zxx":
+		return ""
+	}
+	return value
+}
+
 // AudioTrackPreference holds a per-series audio track preference.
 type AudioTrackPreference struct {
 	AudioTrackIndex int

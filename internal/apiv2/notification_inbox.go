@@ -28,6 +28,7 @@ type NotificationInboxService interface {
 	PatchNotificationPreferences(context.Context, int, string, notifications.PreferencePatch) (notifications.Preferences, error)
 	ListNotifiedSeries(context.Context, int, string) ([]notifications.NotifiedSeries, error)
 	MuteNotificationSeries(context.Context, int, string, string) error
+	SetNotificationSeriesMuted(ctx context.Context, userID int, profileID string, seriesIDs []string, muted bool) (map[string]notifications.SeriesMuteOutcome, error)
 	UnmuteNotificationSeries(context.Context, int, string, string) error
 }
 

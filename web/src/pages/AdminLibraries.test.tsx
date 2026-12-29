@@ -126,6 +126,14 @@ vi.mock("@/hooks/queries/admin/libraries", () => ({
     isError: mocks.unmatchedError,
     refetch: mocks.unmatchedRefetch,
   }),
+  useUnlinkedEpisodeFiles: () => ({
+    data: { pages: [{ items: [], has_more: false, next_cursor: undefined }] },
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    hasNextPage: false,
+    fetchNextPage: vi.fn(),
+  }),
   useSetUnmatchedItemIgnored: () => ({ mutate: vi.fn(), isPending: false, variables: undefined }),
   useLibraryMetadataMatchQueues: () => ({
     data:

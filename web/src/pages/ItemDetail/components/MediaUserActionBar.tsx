@@ -2,12 +2,13 @@ import { useCallback, useState } from "react";
 import { joinList } from "@/lib/appLocale";
 import type { ItemDetail } from "@/api/types";
 import { useToggleFavorite } from "@/hooks/queries/favorites";
-import { useWatchedStateMutation } from "@/hooks/queries/items";
-import { useResetProgressAction } from "@/hooks/queries/progress";
+import { episodeName } from "@/lib/episodeCardLabels";
+import { issueTargetOfItem } from "@/lib/issueText";
+import { useCatchUpAction } from "./useCatchUpAction";
+import { useDetailWatchedActions } from "./useDetailWatchedActions";
 import { useDeleteRating, useSetRating } from "@/hooks/queries/ratings";
 import { useToggleWatchlist } from "@/hooks/queries/watchlist";
 import { canMarkNotInterested, useToggleNotInterested } from "@/hooks/queries/notInterested";
-import { getWatchedActionLabel } from "../watchedState";
 import AllowTitleDialog from "@/components/profiles/AllowTitleDialog";
 import {
   hasAllowableProfile,
@@ -49,18 +50,13 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
   const isFavorite = item.user_state?.is_favorite ?? false;
   const inWatchlist = item.user_state?.in_watchlist ?? false;
   const notInterested = item.user_state?.not_interested ?? false;
-  const { mutate: toggleWatched, isPending: isUpdatingWatched } = useWatchedStateMutation(item);
+  const watchedActions = useDetailWatchedActions(item);
   const { mutate: toggleFavorite } = useToggleFavorite(item.content_id);
   const { mutate: toggleWatchlist } = useToggleWatchlist(item.content_id);
   const { mutate: toggleNotInterested } = useToggleNotInterested(item.content_id);
   const { mutate: setRating } = useSetRating(item.content_id);
   const { mutate: deleteRating } = useDeleteRating(item.content_id);
-  const resetProgress = useResetProgressAction(item);
 
-  const handleToggleWatched = useCallback(
-    () => toggleWatched(!(item.user_data?.played ?? false)),
-    [item.user_data?.played, toggleWatched],
-  );
   const handleToggleFavorite = useCallback(
     () => toggleFavorite(isFavorite),
     [isFavorite, toggleFavorite],
@@ -83,6 +79,7 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
   const allowedNames = (allowanceProfiles ?? [])
     .filter((p) => p.state === "allowed" || p.state === "allowed_by_collection")
     .map((p) => p.name);
+  const catchUp = useCatchUpAction(item, props);
   const handleRatingChange = useCallback(
     (rating: number | null) => {
       if (rating === null) {
@@ -98,13 +95,9 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
     <>
       <ActionBar
         {...props}
-        historyType={item.type}
-        itemTitle={item.title}
-        watchedLabel={getWatchedActionLabel(item)}
-        isWatched={item.user_data?.played ?? false}
-        onToggleWatched={handleToggleWatched}
-        isUpdatingWatched={isUpdatingWatched}
-        onResetProgress={resetProgress}
+        {...watchedActions}
+        itemTitle={episodeName(t, item.episode_number, item.title)}
+        reportSubject={props.reportKind ? issueTargetOfItem(item, props.reportKind) : undefined}
         onToggleFavorite={handleToggleFavorite}
         isFavorite={isFavorite}
         onToggleWatchlist={handleToggleWatchlist}
@@ -121,13 +114,15 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
         }
         rating={item.user_rating ?? null}
         onRatingChange={handleRatingChange}
+        {...catchUp.actions}
       />
+      {catchUp.dialog}
       {showAllowFor && (
         <AllowTitleDialog
           open={allowDialogOpen}
           onOpenChange={setAllowDialogOpen}
           itemId={item.content_id}
-          itemTitle={item.title}
+          itemTitle={episodeName(t, item.episode_number, item.title)}
           profiles={allowanceProfiles ?? []}
         />
       )}
