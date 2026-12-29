@@ -69,7 +69,8 @@ type MediaFile struct {
 	SeasonNumber                 int    // parsed from filename (nullable)
 	EpisodeNumber                int    // parsed from filename (nullable)
 	MediaFolderID                int
-	VirtualOwnerInstallationID   int // owner for zero-storage virtual files; zero for local files
+	VirtualOwnerInstallationID   int  // owner for zero-storage virtual files; zero for local files
+	VirtualOwnerInstallationSet  bool // distinguishes legacy virtual owner 0 from local NULL
 	CanonicalRootPath            string
 	ObservedRootPath             string
 	ContentGroupKey              string
