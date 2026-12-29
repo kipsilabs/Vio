@@ -4106,6 +4106,8 @@ func (s *DetailService) buildEpisodeDetail(ctx context.Context, episode *models.
 	seasonArt := s.episodeSeasonPoster(ctx, seriesCtx, episode.SeasonID, filter)
 	detail.SeasonPosterURL, detail.SeasonPosterThumbhash = seasonArt.url, seasonArt.thumbhash
 	detail.SeriesPosterPath, detail.SeriesLogoPath, detail.SeriesThumbPath = series.PosterPath, series.LogoPath, series.ThumbPath
+	detail.PosterPath = episode.StillPath
+	detail.BackdropPath = series.BackdropPath
 	detail.Season = seasonArt.season
 
 	files := seriesCtx.filesByEpisode[episode.ContentID]

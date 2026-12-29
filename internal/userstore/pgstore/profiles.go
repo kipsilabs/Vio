@@ -26,11 +26,11 @@ func scanProfile(scanner interface {
 	var createdAt, updatedAt time.Time
 	err := scanner.Scan(append([]any{
 		&p.ID, &p.Name, &p.Avatar, &p.PINHash, &p.IsChild, &p.IsPrimary, &p.MaxContentRating, &p.MaxAdvisoryAge,
-		&p.RequireAdvisoryAge, &p.RequestsBlocked,
+		&p.RequireAdvisoryAge, &p.RequestsBlocked, &p.ExcludedTags,
 		&p.QualityPreference, &p.Language, &p.PreferredMetadataLanguage, &p.SubtitleLanguage, &p.SubtitleMode,
 		&p.AutoSkipIntro, &p.AutoSkipCredits, &p.AutoSkipRecap, &p.AutoPlayNextPreview,
 		&p.LibraryRestrictionsEnabled,
-		&p.ShowForcedSubtitles, &p.MaxPlaybackQuality, &p.PINRevision, &createdAt, &updatedAt,
+		&p.ShowForcedSubtitles, &p.MaxPlaybackQuality, &p.PINRevision, &p.SyncID, &p.AvatarSourceSHA256, &createdAt, &updatedAt,
 	}, extra...)...)
 	if err != nil {
 		return nil, err
@@ -82,14 +82,14 @@ func createProfile(
 	_, err := exec.Exec(ctx, `
 		INSERT INTO user_profiles (
 			id, user_id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, max_advisory_age,
-			require_advisory_age, requests_blocked,
+			require_advisory_age, requests_blocked, excluded_tags,
 			quality_preference, language, preferred_metadata_language, subtitle_language, subtitle_mode,
 			auto_skip_intro, auto_skip_credits, auto_skip_recap, auto_play_next_preview,
 			library_restrictions_enabled,
 			show_forced_subtitles, max_playback_quality, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9::smallint, 0), $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9::smallint, 0), $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
 		p.ID, userID, p.Name, p.Avatar, p.PINHash, p.IsChild, p.IsPrimary, p.MaxContentRating, p.MaxAdvisoryAge,
-		p.RequireAdvisoryAge, p.RequestsBlocked,
+		p.RequireAdvisoryAge, p.RequestsBlocked, p.ExcludedTags,
 		p.QualityPreference, p.Language, p.PreferredMetadataLanguage, p.SubtitleLanguage, p.SubtitleMode,
 		p.AutoSkipIntro, p.AutoSkipCredits, p.AutoSkipRecap, p.AutoPlayNextPreview,
 		p.LibraryRestrictionsEnabled,
@@ -131,10 +131,11 @@ func QueueProfile(batch *pgx.Batch, userID int, id string) func(pgx.BatchResults
 // ascending id order, so a profile costs one statement.
 var profileByIDQuery = `
 	SELECT id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, COALESCE(max_advisory_age, 0),
-	       require_advisory_age, requests_blocked,
+	       require_advisory_age, requests_blocked, excluded_tags,
 	       quality_preference, language, preferred_metadata_language, subtitle_language, subtitle_mode,
 	       auto_skip_intro, auto_skip_credits, auto_skip_recap, auto_play_next_preview, library_restrictions_enabled,
-	       show_forced_subtitles, max_playback_quality, pin_revision, created_at, updated_at,
+	       show_forced_subtitles, max_playback_quality, pin_revision,
+	       COALESCE(sync_id::text, ''), COALESCE(avatar_source_sha256, ''), created_at, updated_at,
 	       ARRAY(
 	           SELECT library_id FROM user_profile_allowed_libraries l
 	           WHERE l.user_id = user_profiles.user_id AND l.profile_id = user_profiles.id
@@ -267,10 +268,11 @@ func profileFromRow(row pgx.Row, id string) (*userstore.Profile, error) {
 func (s *PostgresUserStore) ListProfiles(ctx context.Context) ([]userstore.Profile, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, COALESCE(max_advisory_age, 0),
-		       require_advisory_age, requests_blocked,
+		       require_advisory_age, requests_blocked, excluded_tags,
 		       quality_preference, language, preferred_metadata_language, subtitle_language, subtitle_mode,
 		       auto_skip_intro, auto_skip_credits, auto_skip_recap, auto_play_next_preview, library_restrictions_enabled,
-		       show_forced_subtitles, max_playback_quality, pin_revision, created_at, updated_at
+		       show_forced_subtitles, max_playback_quality, pin_revision,
+	       COALESCE(sync_id::text, ''), COALESCE(avatar_source_sha256, ''), created_at, updated_at
 		FROM user_profiles WHERE user_id = $1 ORDER BY created_at ASC`, s.userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing profiles: %w", err)

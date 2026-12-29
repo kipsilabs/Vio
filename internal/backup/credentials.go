@@ -402,6 +402,17 @@ var secretTables = []secretTable{
 		cleared: map[string]string{"api_key": "''", paramPassword: "''", "extra_config": "'{}'"}, off: columnEnabled,
 		describe: `format('subtitle provider %L', t.provider_name)`,
 	}},
+	// The built-in scheduled source has no address and is on every server,
+	// so it is always taken from the live row.
+	{name: "tv_sources", handling: secretScrubbed, why: "TV sources' addresses and request headers", scrub: &scrubSpec{
+		key: "id", fromLive: []string{columnConfigCiphertext, "config_generation", "device_id"},
+		cleared: map[string]string{columnConfigCiphertext: "''", "device_id": "''"}, off: columnEnabled,
+		describe: `format('TV source %s %L', t.id, t.name)`,
+	}},
+	{name: "tv_epg_sources", handling: secretScrubbed, why: "TV guide sources' addresses and request headers", scrub: &scrubSpec{
+		key: "id", fromLive: []string{columnConfigCiphertext, "config_generation"}, cleared: map[string]string{columnConfigCiphertext: "''"}, off: columnEnabled,
+		describe: `format('TV guide source %s %L', t.id, t.name)`,
+	}},
 	{name: "autoscan_connections", handling: secretScrubbed, why: "autoscan targets' API keys", scrub: &scrubSpec{
 		key: "id", fromLive: []string{columnBaseURL, columnAPIKeyRef}, cleared: map[string]string{columnAPIKeyRef: "''"},
 		describe: `format('autoscan connection %s %L', t.id, t.name)`,
@@ -480,6 +491,9 @@ type CarriedCredentials struct {
 	// Stricter names the security switches kept at the live server's
 	// stricter value (stricterFlags).
 	Stricter []string
+	// DialogueOff names the libraries whose dialogue processing was turned
+	// off because no live server's flags were kept.
+	DialogueOff []string
 	// Limited names the rows carried with a switch turned off (carryLimit),
 	// and why.
 	Limited []string
@@ -587,6 +601,8 @@ func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (
 			if err := keepStricterFlags(ctx, tx, liveState.stricter, &result); err != nil {
 				return err
 			}
+		} else if err := turnOffDialogueProcessing(ctx, tx, &result); err != nil {
+			return err
 		}
 		if err := carriedOwners(ctx, tx, liveState.authority); err != nil {
 			return err

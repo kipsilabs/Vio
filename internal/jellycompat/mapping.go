@@ -618,8 +618,21 @@ func (m *mapper) applySeriesImages(dto *baseItemDTO, series seriesImageSet) {
 		)
 		dto.ParentBackdropImageTags = []string{tag}
 		dto.ParentBackdropItemID = dto.SeriesID
-		dto.ParentThumbImageTag = tag
-		dto.ParentThumbItemID = dto.SeriesID
+		// The parent thumb is the series' Thumb image: its own thumb path when
+		// it has one (the tag its DTO advertises), else a Thumb tag over its
+		// backdrop path.
+		thumbPath, thumbThumbhash := series.ThumbPath, ""
+		thumbURL := ""
+		if thumbPath == "" {
+			thumbPath, thumbThumbhash, thumbURL = series.BackdropPath, series.BackdropThumbhash, series.BackdropURL
+		}
+		if thumbPath != "" {
+			dto.ParentThumbImageTag = m.imageTagSigner.Tag(
+				imageTagSeed(series.ContentID, compatImageThumb, compatCardImageSize, thumbPath, thumbThumbhash, series.UpdatedAt),
+				thumbURL,
+			)
+			dto.ParentThumbItemID = dto.SeriesID
+		}
 	}
 	if series.LogoURL != "" {
 		// Seeded as the series' own ImageTags["Logo"] is, so both name one

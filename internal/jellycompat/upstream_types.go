@@ -153,11 +153,14 @@ type upstreamItemDetail struct {
 	// An episode's series artwork (its backdrop is BackdropPath) and its
 	// stored season, without a signed poster. The season is nil when it has
 	// none or it belongs to another series.
-	SeriesPosterURL  string          `json:"-"`
-	SeriesPosterPath string          `json:"-"`
-	SeriesLogoPath   string          `json:"-"`
-	SeriesThumbPath  string          `json:"-"`
-	Season           *upstreamSeason `json:"-"`
+	SeriesPosterURL         string          `json:"-"`
+	SeriesPosterPath        string          `json:"-"`
+	SeriesPosterThumbhash   string          `json:"-"`
+	SeriesBackdropURL       string          `json:"-"`
+	SeriesBackdropThumbhash string          `json:"-"`
+	SeriesLogoPath          string          `json:"-"`
+	SeriesThumbPath         string          `json:"-"`
+	Season                  *upstreamSeason `json:"-"`
 }
 
 type upstreamSeason struct {

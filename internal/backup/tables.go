@@ -127,7 +127,7 @@ var restoredDataTables = strings.Fields(`
 	user_watch_history user_watch_progress user_watchlist user_watchlist_titles
 	watch_party_host_options watch_together_dismissals watch_together_history
 	watchlist_title_aliases watchlist_titles
-	plugin_auth_group_mappings plugin_auth_group_rules	episode_aliases\ user_device_profiles\ verified_release_override_history
+	plugin_auth_group_mappings plugin_auth_group_rules	episode_aliases user_device_profiles verified_release_override_history
 `)
 
 // serverStateTables describe the running server rather than its data.
@@ -166,5 +166,5 @@ var serverStateTables = strings.Fields(`
 	webhook_sync_event_logs webhook_sync_item_state
 	backup_restore_followups backup_restored_accounts backup_restored_profiles
 	media_issue_tracker_shares
-	catalog_purge_revision\ jellycompat_direct_play_failures\ release_metadata_queue\ virtual_adoption_refusals\ virtual_indexer_releases\ virtual_media_file_source_claims\ virtual_media_source_claims\ virtual_release_aliases\ virtual_release_evidence\ virtual_releases
+	catalog_purge_revision jellycompat_direct_play_failures release_metadata_queue virtual_adoption_refusals virtual_indexer_releases virtual_media_file_source_claims virtual_media_source_claims virtual_release_aliases virtual_release_evidence virtual_releases
 `)

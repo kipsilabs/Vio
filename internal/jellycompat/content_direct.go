@@ -1700,10 +1700,13 @@ func itemDetailToUpstream(d *catalog.ItemDetail) upstreamItemDetail {
 		LogoPath:     d.LogoPath,
 		UpdatedAt:    d.UpdatedAt,
 
-		SeriesPosterURL:  d.SeriesPosterURL,
-		SeriesPosterPath: d.SeriesPosterPath,
-		SeriesLogoPath:   d.SeriesLogoPath,
-		SeriesThumbPath:  d.SeriesThumbPath,
+		SeriesPosterURL:         d.SeriesPosterURL,
+		SeriesPosterPath:        d.SeriesPosterPath,
+		SeriesPosterThumbhash:   d.SeriesPosterThumbhash,
+		SeriesBackdropURL:       d.SeriesBackdropURL,
+		SeriesBackdropThumbhash: d.SeriesBackdropThumbhash,
+		SeriesLogoPath:          d.SeriesLogoPath,
+		SeriesThumbPath:         d.SeriesThumbPath,
 	}
 	// The schema doesn't hold an episode's season to its own series. Another
 	// series' season may be one the viewer can't open.

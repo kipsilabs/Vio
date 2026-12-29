@@ -2854,7 +2854,12 @@ func (h *ItemsHandler) HandleSearchHints(w http.ResponseWriter, r *http.Request)
 
 	hints := make([]searchHintDTO, 0, len(result.Items))
 	for _, item := range result.Items {
-		id := h.mapper.itemFromList(item, false, nil, nil).ID
+		listDTO := h.mapper.itemFromList(item, false, nil, nil)
+		id := listDTO.ID
+		backdropTag := ""
+		if len(listDTO.BackdropImageTags) > 0 {
+			backdropTag = listDTO.BackdropImageTags[0]
+		}
 		hints = append(hints, searchHintDTO{
 			ItemID:           id,
 			ID:               id,
@@ -2862,8 +2867,8 @@ func (h *ItemsHandler) HandleSearchHints(w http.ResponseWriter, r *http.Request)
 			Type:             jellyfinItemType(item.Type),
 			ProductionYear:   item.Year,
 			RunTimeTicks:     runtimeTicks(item.DurationSeconds, item.Runtime),
-			PrimaryImageTag:  tagValue(item.PosterURL),
-			BackdropImageTag: tagValue(item.BackdropURL),
+			PrimaryImageTag:  listDTO.ImageTags["Primary"],
+			BackdropImageTag: backdropTag,
 			Series:           item.SeriesTitle,
 			Genres:           item.Genres,
 		})
@@ -4313,15 +4318,21 @@ func (h *ItemsHandler) enrichEpisodeSeriesImages(ctx context.Context, session *S
 // applyEpisodeParents points an episode DTO at its series' artwork and at its
 // season, from what the episode's own detail already loaded.
 func (h *ItemsHandler) applyEpisodeParents(ctx context.Context, session *Session, dto *baseItemDTO, detail *upstreamItemDetail) {
+	backdropURL := detail.SeriesBackdropURL
+	if backdropURL == "" {
+		backdropURL = detail.BackdropURL
+	}
 	h.mapper.applySeriesImages(dto, seriesImageSet{
-		ContentID:    detail.SeriesID,
-		PosterURL:    detail.SeriesPosterURL,
-		PosterPath:   detail.SeriesPosterPath,
-		BackdropURL:  detail.BackdropURL,
-		BackdropPath: detail.BackdropPath,
-		LogoURL:      compatPresignImage(h.detailSvc, ctx, detail.SeriesLogoPath, "logo", ""),
-		LogoPath:     detail.SeriesLogoPath,
-		ThumbPath:    detail.SeriesThumbPath,
+		ContentID:         detail.SeriesID,
+		PosterURL:         detail.SeriesPosterURL,
+		PosterPath:        detail.SeriesPosterPath,
+		PosterThumbhash:   detail.SeriesPosterThumbhash,
+		BackdropURL:       backdropURL,
+		BackdropPath:      detail.BackdropPath,
+		BackdropThumbhash: detail.SeriesBackdropThumbhash,
+		LogoURL:           compatPresignImage(h.detailSvc, ctx, detail.SeriesLogoPath, "logo", ""),
+		LogoPath:          detail.SeriesLogoPath,
+		ThumbPath:         detail.SeriesThumbPath,
 	})
 	if detail.SeasonNumber == nil {
 		return
