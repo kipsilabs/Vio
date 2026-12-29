@@ -41,6 +41,7 @@ type AuthHandler struct {
 	// profilesOutsidePostgres is set when those profiles are not Postgres
 	// rows (SetHouseholdStores).
 	profilesOutsidePostgres bool
+	directRevoker           DirectRevoker
 }
 
 // DirectRevoker withdraws the direct-connection enrollments that a sign-out, a
@@ -375,7 +376,18 @@ func (h *AuthHandler) Logout(ctx context.Context, claims *auth.Claims) error {
 	if err := h.service.Logout(ctx, claims.SessionID); err != nil {
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
+	h.sessionEnded(ctx, claims.UserID, claims.SessionID)
 	return nil
+}
+
+// SetDirectRevoker wires the direct-connection enrollments that sign-out ends.
+func (h *AuthHandler) SetDirectRevoker(r DirectRevoker) { h.directRevoker = r }
+
+// sessionEnded withdraws the ended session's direct-connection enrollments.
+func (h *AuthHandler) sessionEnded(ctx context.Context, userID int, sessionID string) {
+	if h.directRevoker != nil {
+		h.directRevoker.RevokeSession(ctx, userID, sessionID)
+	}
 }
 
 // EndImpersonation returns an impersonating session to the administrator.

@@ -43,6 +43,10 @@ type DeviceHandler struct {
 	// Connections, when set, deletes a device's playback connection rows
 	// with its last registration. Nil (as in tests) leaves them to retention.
 	Connections *connectionstore.Store
+
+	// DirectRevoker, when set, withdraws the direct-connection enrollment of a
+	// device the profile removed. Nil (as in tests) leaves it to lapse.
+	DirectRevoker DirectRevoker
 }
 
 func NewDeviceHandler(provider userstore.UserStoreProvider) *DeviceHandler {
@@ -276,6 +280,9 @@ func (h *DeviceHandler) removeDevice(w http.ResponseWriter, r *http.Request, for
 		if err := registry.ForgetDevice(r.Context(), profileID, deviceID); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to forget device")
 			return
+		}
+		if h.DirectRevoker != nil {
+			h.DirectRevoker.RevokeProfileDevice(r.Context(), userID, deviceID, profileID)
 		}
 		forgetPlaybackConnections(r.Context(), h.Connections, registry, userID, []string{deviceID})
 	}

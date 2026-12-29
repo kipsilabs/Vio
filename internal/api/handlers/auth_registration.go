@@ -184,6 +184,7 @@ func (h *AuthHandler) RevokeSession(ctx context.Context, sessionID string, userI
 		}
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
+	h.sessionEnded(ctx, userID, sessionID)
 	return nil
 }
 

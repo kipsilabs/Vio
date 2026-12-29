@@ -34,9 +34,9 @@ import type { BrowseItem } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAdminCollectionCapabilities } from "@/hooks/queries/admin/collections";
+import { fetchAdminTitles } from "@/api/adminCollections";
 import {
   createCatalogSearchState,
-  fetchAdminTitles,
   fetchCatalogItems,
   fetchCatalogPage,
 } from "@/hooks/queries/catalog";

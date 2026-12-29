@@ -105,6 +105,8 @@ type AdminPlaybackHistoryCapabilities struct {
 
 const opListAdminPlaybackHistory = "listAdminPlaybackHistory"
 
+const opGetAdminPlaybackHistoryEntry = "getAdminPlaybackHistoryEntry"
+
 // adminPlaybackHistoryCompletedAll is the completed filter value that lists every attempt.
 const adminPlaybackHistoryCompletedAll = "all"
 

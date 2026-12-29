@@ -451,6 +451,11 @@ export function titleCount(count: number): string {
   return t("web.home.rows.describe.titleCount", { count, count_text: count });
 }
 
+/** "12 channels". */
+export function channelCount(count: number): string {
+  return t("web.home.rows.describe.channelCount", { count, count_text: count });
+}
+
 /** "12 collections". */
 export function collectionCount(count: number): string {
   return t("web.home.rows.describe.collectionCount", { count, count_text: count });

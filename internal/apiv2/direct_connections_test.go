@@ -58,6 +58,8 @@ func TestAdminDirectConnectionsStatus(t *testing.T) {
 
 type failingDirectConnections struct{}
 
+func (failingDirectConnections) Peers(context.Context) ([]directconn.Peer, bool) { return nil, false }
+
 func (failingDirectConnections) Status(context.Context, bool) (directconn.Status, error) {
 	return directconn.Status{}, errors.New("settings read: connection refused")
 }

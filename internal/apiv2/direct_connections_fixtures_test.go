@@ -13,6 +13,8 @@ func directConnectionsFixtureCases() []fixtureCase {
 
 type fakeDirectConnections struct{}
 
+func (fakeDirectConnections) Peers(context.Context) ([]directconn.Peer, bool) { return nil, false }
+
 func (fakeDirectConnections) Status(context.Context, bool) (directconn.Status, error) {
 	return directconn.Status{CheckedAt: fixedTime(), Features: []directconn.Feature{{Feature: "direct", Kind: "local", State: "off", Reason: "disabled"}}, Knobs: []directconn.Knob{}}, nil
 }

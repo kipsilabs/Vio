@@ -871,10 +871,40 @@ export interface FileVersion {
   file_size: number;
   duration: number;
   bitrate: number;
+  /** Custom-format score the server's virtual ranking assigned this candidate.
+   *  Absent for local files and elsewhere unscored rows. */
+  format_score?: number;
+  /** Names of the enabled, non-rejecting custom formats the ranking matched
+   *  on this candidate, best score first. Absent when the row is unscored. */
+  matched_formats?: string[];
+  /** Liveness for virtual versions. Absent means available/unknown; false
+   *  means the version is currently unavailable (e.g. the provider no longer
+   *  serves it). Populated by the catalog versions/check endpoint. */
+  available?: boolean;
+  /** True when the server confirmed this row dead (durable failed verdict):
+   *  menus remove the row instead of offering it. Absent means not failed;
+   *  an unavailable row without this flag may recover and stays listed. */
+  failed?: boolean;
+  /** A recent probe rejected the provider's bytes as a different release than
+   *  this row declares. Transient and advisory: the release is not dead, so
+   *  this never accompanies `failed`. Populated by versions/check while the
+   *  server still holds the short wrong-source verdict. */
+  source_mismatch?: VersionSourceMismatch;
+  /** Whether this client can play the version. Absent means unknown (not
+   *  checked, or the pass could not finish), never unplayable. Populated by
+   *  versions/check when the request carries a client capability block. */
+  playability?: VersionPlayability;
+  /** RFC 3339 instant in UTC when the file was probed. */
+  probed_at?: string;
   added_at?: string;
   edition_raw?: string;
   edition_key?: string;
   release_name?: string;
+  release_group?: string;
+  /** Server-built human-readable label for the row. Display-only; file_id is
+   *  the identity. Prefer it over file_name, which is an opaque identifier for
+   *  virtual rows. */
+  display_name?: string;
   presentation_kind?: string;
   presentation_group_key?: string;
   presentation_part_index?: number;
@@ -3869,6 +3899,14 @@ export interface PluginAdminFormField {
    * values render no action.
    */
   fill_from?: string;
+  /**
+   * Marks a field as a library picker. Set from the host-known JSON Schema
+   * `format` values `silo-library`, `silo-library-movie`, and `silo-library-tv`
+   * on a plugin config property; the admin chooses from Silo's enabled
+   * libraries by name. The value written to the field is the library's numeric
+   * id as a string. Only fields inferred from `json_schema` carry this marker.
+   */
+  library_picker?: "any" | "movie" | "tv";
 }
 
 export interface PluginCapability {

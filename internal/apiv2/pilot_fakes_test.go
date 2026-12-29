@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -1025,6 +1026,7 @@ func fixtureSectionOverrides() []userstore.SectionOverride {
 // seam does (*handlers.APIError with the v1 status and code).
 type fakeDevices struct {
 	configured bool
+	manageErr  error
 	// requests maps a device, browser, or user code to its request.
 	requests map[string]*fakeDeviceRequest
 	err      error
@@ -1072,6 +1074,51 @@ func (f fakeDevices) StartDeviceLogin(_ context.Context, in auth.DeviceLoginStar
 		DeviceName: in.DeviceName, DevicePlatform: in.DevicePlatform, ClientPurpose: purpose, Temporary: in.Temporary,
 	}, nil
 }
+
+// fakePreapprovalChangedName is a device name the fake refuses as approved
+// by a main profile that changed, once the route handed it that profile.
+const fakePreapprovalChangedName = "Changed profile TV"
+
+func (f fakeDevices) SessionMayManageKeys(context.Context, *auth.Claims) error { return f.manageErr }
+
+// ActsAsVerifiedMainProfile runs the real main-profile rule over the fake
+// households.
+func (f fakeDevices) ActsAsVerifiedMainProfile(ctx context.Context, userID int, profileID string, verify func(*userstore.Profile) error) (bool, auth.ActingProfile, error) {
+	rule := handlers.NewAuthHandler(nil, nil, nil)
+	rule.SetHouseholdStores(fakeHouseholds{}, false)
+	return rule.ActsAsVerifiedMainProfile(ctx, userID, profileID, verify)
+}
+
+func (f fakeDevices) PreapproveDeviceLogin(_ context.Context, in auth.DevicePreapprovalInput, _ int) (*auth.DevicePreapprovalResult, error) {
+	if in.DeviceName == fakePreapprovalChangedName {
+		return nil, auth.ErrActingProfileChanged
+	}
+	if in.DeviceName == fakePreapprovalLimitName {
+		return nil, &handlers.APIError{Status: 409, Code: "preapproval_limit", Message: "This account already has the most waiting sign-ins approved in advance; revoke one first"}
+	}
+	return &auth.DevicePreapprovalResult{ID: fakePreapprovalID, DeviceCode: "dev-preapproved", ExpiresAt: fixedTime().Add(auth.DevicePreapprovalTTL)}, nil
+}
+
+func (f fakeDevices) ListDevicePreapprovals(context.Context, int) ([]auth.DevicePreapproval, error) {
+	return []auth.DevicePreapproval{{ID: fakePreapprovalID, Binding: fakeBinding, DeviceName: "Living room TV", DevicePlatform: "tvos", CreatedAt: fixedTime(), ExpiresAt: fixedTime().Add(auth.DevicePreapprovalTTL)}}, nil
+}
+
+func (f fakeDevices) RevokeDevicePreapproval(_ context.Context, _ int, id string) error {
+	if id != fakePreapprovalID {
+		return &handlers.APIError{Status: 404, Code: "not_found", Message: "Device login request not found"}
+	}
+	return nil
+}
+
+func (f fakeDevices) AdminListDevicePreapprovals(ctx context.Context, userID int) ([]auth.DevicePreapproval, error) {
+	return f.ListDevicePreapprovals(ctx, userID)
+}
+
+func (f fakeDevices) AdminRevokeDevicePreapproval(ctx context.Context, userID int, id string) error {
+	panic("unused")
+}
+
+// fixtureDevices is the device-pairing fake every device test starts from.
 
 func (f fakeDevices) find(in auth.DeviceLoginLookupInput) (*fakeDeviceRequest, error) {
 	if f.err != nil {
