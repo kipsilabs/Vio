@@ -7036,6 +7036,12 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 		}
 		providerSeason := season
 		providerSeason.PosterPath, providerSeason.PosterSourcePath = splitProviderImagePath(season.PosterPath)
+		// Fork-shaped base-text locals: this persist path keeps the fork's
+		// canonical-write gating, so the base language is the canonical one
+		// and a non-canonical write never lends its base text.
+		baseLanguage := canonicalLanguage
+		writesBase := isCanonicalWrite
+		lendsBase := sync.OnceValue(func() bool { return s.lendsBaseText(ctx, seriesID, canonicalLanguage, language) })
 		if existingSeason != nil && isCanonicalWrite {
 			mergedSeason := seasonResultFromModel(existingSeason)
 			MergeSeasonResult(&providerSeason, &mergedSeason, mergeMode)
