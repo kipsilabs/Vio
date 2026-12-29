@@ -31,6 +31,7 @@ func TestApplyGroupPolicyNoGroupUsesOverridesOverPermissiveDefault(t *testing.T)
 		TranscodeAllowed:         true,
 		AudioTranscodeAllowed:    true,
 		MaxStreams:               6,
+		ConditionalLiveStreams:   models.UnlimitedLiveStreams,
 		MaxTranscodes:            2,
 		MaxProfiles:              DefaultMaxProfiles,
 		Permissions:              []string{"metadata_curation", "marker_edit", "marker_edit"},
@@ -320,6 +321,7 @@ func TestEffectivePolicyForUserIgnoresGroupOnAdmin(t *testing.T) {
 
 func adminFullAccess() EffectiveUserPolicy {
 	return EffectiveUserPolicy{
+		ConditionalLiveStreams:   models.UnlimitedLiveStreams,
 		DownloadAllowed:          true,
 		DownloadTranscodeAllowed: true,
 		TranscodeAllowed:         true,

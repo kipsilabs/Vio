@@ -315,6 +315,19 @@ func WiderThan(policy, limit EffectiveUserPolicy) []PolicyWidening {
 		}
 	}
 	capped("max_streams", policy.MaxStreams, limit.MaxStreams)
+	if policy.ReservedLiveStreams > limit.ReservedLiveStreams {
+		add("reserved_live_streams", strconv.Itoa(policy.ReservedLiveStreams), strconv.Itoa(limit.ReservedLiveStreams))
+	}
+	if p, l := policy.ConditionalLiveStreams, limit.ConditionalLiveStreams; l >= 0 && (p < 0 || p > l) {
+		value := strconv.Itoa(p)
+		if p < 0 {
+			value = unlimitedValue
+		}
+		add("conditional_live_streams", value, strconv.Itoa(l))
+	}
+	if policy.LiveStreamPriority > limit.LiveStreamPriority {
+		add("live_stream_priority", strconv.Itoa(policy.LiveStreamPriority), strconv.Itoa(limit.LiveStreamPriority))
+	}
 	capped("max_transcodes", policy.MaxTranscodes, limit.MaxTranscodes)
 	capped("max_remote_stream_bitrate_kbps", policy.MaxRemoteStreamBitrateKbps, limit.MaxRemoteStreamBitrateKbps)
 	capped("max_local_stream_bitrate_kbps", policy.MaxLocalStreamBitrateKbps, limit.MaxLocalStreamBitrateKbps)

@@ -1451,6 +1451,7 @@ func (r *EpisodeRepository) buildListBySeriesGroupedBySeasonQuery(seriesID strin
 		FROM episodes
 		WHERE series_id = $1
 		  AND ` + episodeAvailabilityPredicate + `
+		  AND ` + episodeAliasExclusionPredicate + `
 		ORDER BY season_number ASC, episode_number ASC`
 	return sql, []any{seriesID}
 }
