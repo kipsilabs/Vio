@@ -281,6 +281,21 @@ func writeProfileManagementPermissionError(w http.ResponseWriter, err error) {
 // unlike the profile limit, which is re-counted inside the creating
 // transaction. Good enough for interactive profile management; a functional
 // unique index is the fix if that ever stops being true.
+func profileNameTaken(names []userstore.ProfileName, name, excludeID string) bool {
+	for _, p := range names {
+		if p.ID != excludeID && sameProfileName(p.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// profileNameConflictError is the 409 for a name another profile of the
+// account has.
+func profileNameConflictError() *APIError {
+	return apiError(http.StatusConflict, "name_conflict", "A profile with this name already exists")
+}
+
 func profileNameConflicts(profiles []userstore.Profile, name, excludeID string) bool {
 	trimmed := strings.TrimSpace(name)
 	for _, p := range profiles {
@@ -836,7 +851,7 @@ func (h *ProfileHandler) UpdateProfile(ctx context.Context, cmd ProfileUpdateCom
 	// The profile columns and their canonical projections commit together. A
 	// failure cannot leave a 500 response whose legacy values look saved while
 	// canonical readers continue serving the previous preference.
-	if err := h.applyProfileUpdateSettingsSync(
+	if _, err := h.applyProfileUpdateSettingsSync(
 		ctx, store, userID, profileID, input, settingsSync, acting,
 	); err != nil {
 		if errors.Is(err, access.ErrProfileUnverified) {
