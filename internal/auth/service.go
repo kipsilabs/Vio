@@ -1754,6 +1754,46 @@ func (s *Service) generateTokenPair(claims Claims) (*TokenPair, error) {
 	}, nil
 }
 
+// errProviderChainEnded is the ErrSessionRevoked of a session past its
+// absolute age: the provider can't re-check it and last vouched more than
+// refresh_token_expiry ago. Opening a session by app key tells it apart from
+// a refusal.
+var errProviderChainEnded = fmt.Errorf("%w: the provider has not vouched for the person recently enough", ErrSessionRevoked)
+
+// providerExpiry is the furthest session may run under its provider chain,
+// from now: refresh_token_expiry for a session the provider vouches for or
+// that has none, and at most refresh_token_expiry after the provider last
+// vouched (providerAnchor) for one the provider can no longer re-check.
+func (s *Service) providerExpiry(ctx context.Context, session *models.AuthSession, now time.Time) (time.Time, bool, error) {
+	newExpiry := now.Add(s.jwt.RefreshExpiry())
+	absoluteAge := session.IdentityID == nil && session.ProviderSince != nil && session.ImpersonatorUserID == nil
+	rechecked := session.IdentityID != nil && session.ImpersonatorUserID == nil && s.recheck != nil
+	if rechecked {
+		verdict, err := s.recheck.check(ctx, session)
+		if err != nil {
+			if errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrProviderUnavailable) {
+				return time.Time{}, rechecked, err
+			}
+			if errors.Is(err, errAnswerNotApplied) {
+				return time.Time{}, rechecked, fmt.Errorf("re-checking provider identity: %w", err)
+			}
+			return time.Time{}, rechecked, sessionCheckUnavailable("re-checking provider identity", err)
+		}
+		absoluteAge = verdict == verdictAbsoluteAge
+	}
+	if absoluteAge {
+		limit := providerAnchor(session).Add(s.jwt.RefreshExpiry())
+		if !limit.After(now) {
+			return time.Time{}, rechecked, errProviderChainEnded
+		}
+		newExpiry = limit
+		if !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(limit) {
+			newExpiry = session.ExpiresAt
+		}
+	}
+	return newExpiry, rechecked, nil
+}
+
 // providerAnchor is when the provider last vouched for session's chain: its
 // provider_since, or its creation for a session that predates it.
 func providerAnchor(session *models.AuthSession) time.Time {

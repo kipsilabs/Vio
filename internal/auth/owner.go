@@ -65,6 +65,26 @@ type OwnerActor struct {
 // CheckOwnerTarget refuses actor acting on target when target is the Owner
 // and actor is not, or when target is another admin and actor is not the
 // Owner. Every account may act on itself.
+const ownershipLock = "silo:auth:ownership"
+
+// LockOwnershipShared takes the ownership lock in shared mode for the rest of
+// tx. A settings write that could turn the app key switch off takes it first,
+// before the settings lock.
+func LockOwnershipShared(ctx context.Context, tx pgx.Tx) error {
+	return lockOwnership(ctx, tx, true)
+}
+
+func lockOwnership(ctx context.Context, tx pgx.Tx, shared bool) error {
+	fn := "pg_advisory_xact_lock"
+	if shared {
+		fn = "pg_advisory_xact_lock_shared"
+	}
+	if _, err := tx.Exec(ctx, `SELECT `+fn+`(hashtextextended($1, 0))`, ownershipLock); err != nil {
+		return fmt.Errorf("locking ownership: %w", err)
+	}
+	return nil
+}
+
 func lockAdminActorAndTarget(ctx context.Context, tx pgx.Tx, actorID, userID int) error {
 	rows, err := tx.Query(ctx, `SELECT id, role, enabled, is_owner FROM users
 		WHERE id = ANY($1) ORDER BY id FOR UPDATE`, append([]int{actorID, userID}, auditmutation.ActorIDs(ctx)...))
