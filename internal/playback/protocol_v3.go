@@ -975,12 +975,20 @@ const SubtitleTrackOffIndexV3 = -1
 // and identity helpers.
 const trackKindSubtitle = "subtitle"
 
+// WatchPartyPreparationV3 identifies an upcoming selection. The server
+// supplies its revision and validates membership and the pinned file.
+type WatchPartyPreparationV3 struct {
+	RoomID       string `json:"room_id" minLength:"1" maxLength:"128"`
+	TransitionID string `json:"transition_id" minLength:"1" maxLength:"128"`
+}
+
 type StartRequestV3 struct {
-	ProtocolVersion   int      `json:"protocol_version"`
-	ClientFeatures    []string `json:"client_features"`
-	FileID            int      `json:"file_id"`
-	ProfileID         string   `json:"profile_id"`
-	PlaybackAttemptID string   `json:"playback_attempt_id"`
+	WatchPartyPreparation *WatchPartyPreparationV3 `json:"watch_party_preparation,omitempty"`
+	ProtocolVersion       int                      `json:"protocol_version"`
+	ClientFeatures        []string                 `json:"client_features"`
+	FileID                int                      `json:"file_id"`
+	ProfileID             string                   `json:"profile_id"`
+	PlaybackAttemptID     string                   `json:"playback_attempt_id"`
 	// PreviousPlaybackAttemptID is the attempt whose explicit audio/subtitle
 	// selection a restart should carry when this start names neither. It is
 	// optional and additive: absent preserves the legacy client-identity carry.
