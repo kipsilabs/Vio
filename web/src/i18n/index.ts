@@ -28,5 +28,5 @@ export {
   type TextValues,
 } from "./format";
 export { useAdminMessages, useAppLanguage, useServerText, useT, type Translate } from "./hooks";
-export { lazyWithExtraMessages, type LazyComponent } from "./lazy";
+export { lazyWithExtraMessages } from "./lazy";
 export { AppIntlProvider } from "./provider";
