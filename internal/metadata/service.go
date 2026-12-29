@@ -223,6 +223,7 @@ type metadataSeasonRepo interface {
 type metadataItemLocalizationRepo interface {
 	Get(ctx context.Context, contentID, language string) (*models.MediaItemLocalization, error)
 	UpsertForIdentity(ctx context.Context, loc *models.MediaItemLocalization, identity catalog.ItemIdentity) (bool, error)
+	UpsertDescriptionsForIdentity(ctx context.Context, contentID string, descriptions []catalog.LocalizedDescription, identity catalog.ItemIdentity) error
 	ClearMatchText(ctx context.Context, contentID string, keepTitle, keepText bool) error
 }
 
@@ -515,8 +516,9 @@ type MetadataService struct {
 	libraryRoots    LibraryRootResolver
 	// localImageProvider overrides the built-in sidecar discovery in tests.
 	localImageProvider ImageProvider
-	autoCacheImages    atomic.Bool  // hot-reloaded from metadata.cache_images
-	fallbackLanguage   atomic.Value // string; hot-reloaded from metadata.fallback_language
+	autoCacheImages    atomic.Bool                    // hot-reloaded from metadata.cache_images
+	fallbackLanguage   atomic.Value                   // string; hot-reloaded from metadata.fallback_language
+	savedLanguages     atomic.Pointer[savedLanguages] // hot-reloaded from metadata.saved_languages
 	imageResolver      interface {
 		ResolveImageURL(ctx context.Context, path string, variant string) string
 	}

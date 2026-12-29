@@ -730,3 +730,81 @@ func scanEpisodeLocalization(row pgx.Row) (*models.EpisodeLocalization, error) {
 	}
 	return &loc, nil
 }
+
+// LocalizedField is a provider's text for one field of a localization. Sent is
+// false when the providers have none, which leaves the stored text alone. An
+// empty text that was sent is one the item's own text covers. Replace
+// overwrites stored provider text; without it only an empty field is filled.
+type LocalizedField struct {
+	Text          string
+	Sent, Replace bool
+}
+
+// LocalizedDescription is an item's overview and tagline in one language.
+type LocalizedDescription struct {
+	Language          string
+	Overview, Tagline LocalizedField
+}
+
+// UpsertDescriptionsForIdentity stores the providers' descriptions of an item,
+// leaving each row's other fields alone. Provider text takes the place of an AI
+// translation and never of a manual one. Like UpsertTitlesForIdentity it lands
+// only while the item still holds identity, stays out while the item's
+// description is locked, and stores no text equal to the item's own: providers
+// often list the untranslated text under another language, and AI may still
+// translate that.
+func (r *MediaItemLocalizationRepository) UpsertDescriptionsForIdentity(ctx context.Context, contentID string, descriptions []LocalizedDescription, identity ItemIdentity) error {
+	// takes holds when the row accepts the incoming text of a field.
+	takes := func(field, sent, replace string) string {
+		return strings.NewReplacer("{f}", field, "{sent}", sent, "{replace}", replace).Replace(`(
+			{sent} AND CASE
+				WHEN loc.{f}_source = 'manual' THEN FALSE
+				WHEN EXCLUDED.{f} = '' THEN {replace} AND loc.{f}_source = 'provider' AND loc.{f} <> ''
+				-- Even the same text, which is the provider's from now on.
+				WHEN loc.{f}_source = 'ai' THEN TRUE
+				ELSE loc.{f} <> EXCLUDED.{f} AND ({replace} OR loc.{f} = '') END)`)
+	}
+	takesOverview, takesTagline := takes("overview", "$4::boolean", "$5::boolean"), takes("tagline", "$7::boolean", "$8::boolean")
+	sql := `
+		INSERT INTO media_item_localizations AS loc (
+			content_id, language, title, sort_title, overview, tagline,
+			poster_path, poster_source_path, poster_thumbhash,
+			backdrop_path, backdrop_source_path, backdrop_thumbhash,
+			logo_path, logo_source_path
+		)
+		SELECT own.content_id, $2, '', '', own.overview, own.tagline, '', '', '', '', '', '', '', ''
+		FROM (
+			SELECT content_id,
+			       COALESCE(NULLIF($3::text, media_items.overview), '') AS overview,
+			       COALESCE(NULLIF($6::text, media_items.tagline), '') AS tagline
+			FROM media_items
+			WHERE content_id = $1 AND tmdb_id = $9 AND tvdb_id = $10 AND imdb_id = $11
+			  AND NOT ` + itemFieldLockedSQL(fieldOverviewLocked) + `
+			FOR SHARE
+		) own
+		-- A row is only created to hold text.
+		WHERE own.overview <> '' OR own.tagline <> ''
+		   OR EXISTS (SELECT 1 FROM media_item_localizations stored WHERE stored.content_id = $1 AND stored.language = $2)
+		ON CONFLICT (content_id, language) DO UPDATE SET
+			overview = CASE WHEN ` + takesOverview + ` THEN EXCLUDED.overview ELSE loc.overview END,
+			overview_source = CASE WHEN ` + takesOverview + ` THEN 'provider' ELSE loc.overview_source END,
+			tagline = CASE WHEN ` + takesTagline + ` THEN EXCLUDED.tagline ELSE loc.tagline END,
+			tagline_source = CASE WHEN ` + takesTagline + ` THEN 'provider' ELSE loc.tagline_source END,
+			updated_at = NOW()
+		-- Only rows that change, so an unchanged refresh writes nothing.
+		WHERE ` + takesOverview + ` OR ` + takesTagline
+	if len(descriptions) == 0 {
+		return nil
+	}
+	// One round trip, as an item can have text in dozens of languages.
+	batch := &pgx.Batch{}
+	for _, d := range descriptions {
+		batch.Queue(sql, contentID, d.Language,
+			d.Overview.Text, d.Overview.Sent, d.Overview.Replace, d.Tagline.Text, d.Tagline.Sent, d.Tagline.Replace,
+			identity.Tmdb, identity.Tvdb, identity.Imdb)
+	}
+	if err := r.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("upserting media item localized descriptions: %w", err)
+	}
+	return nil
+}
