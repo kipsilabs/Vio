@@ -85,11 +85,20 @@ type NodeConfigBody struct {
 	// own library mount, "core" over HTTP from the core
 	// (nodesource.ModeLocal, nodesource.ModeCore). The node reads it at each
 	// source open, so it applies to jobs started after a change.
-	SourceAccess string          `json:"source_access"`
-	Playback     PlaybackConfig  `json:"playback"`
-	Download     DownloadConfig  `json:"download"`
-	Subtitles    SubtitlesConfig `json:"subtitles"`
-	Logging      LoggingConfig   `json:"logging"`
+	SourceAccess string `json:"source_access"`
+	// PathMappings place folders of the catalog's paths elsewhere on the
+	// node, for local source access (nodesource.MapPath). Read at each source
+	// open like SourceAccess. Omitted when empty, so a node without mappings
+	// keeps the revision it had before the field existed.
+	PathMappings []nodesource.PathMapping `json:"path_mappings,omitempty"`
+	Playback     PlaybackConfig           `json:"playback"`
+	Download     DownloadConfig           `json:"download"`
+	Subtitles    SubtitlesConfig          `json:"subtitles"`
+	Logging      LoggingConfig            `json:"logging"`
+	// Proxy is set in a proxy's document only; its other sections are the
+	// server settings with its row's overrides, as a transcode node's are.
+	// Omitted for a transcode node.
+	Proxy *ProxyConfig `json:"proxy,omitempty"`
 }
 
 // NodeIdentity is the node's registered row.

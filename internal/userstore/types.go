@@ -120,6 +120,9 @@ type DeviceEntry struct {
 type UpdateProfileInput struct {
 	Name   *string
 	Avatar *string
+	// AvatarSourceSHA256, when set, is the uploaded avatar's source hash to
+	// store with the avatar change.
+	AvatarSourceSHA256 *string
 	// PINHash replaces the profile's PIN: a bcrypt hash the caller made
 	// (passwordhash.Generate) before opening any transaction, or "" to remove
 	// the PIN.
