@@ -14,6 +14,21 @@ const episodeSortTitleSQL = `COALESCE(NULLIF(BTRIM(e.sort_title), ''), NULLIF(BT
 // expression, so a change here needs a migration.
 const episodeSortKeySQL = `LOWER(` + episodeSortTitleSQL + `)`
 
+// The columns episodeCatalogSelectBody shares with the shows-first page's
+// relations (episode_date_added_page.go).
+const (
+	episodeCatalogShowRatingColumns = `COALESCE(si.genres, '{}'::text[]) AS genres,
+		COALESCE(si.content_rating, '') AS content_rating,
+		si.content_rating_age,
+		si.advisory_age`
+	episodeCatalogShowFacetColumns = `COALESCE(si.studios, '{}'::text[]) AS studios,
+		COALESCE(si.networks, '{}'::text[]) AS networks,
+		COALESCE(si.countries, '{}'::text[]) AS countries,
+		COALESCE(si.keywords, '{}'::text[]) AS keywords,
+		COALESCE(si.original_language, '') AS original_language`
+	episodeCatalogShowStatusColumn = `COALESCE(NULLIF(BTRIM(si.status), ''), 'matched') AS status`
+)
+
 // episodeCatalogSelectBody is the hand-written subquery that hydrates episode
 // rows for the "episode" media scope, aliased "mi" so the shared catalog
 // projection can read it. The `si.type = 'series'` predicate is load-bearing,
@@ -31,6 +46,7 @@ const episodeCatalogSelectBody = `(
 		e.content_id,
 		e.air_date AS episode_air_date,
 		e.series_id AS episode_series_id,
+		si.title AS episode_series_title,
 		LOWER(COALESCE(NULLIF(BTRIM(si.sort_title), ''), si.title)) AS episode_series_sort_key,
 		e.season_number AS episode_season_number,
 		e.episode_number,
@@ -41,10 +57,7 @@ const episodeCatalogSelectBody = `(
 		COALESCE(NULLIF(BTRIM(e.default_metadata_language), ''), COALESCE(si.default_metadata_language, '')) AS default_metadata_language,
 		''::text AS original_title,
 		COALESCE(si.year, EXTRACT(YEAR FROM e.air_date)::integer, 0) AS year,
-		COALESCE(si.genres, '{}'::text[]) AS genres,
-		COALESCE(si.content_rating, '') AS content_rating,
-		si.content_rating_age,
-		si.advisory_age,
+		` + episodeCatalogShowRatingColumns + `,
 		COALESCE(si.advisory_source, '') AS advisory_source,
 		COALESCE(NULLIF(e.runtime, 0), COALESCE(si.runtime, 0)) AS runtime,
 		COALESCE(e.overview, '') AS overview,
@@ -79,11 +92,7 @@ const episodeCatalogSelectBody = `(
 		COALESCE(e.metadata_s3_path, '') AS metadata_s3_path,
 		COALESCE(e.metadata_etag, '') AS metadata_etag,
 		NULL::integer AS season_count,
-		COALESCE(si.studios, '{}'::text[]) AS studios,
-		COALESCE(si.networks, '{}'::text[]) AS networks,
-		COALESCE(si.countries, '{}'::text[]) AS countries,
-		COALESCE(si.keywords, '{}'::text[]) AS keywords,
-		COALESCE(si.original_language, '') AS original_language,
+		` + episodeCatalogShowFacetColumns + `,
 		CASE WHEN e.air_date IS NULL THEN NULL ELSE e.air_date::text END AS release_date,
 		NULL::date AS digital_release_date,
 		NULL::date AS physical_release_date,
@@ -95,13 +104,14 @@ const episodeCatalogSelectBody = `(
 		si.air_time,
 		si.air_timezone,
 		COALESCE(si.show_status, '') AS show_status,
+		COALESCE(si.episode_labels, '') AS episode_labels,
 		si.matched_at,
 		si.last_refreshed,
 		si.refresh_failures,
 		si.episode_metadata_incomplete,
 		si.episode_metadata_last_checked_at,
 		COALESCE(si.locked_fields, '{}'::integer[]) AS locked_fields,
-		COALESCE(NULLIF(BTRIM(si.status), ''), 'matched') AS status,
+		` + episodeCatalogShowStatusColumn + `,
 		e.created_at,
 		e.updated_at
 	FROM episodes e
@@ -122,63 +132,17 @@ const episodeCatalogSeriesParentGuard = `EXISTS (
 		  AND si.type = 'series'
 	)`
 
-// episodeLibraryMembershipClausesSQL renders the two ways an episode can hold a
-// library membership: the episode row itself has an episode_libraries row, or
-// one of its alias rows does. libraryAlias names the inner episode_libraries
-// alias and is package-owned. folderCondition optionally narrows both branches
-// and must reference that alias.
-//
-// The clauses are returned separately so a negated library scope renders as two
-// NOT EXISTS probes instead of one OR-ed predicate.
-func episodeLibraryMembershipClausesSQL(episodeIDExpr, libraryAlias, folderCondition string) (string, string) {
-	folder := ""
-	if folderCondition != "" {
-		folder = "\n\t\t  AND " + folderCondition
-	}
-	direct := fmt.Sprintf(`EXISTS (
+const episodeCatalogActiveLibraryExists = `EXISTS (
 		SELECT 1
-		FROM episode_libraries %[1]s
-		WHERE %[1]s.episode_id = %[2]s%[3]s
-	)`, libraryAlias, episodeIDExpr, folder)
-	aliased := fmt.Sprintf(`EXISTS (
-		SELECT 1
-		FROM episode_aliases ea
-		JOIN episode_libraries %[1]s ON %[1]s.episode_id = ea.alias_episode_id
-		WHERE ea.canonical_episode_id = %[2]s%[3]s
-	)`, libraryAlias, episodeIDExpr, folder)
-	return direct, aliased
-}
+		FROM episode_libraries el
+		WHERE el.episode_id = e.content_id
+	)`
 
-// episodeLibraryMembershipSQL accepts an episode through its own membership or
-// an alias row's membership. Membership alone is enough: the alias file does
-// not have to be present for the canonical episode to stay visible.
-func episodeLibraryMembershipSQL(episodeIDExpr, libraryAlias, folderCondition string) string {
-	direct, aliased := episodeLibraryMembershipClausesSQL(episodeIDExpr, libraryAlias, folderCondition)
-	return "(" + direct + "\n\tOR " + aliased + ")"
-}
+var episodeCatalogBaseRelation = fmt.Sprintf(episodeCatalogSelectBody, episodeCatalogActiveLibraryExists)
 
-// episodeLibraryExclusionSQL rejects an episode that has any membership, direct
-// or alias-owned, inside the excluded library scope.
-func episodeLibraryExclusionSQL(episodeIDExpr, libraryAlias, folderCondition string) string {
-	direct, aliased := episodeLibraryMembershipClausesSQL(episodeIDExpr, libraryAlias, folderCondition)
-	return "NOT " + direct + "\n\tAND NOT " + aliased
-}
-
-var episodeCatalogActiveLibraryExists = episodeLibraryMembershipSQL("e.content_id", "el", "")
-
-// episodeCatalogConditionsSQL wraps a render's scope predicates with the alias
-// exclusion every episode-catalog render must apply. A row named by
-// episode_aliases.alias_episode_id is a layout duplicate carrying another
-// episode's files; the catalog displays only its canonical row.
-func episodeCatalogConditionsSQL(scopePredicates string) string {
-	return "(" + scopePredicates + `)
-	  AND ` + EpisodeAliasExclusionSQL("e.content_id")
-}
-
-var episodeCatalogBaseRelation = fmt.Sprintf(
-	episodeCatalogSelectBody,
-	episodeCatalogConditionsSQL(episodeCatalogActiveLibraryExists),
-)
+// Only an unrestricted History query joined to the viewer's own watches
+// can name an episode after its last library membership was removed.
+var episodeHistoryBaseRelation = fmt.Sprintf(episodeCatalogSelectBody, "TRUE")
 
 func isEpisodeCatalogScope(scope string) bool {
 	return scope == "episode"
@@ -194,36 +158,41 @@ func catalogBaseRelationForScope(scope string) string {
 	return mediaItemsBaseRelation
 }
 
-func episodeCatalogBaseRelationForLibraries(
+// episodeCatalogLibraryChecks returns the episode relation's library tests:
+// the episode's own, on e, and its parent series', keyed on seriesKey.
+// sortJoined says the caller inner-joins the episode_libraries row of the one
+// allowed library, which is the episode's allowed-library test, so that test is
+// left out.
+func episodeCatalogLibraryChecks(
 	allowedLibraryIDs []int,
 	disabledLibraryIDs []int,
 	argIdx int,
-) (string, []any, bool) {
-	if len(allowedLibraryIDs) == 0 && len(disabledLibraryIDs) == 0 {
-		return episodeCatalogBaseRelation, nil, false
-	}
+	seriesKey string,
+	sortJoined bool,
+) (episode, series []string, args []any) {
+	args = make([]any, 0, len(allowedLibraryIDs)+len(disabledLibraryIDs))
 
-	var libraryPredicates []string
-	args := make([]any, 0, len(allowedLibraryIDs)+len(disabledLibraryIDs))
-
-	if len(allowedLibraryIDs) > 0 {
-		libraryPredicates = append(libraryPredicates, episodeLibraryMembershipSQL(
-			"e.content_id",
-			"el_scope_in",
-			fmt.Sprintf("el_scope_in.media_folder_id = ANY($%d)", argIdx),
-		))
+	switch {
+	case len(allowedLibraryIDs) > 0 && !sortJoined:
+		episode = append(episode, fmt.Sprintf(`EXISTS (
+		SELECT 1
+		FROM episode_libraries el_scope_in
+		WHERE el_scope_in.episode_id = e.content_id
+		  AND el_scope_in.media_folder_id = ANY($%d)
+	)`, argIdx))
 		args = append(args, allowedLibraryIDs)
 		argIdx++
-	} else if len(disabledLibraryIDs) > 0 {
-		libraryPredicates = append(libraryPredicates, episodeCatalogActiveLibraryExists)
+	case len(allowedLibraryIDs) == 0 && len(disabledLibraryIDs) > 0:
+		episode = append(episode, episodeCatalogActiveLibraryExists)
 	}
 
 	if len(disabledLibraryIDs) > 0 {
-		libraryPredicates = append(libraryPredicates, episodeLibraryExclusionSQL(
-			"e.content_id",
-			"el_scope_out",
-			fmt.Sprintf("el_scope_out.media_folder_id = ANY($%d)", argIdx),
-		))
+		episode = append(episode, fmt.Sprintf(`NOT EXISTS (
+		SELECT 1
+		FROM episode_libraries el_scope_out
+		WHERE el_scope_out.episode_id = e.content_id
+		  AND el_scope_out.media_folder_id = ANY($%d)
+	)`, argIdx))
 		args = append(args, disabledLibraryIDs)
 		argIdx++
 	}
@@ -232,11 +201,26 @@ func episodeCatalogBaseRelationForLibraries(
 	if len(allowedLibraryIDs) > 0 {
 		parentAccess.AllowedLibraryIDs = allowedLibraryIDs
 	}
-	appendLibraryAccessConditions("e.series_id", parentAccess, &libraryPredicates, &args, &argIdx)
+	appendLibraryAccessConditions(seriesKey, parentAccess, &series, &args, &argIdx)
+	return episode, series, args
+}
 
+// episodeCatalogBaseRelationForLibraries is the episode relation narrowed to
+// the viewer's libraries. See episodeCatalogLibraryChecks for sortJoined.
+func episodeCatalogBaseRelationForLibraries(
+	allowedLibraryIDs []int,
+	disabledLibraryIDs []int,
+	argIdx int,
+	sortJoined bool,
+) (string, []any, bool) {
+	if len(allowedLibraryIDs) == 0 && len(disabledLibraryIDs) == 0 {
+		return episodeCatalogBaseRelation, nil, false
+	}
+
+	episode, series, args := episodeCatalogLibraryChecks(allowedLibraryIDs, disabledLibraryIDs, argIdx, "e.series_id", sortJoined)
 	relation := fmt.Sprintf(
 		episodeCatalogSelectBody,
-		episodeCatalogConditionsSQL(strings.Join(libraryPredicates, "\n\tAND ")),
+		strings.Join(append(episode, series...), "\n\tAND "),
 	)
 	return relation, args, true
 }
