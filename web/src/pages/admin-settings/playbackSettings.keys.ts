@@ -81,7 +81,18 @@ export function remakeDescription(
     : t("web.admin.settings.playback.remake.widthNoPreviews");
 }
 
-export const WATCH_KEYS = ["playback.watched_threshold", "playback.min_resume_threshold"];
+export const MIN_RESUME_PERCENT_KEY = "playback.min_resume_threshold";
+export const MIN_RESUME_UNIT_KEY = "playback.min_resume_unit";
+export const MIN_RESUME_MINUTES_KEY = "playback.min_resume_minutes";
+export const MIN_RESUME_UNIT_PERCENT = "percent";
+export const MIN_RESUME_UNIT_MINUTES = "minutes";
+
+export const WATCH_KEYS = [
+  "playback.watched_threshold",
+  MIN_RESUME_PERCENT_KEY,
+  MIN_RESUME_UNIT_KEY,
+  MIN_RESUME_MINUTES_KEY,
+];
 
 export const SPEED_TEST_KEYS = [
   "playback.bandwidth_probe_automatic",

@@ -109,6 +109,26 @@ func MimeFromContainer(container string) string {
 // Range requests, conditional requests (including If-Match, If-Range, and
 // If-None-Match), and Content-Type detection.
 func ServeDirectPlay(w http.ResponseWriter, r *http.Request, filePath string) error {
+	return ServeDirectPlayWithOptions(w, r, filePath, DirectPlayOptions{})
+}
+
+// directStreamOutcomeRevoked is the outcome of a direct stream that
+// DirectPlayOptions.Abort ended: the server withdrew it, the client neither
+// left nor stalled.
+const directStreamOutcomeRevoked httpstream.StreamOutcome = "revoked"
+
+// DirectPlayOptions adjusts ServeDirectPlayWithOptions.
+type DirectPlayOptions struct {
+	// Abort ends the response early when it is closed. A direct-play response
+	// can be one request for the rest of the file, so an entry check cannot
+	// stop it once it has started: a revocation has to break the write
+	// itself. Callers that serve a playback session pass OpenStreams.Watch's
+	// channel.
+	Abort <-chan struct{}
+}
+
+// ServeDirectPlayWithOptions is ServeDirectPlay with the given options.
+func ServeDirectPlayWithOptions(w http.ResponseWriter, r *http.Request, filePath string, opts DirectPlayOptions) error {
 	// WriteTimeout; roll the write deadline with progress instead.
 	streamWriter := httpstream.NewRollingDeadlineWriter(w)
 	w = streamWriter
@@ -147,8 +167,18 @@ func ServeDirectPlay(w http.ResponseWriter, r *http.Request, filePath string) er
 	hadIfRange := len(r.Header.Values("If-Range")) > 0
 	ifRangeResult := directStreamIfRangeResult(r, etag, stat.ModTime())
 	directStreamActive.Inc()
+	// The declared length is then left unmet, so the client sees a broken
+	// response and not the end of the file.
+	stopAbort := OnAbort(opts.Abort, func() { _ = streamWriter.Abort() })
+	// Also on a panic out of ServeContent: the abort must not reach a
+	// connection this response has left.
+	defer stopAbort()
 	http.ServeContent(w, r, stat.Name(), stat.ModTime(), f)
+	revoked := stopAbort()
 	outcome := streamWriter.Outcome(r.Context())
+	if revoked {
+		outcome = directStreamOutcomeRevoked
+	}
 	status := streamWriter.StatusCode()
 	bytesSent := streamWriter.BytesWritten()
 	rangeStart := directStreamRangeStart(status, w.Header().Get("Content-Range"))

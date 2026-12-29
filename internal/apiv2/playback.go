@@ -417,6 +417,7 @@ type PlaybackRouteEventOutput struct {
 }
 
 func registerPlayback(reg *Registry) {
+	registerRemotePlayback(reg)
 	summaries := map[string]string{
 		opGetPlaybackCapabilities:  "Discover the playback installation, protocol versions, features and deliveries this server offers the viewer.",
 		opStartPlayback:            "Start a playback attempt and receive the protocol-v3 decision. Replaying the same attempt id with the same request returns the stored decision.",

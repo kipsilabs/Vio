@@ -20,6 +20,7 @@ export interface BrowseSelection {
   card: PickerCard;
   /** For a series from "continue together": the season the room is on. */
   season?: number;
+  episodeId?: string;
 }
 
 type Chip = "all" | "movies" | "series" | "together" | "watchlists" | "recent";

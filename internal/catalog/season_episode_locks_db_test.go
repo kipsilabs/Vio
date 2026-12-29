@@ -19,11 +19,11 @@ const (
 var lockTestProviderDate = time.Date(2020, 5, 6, 0, 0, 0, 0, time.UTC)
 
 func (f *artworkLockFixture) providerSeason() *models.Season {
-	return &models.Season{ContentID: f.season.ContentID, SeriesID: f.seriesID, SeasonNumber: 1, Title: "Provider season", Overview: "Provider overview", AirDate: &lockTestProviderDate}
+	return &models.Season{ContentID: f.season.ContentID, SeriesID: f.seriesID, SeasonNumber: 1, Title: "Provider season", Overview: "Provider overview", OverviewLanguage: "en", AirDate: &lockTestProviderDate}
 }
 
 func (f *artworkLockFixture) providerEpisode() *models.Episode {
-	return &models.Episode{ContentID: f.episode.ContentID, SeriesID: f.seriesID, SeasonNumber: 1, EpisodeNumber: 1, Title: "Provider episode", Overview: "Provider overview", AirDate: &lockTestProviderDate}
+	return &models.Episode{ContentID: f.episode.ContentID, SeriesID: f.seriesID, SeasonNumber: 1, EpisodeNumber: 1, Title: "Provider episode", Overview: "Provider overview", OverviewLanguage: "en", AirDate: &lockTestProviderDate}
 }
 
 func lockTestEdit(locks []int) *MetadataUpdate {
@@ -79,6 +79,9 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 			if !hasLockTestEdits(episode.Title, episode.Overview, episode.AirDate) {
 				t.Errorf("episode = %q, %q, %v, want the locked edits", episode.Title, episode.Overview, episode.AirDate)
 			}
+			if season.OverviewLanguage != "" || episode.OverviewLanguage != "" {
+				t.Errorf("overview languages = %q, %q, want none: the locked edits are in the row's", season.OverviewLanguage, episode.OverviewLanguage)
+			}
 			if !slices.Equal(season.LockedFields, locks) || !slices.Equal(episode.LockedFields, locks) {
 				t.Errorf("locks = %v, %v, want %v", season.LockedFields, episode.LockedFields, locks)
 			}
@@ -97,6 +100,56 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 		}
 	})
 
+	t.Run("an unlocked overview takes its language along", func(t *testing.T) {
+		f := newArtworkLockFixture(t, "locks-language")
+		check := func(step, want string) {
+			t.Helper()
+			if _, season, episode := f.read(t); season.OverviewLanguage != want || episode.OverviewLanguage != want {
+				t.Errorf("%s: overview languages = %q, %q, want %q", step, season.OverviewLanguage, episode.OverviewLanguage, want)
+			}
+		}
+		// The second refresh finds the same text, stored before its language was.
+		for _, language := range []string{"", "en"} {
+			season, episode := f.providerSeason(), f.providerEpisode()
+			season.OverviewLanguage, episode.OverviewLanguage = language, language
+			if err := errors.Join(
+				f.seasons.BulkUpsert(ctx, []*models.Season{season}),
+				f.episodes.BulkUpsert(ctx, f.seriesID, []*models.Episode{episode}),
+			); err != nil {
+				t.Fatal(err)
+			}
+			check("refresh", language)
+		}
+		// The edit form sends the overview back with every save.
+		overview := "Provider overview"
+		same := &MetadataUpdate{Overview: &overview}
+		if err := errors.Join(f.seasons.UpdateMetadata(ctx, f.season.ContentID, same), f.episodes.UpdateMetadata(ctx, f.episode.ContentID, same)); err != nil {
+			t.Fatal(err)
+		}
+		check("unchanged save", "en")
+		f.edit(t, nil)
+		check("edit", "")
+	})
+
+	t.Run("a locked overview keeps its language when the row's changes", func(t *testing.T) {
+		f := newArtworkLockFixture(t, "locks-row-language")
+		season, episode := f.providerSeason(), f.providerEpisode()
+		// The last write finds the row already in Slovak.
+		for _, language := range []string{"en", "sk", "sk"} {
+			f.edit(t, []int{fieldOverviewLocked})
+			season.DefaultMetadataLanguage, episode.DefaultMetadataLanguage = language, language
+			if err := errors.Join(f.seasons.Upsert(ctx, season), f.episodes.Upsert(ctx, episode)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, gotSeason, gotEpisode := f.read(t)
+		if gotSeason.DefaultMetadataLanguage != "sk" || gotSeason.OverviewTextLanguage() != "en" ||
+			gotEpisode.DefaultMetadataLanguage != "sk" || gotEpisode.OverviewTextLanguage() != "en" {
+			t.Errorf("season %q with %q text, episode %q with %q text, want Slovak rows with English text",
+				gotSeason.DefaultMetadataLanguage, gotSeason.OverviewTextLanguage(), gotEpisode.DefaultMetadataLanguage, gotEpisode.OverviewTextLanguage())
+		}
+	})
+
 	t.Run("an episode's runtime can lock", func(t *testing.T) {
 		f := newArtworkLockFixture(t, "locks-runtime")
 		runtime, locks := 77, []int{fieldRuntimeLocked}
@@ -109,6 +162,21 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 		_, _, episode := f.read(t)
 		if episode.Runtime != runtime || !slices.Equal(episode.LockedFields, locks) {
 			t.Errorf("episode runtime = %d with locks %v, want %d locked", episode.Runtime, episode.LockedFields, runtime)
+		}
+	})
+
+	t.Run("an edit saves image slot locks", func(t *testing.T) {
+		f := newArtworkLockFixture(t, "locks-artwork")
+		seasonLocks, episodeLocks := []int{fieldPosterLocked, fieldBackdropLocked}, []int{fieldStillLocked}
+		if err := f.seasons.UpdateMetadata(ctx, f.season.ContentID, &MetadataUpdate{LockedFields: &seasonLocks}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.episodes.UpdateMetadata(ctx, f.episode.ContentID, &MetadataUpdate{LockedFields: &episodeLocks}); err != nil {
+			t.Fatal(err)
+		}
+		_, season, episode := f.read(t)
+		if !slices.Equal(season.LockedFields, seasonLocks) || !slices.Equal(episode.LockedFields, episodeLocks) {
+			t.Errorf("locks = %v, %v, want %v, %v", season.LockedFields, episode.LockedFields, seasonLocks, episodeLocks)
 		}
 	})
 
@@ -125,18 +193,6 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 			}
 		}
 	})
-}
-
-// Artwork locks on the series, and a season has no runtime, so either lock on
-// these rows would count without guarding anything.
-func TestLockableFieldsKeepOnlyWhatARowCanHonor(t *testing.T) {
-	requested := []int{fieldNameLocked, fieldRuntimeLocked, fieldImagesLocked}
-	if got := lockableFields(requested, seasonLockedColumns); !slices.Equal(got, []int{fieldNameLocked}) {
-		t.Errorf("season keeps %v, want only the name lock", got)
-	}
-	if got := lockableFields(requested, episodeLockedColumns); !slices.Equal(got, []int{fieldNameLocked, fieldRuntimeLocked}) {
-		t.Errorf("episode keeps %v, want the name and runtime locks", got)
-	}
 }
 
 // A season or episode stores the title details an admin edits, and the item
@@ -185,15 +241,15 @@ func TestSeasonEpisodeEditsKeepTitleDetailsDB(t *testing.T) {
 func TestLockChangesKeepConcurrentLocksDB(t *testing.T) {
 	ctx := context.Background()
 	f := newArtworkLockFixture(t, "lock-changes")
-	const stored = fieldReleaseDatesLocked // held before both edits
+	const stored = fieldOverviewLocked // held before both edits
 	for _, tc := range []struct {
 		name, table, id string
 		update          func(context.Context, string, *MetadataUpdate) error
 		first, second   int // each editor's added lock
 	}{
-		{"series", "media_items", f.seriesID, f.details.UpdateMediaItemMetadata, fieldNameLocked, fieldOverviewLocked},
-		{"season", "seasons", f.season.ContentID, f.details.UpdateSeasonMetadata, fieldNameLocked, fieldOverviewLocked},
-		{"episode", "episodes", f.episode.ContentID, f.details.UpdateEpisodeMetadata, fieldNameLocked, fieldRuntimeLocked},
+		{"series", "media_items", f.seriesID, f.details.UpdateMediaItemMetadata, fieldPosterLocked, fieldBackdropLocked},
+		{"season", "seasons", f.season.ContentID, f.details.UpdateSeasonMetadata, fieldPosterLocked, fieldBackdropLocked},
+		{"episode", "episodes", f.episode.ContentID, f.details.UpdateEpisodeMetadata, fieldNameLocked, fieldStillLocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.update(ctx, tc.id, &MetadataUpdate{LockedFields: &[]int{stored}}); err != nil {

@@ -7,6 +7,8 @@ export type EngineTransfer = "sdr" | "pq" | "hlg";
  */
 export interface EngineSourceSpec {
   url: string;
+  /** Range-stripe URL when the server named one (see parallel_range_url). */
+  parallelRangeUrl?: string;
   headers: Record<string, string>;
   /** Server container name: `mkv` (Matroska and WebM) or `mp4`. */
   container: string;
@@ -19,6 +21,10 @@ export interface EngineSourceSpec {
     width: number;
     height: number;
     transfer: EngineTransfer;
+    /** The source range is hdr_unknown: present as-is, labeled honestly. */
+    transferUnknown?: boolean;
+    /** HDR requires an extended WebGPU canvas on the current graphics output. */
+    output?: "sdr" | "hdr";
     /**
      * Drop Dolby Vision RPU and enhancement-layer NAL units before decoding,
      * so an ordinary HEVC decoder sees only the base layer.

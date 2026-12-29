@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -19,6 +18,8 @@ const (
 	tablePluginProvisionOwnership = "plugin_provision_ownership"
 	tablePluginAuthBindings       = "plugin_auth_bindings"
 	tablePluginAuthIdentities     = "plugin_auth_identities"
+	tableAuthPersonKeys           = "auth_person_keys"
+	tableAuthDeviceKeys           = "auth_device_keys"
 )
 
 const (
@@ -26,26 +27,19 @@ const (
 	// reset and verification tokens): the dump leaves their rows out, so a
 	// restore brings none back and every client signs in again.
 	secretLeftOut secretHandling = iota + 1
-	// secretCarried tables hold long-lived credentials that clients and other
-	// services present to Silo. A full restore does not bring back the
-	// backup's rows, since a credential revoked after the backup would work
-	// again and one created since would stop working: it keeps the live
-	// server's rows as they are right before the swap, less those whose
-	// owner is not in the restored data. A separate restore keeps none.
+	// secretCarried tables hold long-lived credentials. A full restore keeps
+	// the live server's rows (less owners not in the restored data), not the
+	// backup's, so a revoked credential stays revoked; a separate restore
+	// keeps none.
 	secretCarried
 	// secretRestored tables are restored with the rest of the data: what looks
 	// like a secret admits no one to this server, or belongs to the record
 	// it is restored with (why says which).
 	secretRestored
 	// secretScrubbed tables hold where this server connects to an outside
-	// service and the key or token it presents there, in rows other
-	// restored data refers to. A full restore keeps the backup's rows, but
-	// each takes its address and credentials from the live row with its
-	// key; one the live server does not have (deleted since, or every row
-	// of another deployment's backup) is restored with its credentials
-	// cleared and turned off, until an admin enters them again. A backup's
-	// credentials never reach a service again, nor the live ones the
-	// backup's address.
+	// service and its key there, in rows other restored data refers to. A
+	// full restore keeps the backup's rows but takes address/credentials
+	// from the live row; a row it does not have is restored cleared and off.
 	secretScrubbed
 )
 
@@ -108,6 +102,8 @@ type carrySpec struct {
 	owners []string
 	// describe names a dropped row, over r, without any key material.
 	describe string
+	// restoredStay keeps restored rows a live row does not replace.
+	restoredStay bool
 	// limit, when set, turns a switch off on a carried row instead of
 	// dropping it.
 	limit *carryLimit
@@ -142,16 +138,17 @@ const everyRow = "true"
 
 // Columns several carried tables share.
 const (
-	columnUserID        = "user_id"
-	columnDeviceID      = "device_id"
-	columnAutoProvision = "auto_provision"
-	columnInstallation  = "plugin_installation_id"
-	columnProfileID     = "profile_id"
-	columnBaseURL       = "base_url"
-	columnPluginConfig  = "plugin_config"
-	columnAPIKeyRef     = "api_key_ref" //nolint:gosec // G101: a column name, not a credential
-	columnURL           = "url"
-	columnBorrowedFrom  = "request_integration_id"
+	columnUserID           = "user_id"
+	columnDeviceID         = "device_id"
+	columnAutoProvision    = "auto_provision"
+	columnInstallation     = "plugin_installation_id"
+	columnProfileID        = "profile_id"
+	columnBaseURL          = "base_url"
+	columnConfigCiphertext = "config_ciphertext"
+	columnPluginConfig     = "plugin_config"
+	columnAPIKeyRef        = "api_key_ref" //nolint:gosec // G101: a column name, not a credential
+	columnURL              = "url"
+	columnBorrowedFrom     = "request_integration_id"
 )
 
 // ownerCarried is the SQL condition, over the live row r, that the account
@@ -476,6 +473,9 @@ type CarriedCredentials struct {
 	// Stricter names the security switches kept at the live server's
 	// stricter value (stricterFlags).
 	Stricter []string
+	// DialogueOff names the libraries whose dialogue processing was turned
+	// off because no live server's flags were kept.
+	DialogueOff []string
 	// Limited names the rows carried with a switch turned off (carryLimit),
 	// and why.
 	Limited []string
@@ -487,130 +487,8 @@ type CarriedCredentials struct {
 	// not have, which an older backup predates: it has no rows of them to
 	// replace, and the live server's are not carried.
 	Absent []string
-}
-
-// carryCredentials replaces the restored database's credentials with the
-// live server's (liveURL), or with none when liveURL is "", and prints
-// what it kept and dropped.
-func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL string, out io.Writer) (bool, error) {
-	carriedRows, err := loader.CarryCredentials(ctx, dbURL, liveURL)
-	if err != nil {
-		return false, fmt.Errorf("replacing the restored %s: %w", carriedKinds, err)
-	}
-	if liveURL == "" {
-		_, _ = fmt.Fprintf(out, "Left out the backup's %s; create new ones after Silo starts.\n", carriedKinds)
-		return carriedRows.pluginProvisionRestricted, nil
-	}
-	if len(carriedRows.Absent) > 0 {
-		_, _ = fmt.Fprintf(out, "The backup's schema predates %s; this server's rows of them are not carried.\n", strings.Join(carriedRows.Absent, ", "))
-	}
-	var kept []string
-	for _, t := range secretTablesHandled(secretCarried) {
-		if n := carriedRows.Kept[t.name]; n > 0 {
-			kept = append(kept, fmt.Sprintf("%s (%d)", t.why, n))
-		}
-	}
-	if len(kept) == 0 {
-		kept = append(kept, "none")
-	}
-	_, _ = fmt.Fprintf(out, "Kept this server's %s in place of the backup's: %s.\n", carriedKinds, strings.Join(kept, ", "))
-	if len(carriedRows.Dropped) > 0 {
-		_, _ = fmt.Fprintf(out, "Dropped %d whose owner is not in the backup, is another account there with the same id, or has more authority there than here, or that the backup's older schema cannot hold beside another account's: %s\n",
-			len(carriedRows.Dropped), strings.Join(carriedRows.Dropped, ", "))
-	}
-	if len(carriedRows.Cleared) > 0 {
-		_, _ = fmt.Fprintf(out, "Cleared the credentials of %d connections to outside services this server does not have, and turned them off; enter them again to use them: %s\n",
-			len(carriedRows.Cleared), strings.Join(carriedRows.Cleared, ", "))
-	}
-	if len(carriedRows.Limited) > 0 {
-		_, _ = fmt.Fprintf(out, "Kept %d with less than they had: %s\n", len(carriedRows.Limited), strings.Join(carriedRows.Limited, "; "))
-	}
-	if len(carriedRows.Stricter) > 0 {
-		kept := counted(len(carriedRows.Stricter), "security switch as this server has it", "security switches as this server has them")
-		_, _ = fmt.Fprintf(out, "Kept %s, stricter than the backup: %s\n", kept, strings.Join(carriedRows.Stricter, ", "))
-	}
-	return carriedRows.pluginProvisionRestricted, nil
-}
-
-// CarryCredentials replaces the carried secretTables rows of dbURL with
-// the rows of liveURL, or deletes them when liveURL is "", in one
-// transaction.
-func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (CarriedCredentials, error) {
-	tables := secretTablesHandled(secretCarried)
-	scrubbed := secretTablesHandled(secretScrubbed)
-	live := make([]string, len(tables))
-	for i := range live {
-		live[i] = "[]"
-	}
-	liveState := liveCredentials{plugins: "[]", scrubbed: slices.Repeat([]string{"[]"}, len(scrubbed))}
-	if liveURL != "" {
-		var err error
-		if liveState, err = readLiveCredentials(ctx, liveURL, tables, live); err != nil {
-			return CarriedCredentials{}, fmt.Errorf("reading the live server's credentials: %w", err)
-		}
-	}
-	conn, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		return CarriedCredentials{}, err
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	result := CarriedCredentials{Kept: map[string]int{}}
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := preparePluginCredentialCarry(ctx, tx, liveState); err != nil {
-			return err
-		}
-		// A backup of an older schema may predate a table.
-		present, presentErr := tablesPresent(ctx, tx, append(slices.Clone(tables), scrubbed...))
-		if presentErr != nil {
-			return presentErr
-		}
-		keep := func(t secretTable) bool {
-			if present[t.name] {
-				return true
-			}
-			result.Absent = append(result.Absent, t.name)
-			return false
-		}
-		tables, live = keepWhere(tables, live, keep)
-		scrubbed, liveState.scrubbed = keepWhere(scrubbed, liveState.scrubbed, keep)
-		if err := sameAccounts(ctx, tx, liveState.accounts); err != nil {
-			return err
-		}
-		// The stricter switches first, so the authority the carry compares
-		// is the restored server's as it will start: an account kept
-		// disabled, a library deleted since restored disabled.
-		if liveURL != "" {
-			if err := keepStricterFlags(ctx, tx, liveState.stricter, &result); err != nil {
-				return err
-			}
-		}
-		if err := carriedOwners(ctx, tx, liveState.authority); err != nil {
-			return err
-		}
-		if err := carriedGrants(ctx, tx, tables, live, liveState.grants); err != nil {
-			return err
-		}
-		for i, table := range tables {
-			if table.name == "stream_nodes" {
-				if err := reconcileRestoredStreamNodeReferences(ctx, tx, live[i]); err != nil {
-					return fmt.Errorf("stream_nodes historical references: %w", err)
-				}
-			}
-			if err := table.carryInto(ctx, tx, live[i], &result); err != nil {
-				return fmt.Errorf("%s: %w", table.name, err)
-			}
-		}
-		for i, table := range scrubbed {
-			if err := table.scrubInto(ctx, tx, liveState.scrubbed[i], &result); err != nil {
-				return fmt.Errorf("%s: %w", table.name, err)
-			}
-		}
-		if err := pauseGroupMappings(ctx, tx, &result); err != nil {
-			return fmt.Errorf("access-group mappings: %w", err)
-		}
-		return advanceAccountIDs(ctx, tx, liveState.accounts)
-	})
-	return result, err
+	// AppKeys is what appKeySettle did.
+	AppKeys SettledAppKeys
 }
 
 // tablesPresent says which of tables the database has.

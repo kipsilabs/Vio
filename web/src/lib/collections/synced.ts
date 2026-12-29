@@ -102,6 +102,13 @@ export function franchiseIdOf(typed: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+/**
+ * How an MDBList list orders its titles: MDBList's ranking (its feed's
+ * default), or the order the list's owner arranged by hand, which MDBList
+ * calls Custom Order. MDBList doesn't say whether a list has one.
+ */
+export type MDBListFeedOrder = "rank" | "custom";
+
 /** "mdblist.com/lists/u/top": a list link as the source card shows it. */
 export function shownLink(link: string) {
   return link

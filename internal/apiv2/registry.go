@@ -51,6 +51,7 @@ var classes = map[Class]bool{
 // read the declaration at request time.
 const (
 	metaClass           = "silo.class"
+	metaQuietLog        = "silo.quiet_log"
 	metaPermission      = "silo.permission"
 	metaDemoRestricted  = "silo.demo_restricted"
 	metaProfileOptional = "silo.profile_optional"
@@ -63,6 +64,7 @@ const (
 	metaRetrySafety     = "silo.retry_safety"
 	metaDeprecation     = "silo.deprecation"
 	metaBlankBodyAbsent = "silo.blank_body_absent"
+	metaBodyNoMediaType = "silo.body_no_media_type"
 	// metaIdentityOnly marks an operation whose output declares an ETag: its
 	// responses are served identity-encoded (IdentityEncoded), so a request
 	// that forbids identity is refused up front (encodingGuard).
@@ -144,9 +146,21 @@ type Operation struct {
 	// engine's permissions. metadata_curation is item-scoped: its gate reads
 	// the {id} path parameter, so an operation naming it must declare one.
 	Permission string
+	// LibraryScoped runs the permission's library gate instead of its item
+	// gate, for an operation with no single target item, such as a listing.
+	// The gate records the caller's library scope (for metadata_curation,
+	// access.MetadataCurationScope) and the handler holds its results to it.
+	LibraryScoped bool
 	// DemoRestricted marks a mutation that demo mode refuses to non-admins.
 	// It is refused on reads and on ClassPublic, where no gate runs.
 	DemoRestricted bool
+	// Origins is what a login session opened a given way may do with the
+	// operation (origin_decisions.go). Every operation of class
+	// authenticated, profile scoped or permission gated states a decision
+	// for a session another app's key opened, reads included; the origin
+	// gate enforces a refusal right after authentication. It is refused on
+	// ClassPublic and ClassActingAdmin.
+	Origins OriginDecisions
 	// ProfileOptional, on a ClassProfileScoped operation, accepts an absent
 	// X-Profile-Id: viewer access still resolves and judges a present header,
 	// but the profile-required gate is not run, as on the v1 routes whose
@@ -233,6 +247,10 @@ type Operation struct {
 	// already calling it bodiless, so those calls keep working; only a
 	// non-blank body must be application/json.
 	BlankBodyIsAbsent bool
+	// BodyMayLackMediaType accepts a body sent with no Content-Type header, for
+	// a client whose HTTP stack sends none. The operation must read and decode
+	// the body itself; a Content-Type that is present is still checked.
+	BodyMayLackMediaType bool
 	// Audited opts a mutation outside /admin into domain audit rows: the
 	// account, permission and credential actions its service records through
 	// auditmutation (docs/admin-api.md, "Account and permission audit
@@ -260,6 +278,9 @@ type Registry struct {
 
 	mu                      sync.Mutex
 	ops                     []Declared
+	origins                 map[string]OriginDecisions
+	permissionOps           map[string][]string
+	sameOriginPaths         []string
 	routes                  map[routeKey]struct{}
 	publicCapabilitySchemas map[string]bool
 
@@ -320,6 +341,8 @@ func (reg *Registry) Declared() []Declared {
 // not a request failure.
 func Register[I, O any](reg *Registry, op Operation, handler func(context.Context, *I) (*O, error)) {
 	handler = prepareCapabilityOperation(&op, handler)
+	reg.recordOrigins(op.OperationID, op.Origins)
+	reg.recordPermission(op.Permission, op.OperationID)
 	if op.Audited {
 		audited := handler
 		handler = func(ctx context.Context, in *I) (*O, error) {
@@ -353,6 +376,7 @@ func Register[I, O any](reg *Registry, op Operation, handler func(context.Contex
 	op.Metadata[metaCreateOnly] = op.CreateOnly
 	op.Metadata[metaRetrySafety] = string(op.RetrySafety)
 	op.Metadata[metaBlankBodyAbsent] = op.BlankBodyIsAbsent
+	op.Metadata[metaBodyNoMediaType] = op.BodyMayLackMediaType
 	if op.Deprecation != nil {
 		op.Metadata[metaDeprecation] = op.Deprecation
 	}

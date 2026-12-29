@@ -407,3 +407,72 @@ export default function MediaCarousel({
     </section>
   );
 }
+
+/**
+ * The carousel's track without its header: for rows that draw their own
+ * heading (Home's On Now row). Same scrolling viewport and slide windowing
+ * as MediaCarousel, with the page-edge padding Home rows use.
+ */
+export function MediaCarouselTrack({
+  loading = false,
+  children,
+  skeletonCount = 7,
+  skeletonAspect = "aspect-[2/3]",
+  startSlide,
+  onNearEnd,
+}: {
+  loading?: boolean;
+  children: ReactNode;
+  skeletonCount?: number;
+  skeletonAspect?: string;
+  startSlide?: number;
+  onNearEnd?: () => void;
+}) {
+  const t = useT();
+  const { emblaApi, emblaRef, scrollPrev, scrollNext } = useCarouselEmbla();
+  useEffect(() => {
+    if (!emblaApi || startSlide === undefined) return;
+    const snap = emblaApi
+      .internalEngine()
+      .slideRegistry.findIndex((slides) => slides.includes(startSlide));
+    if (snap >= 0) emblaApi.scrollTo(snap, true);
+  }, [emblaApi, startSlide]);
+  const slides = useMemo(
+    () =>
+      loading
+        ? Array.from({ length: skeletonCount }, (_, i) => ({
+            key: `skeleton:${i}`,
+            node: (
+              <div className="w-[130px] sm:w-[150px] lg:w-[178px]">
+                <Skeleton className={`w-full ${skeletonAspect} rounded-lg`} />
+                <Skeleton className="mt-2 h-4 w-3/4 rounded" />
+                <Skeleton className="mt-1 h-3 w-1/2 rounded" />
+              </div>
+            ),
+          }))
+        : collectSlides(children),
+    [children, loading, skeletonAspect, skeletonCount],
+  );
+  return (
+    <div
+      ref={emblaRef}
+      className="embla__viewport overflow-hidden pe-4 sm:pe-6 lg:pe-10 xl:pe-12"
+      tabIndex={0}
+      aria-label={t("web.catalog.carousel.label")}
+      onKeyDown={(e) => {
+        const key = readingArrowKey(e);
+        if (key === "ArrowLeft") {
+          scrollPrev();
+        } else if (key === "ArrowRight") {
+          scrollNext();
+        }
+      }}
+    >
+      <CarouselSlideList
+        slides={slides}
+        className="embla__container flex cursor-grab list-none gap-4 ps-4 sm:ps-6 lg:gap-5 lg:ps-10 xl:ps-12"
+        onNearEnd={onNearEnd}
+      />
+    </div>
+  );
+}

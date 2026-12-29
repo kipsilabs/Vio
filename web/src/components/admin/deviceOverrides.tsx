@@ -19,6 +19,7 @@ import {
   formatSettingValue,
   getSettingDefinition,
   isStructuredSetting,
+  deviceSettingKeysForRevision,
 } from "@/lib/settingsDisplay";
 import { SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { manifestPlatformFor, settingAppliesToPlatform } from "@/lib/deviceSettingGroups";
@@ -511,6 +512,7 @@ export interface DeviceProfileTabsProps {
   onChangeSetting: (setting: AdminDeviceSetting, value: string) => void;
   updatePending: boolean;
   resetPending?: boolean;
+  isEditPending: (setting: AdminDeviceSetting) => boolean;
 }
 
 interface RenderedRow {
@@ -529,11 +531,12 @@ interface RenderedRow {
  */
 export function deviceSettingKeysForPlatform(
   devicePlatform: string | undefined,
+  manifestRevision: number | undefined,
   storedKeys: Iterable<string> = [],
 ): SettingKey[] {
   const platform = manifestPlatformFor(devicePlatform);
   const stored = new Set(storedKeys);
-  return ALL_DEVICE_SETTING_KEYS.filter(
+  return deviceSettingKeysForRevision(manifestRevision).filter(
     (key) => stored.has(key) || settingAppliesToPlatform(key, platform),
   );
 }
@@ -609,6 +612,7 @@ export function DeviceProfileTabs({
   onChangeSetting,
   updatePending,
   resetPending = false,
+  isEditPending,
 }: DeviceProfileTabsProps) {
   const t = useT();
   const [activeId, setActiveId] = useState<string | null>(initialProfileId ?? null);
@@ -780,7 +784,7 @@ export function DeviceProfileTabs({
               isOverride={isOverride}
               inherited={inherited}
               anomaly={anomaliesByKey.get(setting.key) ?? null}
-              disabled={updatePending}
+              disabled={updatePending || isEditPending(setting)}
               onChange={onChangeSetting}
               onEditJson={onEditJson}
               onReset={onResetSetting}

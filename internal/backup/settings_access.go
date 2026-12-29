@@ -36,9 +36,10 @@ const (
 var accessSettings = func() map[string]widerFunc {
 	m := map[string]widerFunc{
 		// Who may sign in, and how.
-		settingLocalPasswordLogin:        on,
-		"auth.email_auto_match":          on,
-		config.AuthUserAPIKeysSettingKey: on,
+		settingLocalPasswordLogin:         on,
+		"auth.email_auto_match":           on,
+		config.AuthUserAPIKeysSettingKey:  on,
+		config.AuthAppKeySignInSettingKey: on,
 		// What a new password must contain: a weaker policy grants more.
 		config.AuthPasswordMinLengthSettingKey:        shorterPasswordMinimum,
 		config.AuthPasswordRequireUppercaseSettingKey: off,
@@ -87,9 +88,10 @@ var accessSettings = func() map[string]widerFunc {
 		// What leaves the server: downloads, library data sent to outside AI
 		// and embedding providers, markers shared online, and the server's
 		// advertisement on the local network.
-		"download.enabled":           on,
-		"download.transcode_enabled": on,
-		"metadata_ai.enabled":        on,
+		"download.enabled":                 on,
+		"download.transcode_enabled":       on,
+		"metadata_ai.enabled":              on,
+		config.UnderstoryEnabledSettingKey: on,
 		// What spends on an outside AI provider: translating metadata when
 		// a viewer opens a title (off, on request, or on its own), the
 		// pricier service tiers, and how many transcription jobs a user may

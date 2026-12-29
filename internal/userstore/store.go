@@ -39,6 +39,12 @@ type PreferenceSettingsWriter interface {
 	// transaction as a legacy account-setting mutation. This closes the
 	// create/write window where a newly committed profile could miss fan-out.
 	ListProfileIDs(ctx context.Context) ([]string, error)
+	// NewProfileSubtitles reads the snapshot a newly created profile starts from.
+	NewProfileSubtitles(ctx context.Context) (string, error)
+	// ListProfileNames reads every profile's ID and name inside the
+	// transaction. A create or rename checks the name against it after the
+	// account lock, so two overlapping writes can't both take one name.
+	ListProfileNames(ctx context.Context) ([]ProfileName, error)
 	// UpdateProfile writes the legacy profile preference columns that shipped
 	// clients still mutate during the canonical-settings cutover.
 	UpdateProfile(ctx context.Context, id string, u UpdateProfileInput) error
@@ -267,7 +273,7 @@ type UserStore interface {
 
 	// Section Overrides
 	ListSectionOverrides(ctx context.Context, profileID, scope, libraryID string) ([]SectionOverride, error)
-	SaveSectionOverrides(ctx context.Context, profileID, scope, libraryID string, overrides []SectionOverride) error
+	SaveSectionOverrides(ctx context.Context, profileID, scope, libraryID string, listed []string, overrides []SectionOverride) error
 	ResetSectionOverrides(ctx context.Context, profileID, scope, libraryID string) error
 	// RenameCollectionRows retitles the account's profile-built rows for one
 	// collection (kind is CollectionKindLibrary or CollectionKindUser) whose

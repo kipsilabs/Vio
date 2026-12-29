@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, type ReactNode } from "react";
 import { Lock, Unlock } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -71,9 +71,55 @@ const FIELD_LOCK_MAPS: Partial<Record<ItemDetail["type"], Record<string, number>
 };
 
 interface EditMetadataDialogProps {
+  libraryId?: number;
   item: ItemDetail;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Renders the editor in place (Metadata Manager) instead of in a dialog. */
+  inline?: boolean;
+  /** Omits the outer card border and duplicate title header (when hosted inside ItemWorkspace). */
+  flush?: boolean;
+  /** Omits the Images section when artwork lives in the host's Artwork tab. */
+  hideImages?: boolean;
+  /** Opens this section; a new request object opens it again. */
+  sectionRequest?: SectionRequest;
+  /** Optional inline notice shown below the dialog header (e.g. stale refresh warning). */
+  banner?: ReactNode;
+}
+
+/** Asks an inline editor to show a section, keeping its unsaved edits. */
+export interface SectionRequest {
+  section: Section;
+}
+
+/**
+ * The same editor as EditMetadataDialog, laid out in the page. Saving or
+ * discarding starts a fresh form from the item as it now is.
+ */
+export function EditMetadataPanel({
+  item,
+  sectionRequest,
+  flush = false,
+  hideImages = false,
+}: {
+  item: ItemDetail;
+  sectionRequest?: SectionRequest;
+  flush?: boolean;
+  hideImages?: boolean;
+}) {
+  const [generation, setGeneration] = useState(0);
+  return (
+    <EditMetadataForm
+      key={`${item.content_id}:${generation}`}
+      item={item}
+      open
+      inline
+      flush={flush}
+      hideImages={hideImages}
+      sectionRequest={sectionRequest}
+      onOpenChange={() => setGeneration((g) => g + 1)}
+    />
+  );
 }
 
 // The item pages keep this dialog mounted while it is closed, and a page stays
@@ -91,9 +137,18 @@ export default function EditMetadataDialog(props: EditMetadataDialogProps) {
   return <EditMetadataForm key={`${props.item.content_id}:${opening.count}`} {...props} />;
 }
 
-function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps) {
+function EditMetadataForm({ libraryId, item, open, onOpenChange, inline = false, flush = false, hideImages = false, sectionRequest, banner }: EditMetadataDialogProps) {
   const t = useT();
-  const [activeSection, setActiveSection] = useState<Section>("general");
+  const [activeSection, setActiveSection] = useState<Section>(sectionRequest?.section ?? "general");
+  // A new request switches sections without a remount, which would drop edits.
+  const [seenRequest, setSeenRequest] = useState(sectionRequest);
+  if (sectionRequest !== seenRequest) {
+    setSeenRequest(sectionRequest);
+    if (sectionRequest) setActiveSection(sectionRequest.section);
+  }
+  void libraryId;
+  void inline;
+  void flush;
   // Keep only the fields this opening edited, like the locks below. The rest
   // show the item as it is now, so a refetch that lands while the dialog is
   // open, after a save or Reset to Provider, shows through instead of being
@@ -127,7 +182,7 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
   const canResetToProvider = fieldLockMap !== undefined && item.type !== "audiobook";
   const canEditImages = useIsActingAdmin();
   const visibleSections = SECTIONS.filter(
-    (s) => s.types.includes(item.type) && (s.key !== "images" || canEditImages),
+    (s) => s.types.includes(item.type) && (s.key !== "images" || (canEditImages && !hideImages)),
   );
   const effectiveActiveSection = visibleSections.some((section) => section.key === activeSection)
     ? activeSection
@@ -313,6 +368,7 @@ function EditMetadataForm({ item, open, onOpenChange }: EditMetadataDialogProps)
               </span>
             )}
           </DialogHeader>
+          {banner ? <div className="shrink-0 px-5 pt-3">{banner}</div> : null}
 
           <div
             className="flex min-h-0 flex-1 flex-col sm:flex-row"

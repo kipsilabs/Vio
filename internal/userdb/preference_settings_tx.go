@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -54,6 +55,29 @@ func (tx *preferenceSettingsTx) ListProfileIDs(_ context.Context) ([]string, err
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func (tx *preferenceSettingsTx) ListProfileNames(_ context.Context) ([]userstore.ProfileName, error) {
+	rows, err := tx.exec.Query("SELECT id, name FROM profiles ORDER BY created_at, id")
+	if err != nil {
+		return nil, fmt.Errorf("listing profile names: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []userstore.ProfileName
+	for rows.Next() {
+		var p userstore.ProfileName
+		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, fmt.Errorf("scanning profile name: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (tx *preferenceSettingsTx) NewProfileSubtitles(ctx context.Context) (string, error) {
+	var raw string
+	err := tx.exec.QueryRowContext(ctx, "SELECT COALESCE((SELECT value FROM server_settings WHERE key = ?), '')", settingscontract.NewProfileSubtitlesKey).Scan(&raw)
+	return raw, err
 }
 
 func (tx *preferenceSettingsTx) CreateProfile(_ context.Context, profile userstore.Profile) error {

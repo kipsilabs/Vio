@@ -10,6 +10,26 @@ import { isPlaybackSessionEndedError } from "../player-fetch";
 import { toMediaTime } from "../utils/mediaTimeline";
 
 /**
+ * The video has no position that stands for what the viewer sees: it has none yet, or it has not
+ * caught up with the playhead on screen.
+ */
+export class PlaybackPositionError extends Error {}
+
+/** A progress report the server accepted. */
+export interface AcceptedProgressReport {
+  sessionId: string;
+  /** The position the report carried, in seconds on the original media timeline. */
+  position: number;
+  /** Whether the report said the video was paused. */
+  isPaused: boolean;
+  /**
+   * The pause the report belongs to: the pauses of this player are numbered from 1
+   * as they begin, before the report of the pause is sent. 0 for a report of play.
+   */
+  pauseId: number;
+}
+
+/**
  * Reports watch progress to the server every 10 seconds.
  * Reads currentTime and paused state from the video element.
  * An optional streamOriginRef maps player-local time back onto the original

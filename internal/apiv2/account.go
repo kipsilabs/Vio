@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -193,6 +194,16 @@ func (reg *Registry) getCurrentUser(ctx context.Context, _ *struct{}) (*AccountO
 		return nil, serviceProblem(err)
 	}
 	return &AccountOutput{Body: accountFromView(view)}, nil
+}
+
+func (reg *Registry) accountForSession(view handlers.UserView, kind auth.SessionKind) Account {
+	out := accountFromView(view)
+	out.Permissions = reg.permittedPermissions(kind, out.Permissions)
+	out.DownloadAllowed = out.DownloadAllowed && reg.memberPermittedFor(kind, "getCurrentUser download_allowed")
+	if kind == auth.SessionKindGrantedApp {
+		out.Email = ""
+	}
+	return out
 }
 
 func accountFromView(v handlers.UserView) Account {

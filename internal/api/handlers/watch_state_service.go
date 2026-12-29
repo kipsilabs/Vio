@@ -301,3 +301,38 @@ func (h *ItemsHandler) markLeafTargetsUnwatched(ctx context.Context, userID int,
 func versionCarriesProbeInventory(version catalog.FileVersion) bool {
 	return len(version.VideoTracks) > 0 || len(version.AudioTracks) > 0 || len(version.SubtitleTracks) > 0
 }
+
+func (h *ItemsHandler) PlayDetail(ctx context.Context, userID int, profileID, contentID string, filter catalog.AccessFilter) (*catalog.WatchDetail, error) {
+	filter.OmitWatchPreparation = true
+	detail, err := h.watchDetailRead(ctx, contentID, filter)
+	if err != nil {
+		return nil, err
+	}
+	h.orderWatchVariants(ctx, userID, profileID, detail, filter)
+	return detail, nil
+}
+
+// watchDetailRead reads the watch detail of contentID, answering the errors
+// WatchDetail does.
+func (h *ItemsHandler) watchDetailRead(ctx context.Context, contentID string, filter catalog.AccessFilter) (*catalog.WatchDetail, error) {
+	detail, err := h.detailSvc.GetWatchDetail(ctx, contentID, filter)
+	switch {
+	case err == nil:
+		return detail, nil
+	case catalog.IsWatchTargetNotPlayable(err):
+		return nil, apiError(http.StatusBadRequest, "invalid_watch_target", "Content is not directly playable")
+	case isNotFound(err):
+		return nil, apiError(http.StatusNotFound, "not_found", "Watch target not found")
+	default:
+		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to get watch detail").WithCause(err)
+	}
+}
+
+// orderWatchVariants folds the profile's progress on a leaf item into detail
+// and orders its playback variants for the profile.
+func (h *ItemsHandler) orderWatchVariants(ctx context.Context, userID int, profileID string, detail *catalog.WatchDetail, filter catalog.AccessFilter) {
+	detail.UserData = h.leafUserData(ctx, userID, profileID, detail.ContentID, detail.Type)
+	applyEffectiveEditionPreference(detail.UserData, &detail.EffectiveVersionEditionKey)
+	projectEditionPreference(detail.EditionAliases, detail.UserData, &detail.EffectiveVersionEditionKey)
+	catalog.OrderPlaybackVariants(detail.PlaybackVariants, filter.SelectedFileID, detail.EffectiveVersionEditionKey, detail.UserData)
+}

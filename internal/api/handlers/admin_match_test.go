@@ -53,11 +53,24 @@ func (f *fakeMatchFolderLookup) GetFolderIDsForItem(_ context.Context, contentID
 }
 
 type fakeMatchMetadataService struct {
+	retryID       string
+	splitChoice   *metadata.SeriesMatchTarget
 	searchResults []metadata.MatchCandidate
 	searchErr     error
 	processResult *metadata.ProcessResult
 	processErr    error
 	lastProcess   metadata.ProcessRequest
+}
+
+func (f *fakeMatchMetadataService) PrepareSeriesMatch(_ context.Context, _ *models.MediaItem, _ int, _ []int, ids map[string]string) (*metadata.SeriesMatchTarget, error) {
+	if ids["meta"] != "" {
+		return f.splitChoice, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeMatchMetadataService) RequestMatchRefresh(_ context.Context, id string, _ int) {
+	f.retryID = id
 }
 
 func (f *fakeMatchMetadataService) SearchAndNormalize(_ context.Context, _ metadata.SearchQuery, _ int) ([]metadata.MatchCandidate, error) {

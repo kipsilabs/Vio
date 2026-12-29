@@ -28,6 +28,15 @@ import (
 // the claims of a valid login session (AttachSession) and never refuses.
 const metaAttachSession = "silo.attach_session"
 
+// metaOptionalViewerScope marks a public operation that also attaches the
+// session and then resolves its viewer scope when it can
+// (ViewerAccessMiddleware.ResolveIfPresent): a session's profile proof is
+// read, and a missing or unproven one never refuses the request.
+const metaOptionalViewerScope = "silo.optional_viewer_scope"
+
+// gateViewerAccess names the viewer access gate when the wiring lacks it.
+const gateViewerAccess = "viewer access"
+
 // Legacy v1 error codes the gates translate that have no v2 problem type of
 // their own (the others reuse the matching ProblemType's ID).
 const (
@@ -58,6 +67,13 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 		}
 		if attach, _ := op.Metadata[metaAttachSession].(bool); attach && class == ClassPublic && deps.Auth != nil {
 			chain = append(chain, deps.Auth.AttachSession)
+			if scoped, _ := op.Metadata[metaOptionalViewerScope].(bool); scoped {
+				if deps.ViewerAccess == nil {
+					missing = gateViewerAccess
+				} else {
+					chain = append(chain, deps.ViewerAccess.ResolveIfPresent)
+				}
+			}
 		}
 		r, w := humachi.Unwrap(ctx)
 		if missing != "" {
@@ -194,7 +210,7 @@ func runChain(ctx huma.Context, next func(huma.Context), chain []func(http.Handl
 func demoGate(settings apimw.DemoSettingsReader) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !demoRestricted(r.Context(), settings) {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !demoAllows(r.Context(), settings) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -206,16 +222,54 @@ func demoGate(settings apimw.DemoSettingsReader) func(http.Handler) http.Handler
 }
 
 // demoRestricted is shared by mutation admission and capability discovery.
-func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) bool {
+// demoMode reports whether the server runs as a public demo, whoever is
+// asking: every visitor shares one account there, so nothing that leaves a
+// lasting credential of a visitor's on it may run.
+// A setting that can't be read is an error, not "no": the callers close what
+// they guard.
+func demoMode(ctx context.Context, settings apimw.DemoSettingsReader) (bool, error) {
 	if settings == nil {
-		return false
+		return false, nil
 	}
-	enabled, _ := settings.Get(ctx, "demo.enabled")
-	if enabled != "true" { //nolint:goconst // settings literal, not a shared constant
-		return false
+	enabled, err := settings.Get(ctx, "demo.enabled")
+	if err != nil {
+		return false, err
 	}
-	claims := claimsFrom(ctx)
-	return claims == nil || claims.Role != models.RoleAdmin
+	return enabled == "true", nil
+}
+
+// demoAllows is a capability's answer to "may the caller do this restricted
+// thing": false while demo mode restricts the caller, and false when the
+// setting can't be read, so a client hides an action the server would refuse.
+func demoAllows(ctx context.Context, settings apimw.DemoSettingsReader) bool {
+	restricted, err := demoRestricted(ctx, settings)
+	return err == nil && !restricted
+}
+
+// demoRestrictedProblem is demoGate's refusal, for an operation that demo
+// mode restricts only in part (deleteSession may still end the caller's own
+// session), so its handler decides.
+func demoRestrictedProblem() *Problem {
+	return NewProblem(TypePermissionDenied, "This action is not available in demo mode.")
+}
+
+// passwordChangeRequiredProblem is demoGate's refusal, for an operation that demo
+// mode restricts only in part (deleteSession may still end the caller's own
+// session), so its handler decides.
+func passwordChangeRequiredProblem() *Problem {
+	return NewProblem(TypePasswordChangeRequired,
+		"The account holds a temporary password; change it, then refresh the session.")
+}
+
+func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) (bool, error) {
+	if claims := claimsFrom(ctx); claims != nil && claims.Role == models.RoleAdmin {
+		return false, nil
+	}
+	demo, err := demoMode(ctx, settings)
+	if err != nil {
+		return true, err
+	}
+	return demo, nil
 }
 
 // denialWriter buffers what a gate writes on denial. Nothing reaches the
@@ -453,6 +507,10 @@ func mediaTypeGuard(ctx huma.Context, next func(huma.Context)) {
 	}
 	ct := r.Header.Get("Content-Type")
 	if ct == "" && r.ContentLength == 0 && !op.RequestBody.Required {
+		next(ctx)
+		return
+	}
+	if lacks, _ := op.Metadata[metaBodyNoMediaType].(bool); lacks && ct == "" {
 		next(ctx)
 		return
 	}

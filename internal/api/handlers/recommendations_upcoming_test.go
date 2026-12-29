@@ -386,7 +386,7 @@ func TestRecommendationCardsCarryBadgeMetadata(t *testing.T) {
 	if len(rows) != 1 || len(rows[0].Items) != 2 {
 		t.Fatalf("rows = %+v, want one row with two cards", rows)
 	}
-	handler.reader = watchTonightReader{result: recommendations.WatchTonightResult{
+	handler.reader = watchTonightCardsReader{result: recommendations.WatchTonightResult{
 		Items: []recommendations.ScoredItem{{MediaItemID: "movie-1", Score: 2}, {MediaItemID: "series-1", Score: 1}},
 	}}
 	watchTonight, err := handler.WatchTonight(context.Background(), 7, "profile-1", catalog.AccessFilter{}, 2)

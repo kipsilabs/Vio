@@ -126,12 +126,96 @@ export function buildQualitySummary(version: QualitySummarySource): string {
   return parts.join(" · ");
 }
 
-/** The version fields a detail line reads. Both version shapes satisfy it. */
-export interface VersionDetailSource {
-  release_name?: string;
+export interface ShortVersionLabelSource {
+  season_number?: number | null;
+  episode_number?: number | null;
   edition_raw?: string;
-  file_size?: number;
+  release_name?: string;
+  release_group?: string;
   file_name?: string;
+  resolution?: string;
+  codec_video?: string;
+  hdr?: boolean;
+  video_tracks?: VideoRangeTrack[];
+  audio_tracks?: ReadonlyArray<LanguageTrack>;
+}
+
+/**
+ * Display-only short label for AltMount-style virtual releases, e.g.
+ * "⚡ ALT-4K - MULTI French - FLUX - DV HDR". Internal identity and the stored
+ * raw label are untouched: callers keep the raw text for tooltips/details
+ * and render this compact form in version lists. Returns undefined for
+ * rows that are not AltMount-shaped releases, so ordinary edition labels
+ * render unchanged.
+ */
+export function shortVersionLabel(source: ShortVersionLabelSource): string | undefined {
+  const raw = source.edition_raw ?? "";
+  const scan = [raw, source.release_name ?? "", source.file_name ?? ""].join(" ");
+  const isAltMount = /altmount/i.test(raw);
+  if (!isAltMount && !source.release_group?.trim()) {
+    return undefined;
+  }
+  const resText = `${source.resolution ?? ""} ${scan}`;
+  const vertical = Number(resText.match(/\b(\d{3,4})p\b/i)?.[1] ?? NaN);
+  const namedTier = Number.isFinite(vertical)
+    ? vertical >= 2000
+      ? isAltMount
+        ? "ALT-4K"
+        : "4K"
+      : vertical >= 900
+        ? isAltMount
+          ? "ALT-FHD"
+          : "FHD"
+        : vertical >= 600
+          ? isAltMount
+            ? "ALT-HD"
+            : "HD"
+          : isAltMount
+            ? "ALT-SD"
+            : "SD"
+    : isAltMount
+      ? "ALT"
+      : undefined;
+  const tier = namedTier ?? source.resolution;
+  const audioLabels = audioLanguageLabels(source.audio_tracks);
+  const hasFrench =
+    audioLabels.some((label) => /^french/i.test(label)) || /\bFRE(NCH)?\b|\bVF\b/.test(scan);
+  const isMulti =
+    audioLabels.length > 1 ||
+    audioLabels.some((label) => /^multi/i.test(label)) ||
+    /\bMULTI\b|\bDUAL\b/i.test(scan);
+  const atmos = /\bATMOS\b/i.test(scan) ? "Atmos" : "";
+  const audio = [isMulti ? "MULTI" : "", hasFrench ? "French" : "", atmos]
+    .filter(Boolean)
+    .join(" ");
+  let group = source.release_group?.trim();
+  if (!group) {
+    const text = source.release_name || source.file_name || raw;
+    const token =
+      text
+        .split(/[\s.]+/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .at(-1) ?? "";
+    group = token.match(/-([A-Za-z0-9]+)$/)?.[1];
+  }
+  const range = videoRangeLabel(source);
+  const quality = range || (source.hdr ? "HDR" : source.codec_video?.toUpperCase());
+  const repack = /\bREPACK\b/i.test(scan) ? "REPACK" : /\bPROPER\b/i.test(scan) ? "PROPER" : "";
+  const episodeMatch = scan.match(/\bS(\d{1,2})E(\d{1,3})\b/i);
+  const episodeCode =
+    source.season_number != null && source.episode_number != null
+      ? `S${String(source.season_number).padStart(2, "0")}E${String(source.episode_number).padStart(2, "0")}`
+      : episodeMatch
+        ? `S${(episodeMatch[1] ?? "").padStart(2, "0")}E${(episodeMatch[2] ?? "").padStart(2, "0")}`
+        : "";
+  const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
+  return cached + [tier, episodeCode, audio, group, repack, quality].filter(Boolean).join(" - ");
+}
+
+/** The version fields a detail line reads. Both version shapes satisfy it. */
+export interface VersionDetailSource extends ShortVersionLabelSource {
+  file_size?: number;
 }
 
 /**
@@ -142,7 +226,9 @@ export interface VersionDetailSource {
  */
 export function buildVersionDetailLine(version: VersionDetailSource): string {
   return formatVersionDetail({
-    label: sanitizeVersionLabel(version.release_name || version.edition_raw),
+    label:
+      shortVersionLabel(version) ??
+      sanitizeVersionLabel(version.release_name || version.edition_raw),
     fileSize: version.file_size,
     scanText: [version.file_name, version.edition_raw, version.release_name]
       .filter(Boolean)

@@ -23,6 +23,11 @@ type InvitationHandler struct {
 }
 
 // NewInvitationHandler creates a new InvitationHandler.
+// IssueAppCode starts a join through the Silo app (invitations.Service.IssueAppCode).
+func (h *InvitationHandler) IssueAppCode(ctx context.Context, in invitations.AppCodeRequest) (auth.IssuedAppCode, error) {
+	return h.service.IssueAppCode(ctx, in)
+}
+
 func NewInvitationHandler(service *invitations.Service) *InvitationHandler {
 	return &InvitationHandler{service: service}
 }

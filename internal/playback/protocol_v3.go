@@ -214,6 +214,7 @@ const (
 	// Unknown or absent ids have no claim, so they fail closed.
 	ClaimClientManagedDVBaseLayerV3Prefix = "client_managed_dv_bl_compat_"
 
+	ClaimNativeMP4DefaultAudioV3 = "native_mp4_default_audio_v1"
 	// ClaimClientDV8BaseLayerFallbackV3 is scoped to the original_http
 	// delivery. The executor decodes a single-layer Dolby Vision Profile 8
 	// stream through an ordinary HEVC decoder and presents its
@@ -257,6 +258,16 @@ const FeatureHLSVariableSubstitutionV3 = "hls_variable_substitution_v1"
 // delivery's max_channels_by_codec. /api/v2 advertises it in the capabilities
 // features list.
 const FeatureCodecChannelCeilingsV3 = "codec_channel_ceilings_v1"
+
+// FeaturePausedTimeoutV3 is the client's statement that it handles the
+// playback_session_paused_timeout problem: a session the server ended after
+// it stayed paused past the administrator's timeout answers progress, replan
+// and control-ticket requests 410 with that type, and the client leaves the
+// player the way an administrator stop makes it, with its paused-timeout
+// notice. A client without it gets playback_session_ended for the same end.
+// It is attempt-sticky (see AttemptStickyFeaturesV3). It exists only on
+// /api/v2 (see NativeServerFeaturesV3).
+const FeaturePausedTimeoutV3 = "paused_timeout_v1"
 
 // Worker transport features are protocol capabilities rather than media
 // transformations. They let route planning exclude an older worker before a
@@ -426,7 +437,7 @@ func ServerFeaturesV3() []string {
 // advertises and honors only on /api/v2. They postdate the /api/v1 freeze, so
 // the frozen surface neither advertises nor negotiates them.
 func NativeServerFeaturesV3() []string {
-	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureLiveInventoryV3, FeatureSourceCommittedV3, FeatureInventoryUpdatedV3, FeatureDeferredTrackInventoryV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureSubtitleSelectionRejectedV3, FeatureSubtitleInventoryUnavailableV3)
+	return append(ServerFeaturesV3(), FeatureBufferingQualityV1, FeaturePlaybackPlanSummaryV1, FeatureSubripSidecarV3, FeatureLiveInventoryV3, FeatureSourceCommittedV3, FeatureInventoryUpdatedV3, FeatureDeferredTrackInventoryV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeaturePlanActiveQualityV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSCopyMPEGTSV3, FeatureHLSVariableSubstitutionV3, FeatureCodecChannelCeilingsV3, FeatureNativeEmbeddedLimitationsV3, FeatureHLSSubtitleRenditionsAllV3, FeatureSubtitleSelectionRejectedV3, FeatureSubtitleInventoryUnavailableV3, FeaturePausedTimeoutV3)
 }
 
 // HLSVariableSubstitutionV3 reports whether the request's hls delivery
@@ -974,12 +985,34 @@ const SubtitleTrackOffIndexV3 = -1
 // and identity helpers.
 const trackKindSubtitle = "subtitle"
 
+// WatchPartyPreparationV3 identifies an upcoming selection. The server
+// supplies its revision and validates membership and the pinned file.
+type WatchPartyPreparationV3 struct {
+	RoomID       string `json:"room_id" minLength:"1" maxLength:"128"`
+	TransitionID string `json:"transition_id" minLength:"1" maxLength:"128"`
+}
+
+// MultipartStartV3 is the server's own record of a multipart video start, or of
+// a start that holds a saved point in a part that is gone.
+type MultipartStartV3 struct {
+	// PartIndex is the part that plays, which no replan changes.
+	PartIndex int `json:"part_index"`
+	// HoldUntilSeconds is the saved whole-item position this start could not
+	// resume from. The attempt saves no resume point until it passes it.
+	HoldUntilSeconds float64 `json:"hold_until_seconds,omitempty"`
+}
+
 type StartRequestV3 struct {
-	ProtocolVersion   int      `json:"protocol_version"`
-	ClientFeatures    []string `json:"client_features"`
-	FileID            int      `json:"file_id"`
-	ProfileID         string   `json:"profile_id"`
-	PlaybackAttemptID string   `json:"playback_attempt_id"`
+	WatchPartyPreparation *WatchPartyPreparationV3 `json:"watch_party_preparation,omitempty"`
+	// MultipartStart is what the server decided at start (see MultipartStartV3).
+	// It is kept on the durable request so another replica
+	// sees it, and is never read from a client.
+	MultipartStart    *MultipartStartV3 `json:"multipart_start,omitempty"`
+	ProtocolVersion   int               `json:"protocol_version"`
+	ClientFeatures    []string          `json:"client_features"`
+	FileID            int               `json:"file_id"`
+	ProfileID         string            `json:"profile_id"`
+	PlaybackAttemptID string            `json:"playback_attempt_id"`
 	// PreviousPlaybackAttemptID is the attempt whose explicit audio/subtitle
 	// selection a restart should carry when this start names neither. It is
 	// optional and additive: absent preserves the legacy client-identity carry.
@@ -2462,7 +2495,7 @@ func HasFeatureV3(features []string, wanted string) bool {
 //
 // Stop/start is the explicit boundary for changing any of them.
 func AttemptStickyFeaturesV3() []string {
-	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureDefaultAudioReconcileResponseV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3}
+	return []string{FeatureHeaderAuthenticatedMediaV3, FeatureAuthorizedMediaOriginsV3, FeatureSoftwareVideoDecodeV3, FeatureSubripSidecarV3, FeatureDefaultAudioReconcileResponseV3, FeatureMarkerThumbnailsV3, FeatureHLSSubtitleRenditionsV3, FeatureHLSRemuxSubtitleRenditionsV3, FeatureHLSSubtitleRenditionsAllV3, FeaturePausedTimeoutV3}
 }
 
 // PinAttemptStickyFeaturesV3 returns requested with every attempt-sticky

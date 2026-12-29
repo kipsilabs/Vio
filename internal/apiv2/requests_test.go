@@ -219,6 +219,10 @@ func (f *fakeRequests) Follow(_ context.Context, viewer mediarequests.Viewer, me
 	return mediarequests.RequestState{Status: mediarequests.StatusPending, Reason: "already_requested", Following: true}, nil
 }
 
+func (f *fakeRequests) SeasonRequestState(context.Context, mediarequests.Viewer, mediarequests.SeasonRequestTitle) (mediarequests.SeasonRequestState, error) {
+	panic("unused")
+}
+
 func (f *fakeRequests) Unfollow(_ context.Context, viewer mediarequests.Viewer, mediaType mediarequests.MediaType, tmdbID int) error {
 	return f.record(viewer, "unfollow", mediaType, tmdbID)
 }

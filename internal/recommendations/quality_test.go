@@ -22,7 +22,7 @@ func qualityPool(prefix, mediaType string, n int, rating func(int) float64, rati
 	return items
 }
 
-func scoreSD(items []ScoredItem) float64 {
+func sdOfScores(items []ScoredItem) float64 {
 	scores := make([]float64, len(items))
 	for i, item := range items {
 		scores[i] = item.Score
@@ -38,13 +38,18 @@ func TestApplyQualityPriorIsBoundedAndNeutralWithoutARating(t *testing.T) {
 	pool := qualityPool("m", "movie", 20, func(i int) float64 { return 5 + float64(i%5) }, ratings, types)
 	ratings["m00"] = 100 // far outside the pool: clamped to z = 1
 	delete(ratings, "m01")
+	details := make(map[string]CandidateDetails, len(ratings))
+	for id, r := range ratings {
+		v := r
+		details[id] = CandidateDetails{Quality: &v}
+	}
 
-	got := applyQualityPrior(pool, ratings, types)
+	got := withQualityPrior(pool, details, 0)
 
 	if !slices.Equal(mmrItemIDs(got), mmrItemIDs(pool)) {
 		t.Fatalf("order = %v, want unchanged", mmrItemIDs(got))
 	}
-	bound := qualityPriorWeight * scoreSD(pool)
+	bound := qualityPriorWeight * sdOfScores(pool)
 	for i := range got {
 		if shift := got[i].Score - pool[i].Score; math.Abs(shift) > bound+1e-12 {
 			t.Fatalf("%s moved %f, beyond the bound %f", got[i].MediaItemID, shift, bound)

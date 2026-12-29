@@ -58,6 +58,15 @@ type RecipeCard struct {
 	// RemuxResumeLeadingPictureDrop restores the best-effort leading-picture
 	// drop for a seeked progressive remux after a restart.
 	RemuxResumeLeadingPictureDrop bool `json:"remux_resume_leading_picture_drop,omitempty"`
+	// HLSVariableSubstitution mirrors TranscodeOpts.HLSVariableSubstitution so
+	// a reconstructed session, and the API relaying a node's playlist, keep
+	// the playlist form the client negotiated.
+	HLSVariableSubstitution bool `json:"hls_variable_substitution,omitempty"`
+	// AudiobookFiles are the files of an audiobook HLS run
+	// (TranscodeOpts.AudiobookFiles), with their catalog paths. Its card's
+	// PlayMethod is PlayAudiobookHLSV1. A transcode node reads each file
+	// through its own source grant, never the path.
+	AudiobookFiles []AudiobookFile `json:"audiobook_files,omitempty"`
 
 	// Client metadata mirrored from the session so admin views (client label,
 	// Jellyfin pill) survive reconstruction. Carried only by stored cards —

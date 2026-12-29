@@ -181,7 +181,8 @@ type AdminHandler struct {
 	InsightsSource               AdminInsightsSource
 	RedisClient                  *redis.Client // health reporting only; nil means this deployment runs without Redis
 	Config                       *config.Config
-	ArtworkBackend               string // resolved artwork backend for the settings status; empty when unopened
+	ArtworkBackend               string          // resolved artwork backend for the settings status; empty when unopened
+	ArtworkStore                 blobstore.Store // personal collection artwork, removed with a deleted account's collections
 	EventBus                     cache.EventBus
 	EventsHub                    *evt.Hub
 	SettingsRepo                 ServerSettingsStore
@@ -218,6 +219,13 @@ type AdminHandler struct {
 	// RecWorker is told when an account update changes its profiles' access
 	// scope, so their recommendations are rebuilt. Optional.
 	RecWorker AccountsScopeNotifier
+	// DirectRevoker, when set, withdraws the direct-connection entry of a login
+	// session that an administrator ends on its own.
+	DirectRevoker DirectRevoker
+	// OnLoginSessionEnded, when set, announces that login sessions of an
+	// account ended while the account stays signed in elsewhere, so every
+	// server ends the media responses those sessions are still being sent.
+	OnLoginSessionEnded func(ctx context.Context, userID int)
 	// ProfileAvatars resolves the avatar on admin profile listings the way
 	// the profile endpoints do. Nil leaves uploaded avatars without a URL.
 	ProfileAvatars interface {
@@ -389,6 +397,9 @@ type AdminUserView struct {
 	LibraryIDs                 []int               `json:"library_ids"`
 	MaxPlaybackQuality         *string             `json:"max_playback_quality"`
 	MaxStreams                 *int                `json:"max_streams"`
+	ReservedLiveStreams        int                 `json:"reserved_live_streams"`
+	ConditionalLiveStreams     *int                `json:"conditional_live_streams"`
+	LiveStreamPriority         int                 `json:"live_stream_priority"`
 	MaxTranscodes              *int                `json:"max_transcodes"`
 	MaxRemoteStreamBitrateKbps *int                `json:"-"`
 	MaxLocalStreamBitrateKbps  *int                `json:"-"`
@@ -419,6 +430,7 @@ type EffectivePolicyView struct {
 	LibraryIDs                 []int    `json:"library_ids"`
 	MaxPlaybackQuality         string   `json:"max_playback_quality"`
 	MaxStreams                 int      `json:"max_streams"`
+	ConditionalLiveStreams     int      `json:"conditional_live_streams"`
 	MaxTranscodes              int      `json:"max_transcodes"`
 	MaxRemoteStreamBitrateKbps int      `json:"-"`
 	MaxLocalStreamBitrateKbps  int      `json:"-"`
@@ -490,6 +502,9 @@ func toAdminUserResponse(u *models.User, group *access.GroupPolicy) AdminUserVie
 		LibraryIDs:                 cloneIntSlice(u.LibraryIDs),
 		MaxPlaybackQuality:         normalizedQualityPtr(u.MaxPlaybackQuality),
 		MaxStreams:                 clonePtr(u.MaxStreams),
+		ReservedLiveStreams:        u.ReservedLiveStreams,
+		ConditionalLiveStreams:     clonePtr(u.ConditionalLiveStreams),
+		LiveStreamPriority:         u.LiveStreamPriority,
 		MaxTranscodes:              clonePtr(u.MaxTranscodes),
 		MaxRemoteStreamBitrateKbps: clonePtr(u.MaxRemoteStreamBitrateKbps),
 		MaxLocalStreamBitrateKbps:  clonePtr(u.MaxLocalStreamBitrateKbps),
@@ -509,6 +524,7 @@ func toAdminUserResponse(u *models.User, group *access.GroupPolicy) AdminUserVie
 			LibraryIDs:                 effective.LibraryIDs,
 			MaxPlaybackQuality:         effective.MaxPlaybackQuality,
 			MaxStreams:                 effective.MaxStreams,
+			ConditionalLiveStreams:     effective.ConditionalLiveStreams,
 			MaxTranscodes:              effective.MaxTranscodes,
 			MaxRemoteStreamBitrateKbps: effective.MaxRemoteStreamBitrateKbps,
 			MaxLocalStreamBitrateKbps:  effective.MaxLocalStreamBitrateKbps,
@@ -2042,6 +2058,8 @@ type AdminDeviceSummaryView struct {
 	DeviceID       string                      `json:"device_id"`
 	DeviceName     string                      `json:"device_name"`
 	DevicePlatform string                      `json:"device_platform"`
+	ClientVersion  string                      `json:"client_version"`
+	ClientBuild    string                      `json:"client_build"`
 	OverrideCount  int                         `json:"override_count"`
 	ProfileCount   int                         `json:"profile_count"`
 	Profiles       []adminDeviceProfileSummary `json:"profiles"`
@@ -2061,6 +2079,8 @@ type AdminDeviceDetailView struct {
 	DeviceID       string                       `json:"device_id"`
 	DeviceName     string                       `json:"device_name"`
 	DevicePlatform string                       `json:"device_platform"`
+	ClientVersion  string                       `json:"client_version"`
+	ClientBuild    string                       `json:"client_build"`
 	OverrideCount  int                          `json:"override_count"`
 	ProfileCount   int                          `json:"profile_count"`
 	Profiles       []adminDeviceProfileSummary  `json:"profiles"`
@@ -2208,6 +2228,10 @@ func buildAdminDeviceSummaries(
 			device.DevicePlatform,
 			device.LastSeenAt,
 		)
+		// Every profile's row for a device carries the app it last reported.
+		if current != nil && current.device.ClientVersion == "" {
+			current.device.ClientVersion, current.device.ClientBuild = device.ClientVersion, device.ClientBuild
+		}
 		ensureProfile(current, profileID, device.LastSeenAt)
 	}
 
@@ -2483,6 +2507,7 @@ var adminSettingDependencyGroups = [][]string{
 	{"matcher.enable_tv_series_root_queue", "matcher.enable_tv_series_group_queue"},
 	{"ai.max_concurrent_jobs", "subtitle_ai.max_concurrent_jobs"},
 	{"ai.chat_model", "subtitle_ai.chat_model", "ai.reasoning_effort"}, //nolint:goconst // Keep the complete setting dependency explicit.
+	{config.UnderstoryChatModelSettingKey, config.UnderstoryReasoningEffortSettingKey},
 	// A provider binding is checked against the registry it names, and the
 	// text binding against the auth mode that can leave it idle.
 	append([]string{config.AIProvidersSettingKey, config.AIAuthModeSettingKey}, config.AIProviderBindingKeys()...),
@@ -3063,7 +3088,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "clientip.trusted_proxies must be a comma-separated list of CIDRs: " + err.Error()}
 		}
 		req.Value = normalized
-	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model":
+	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model", config.UnderstoryChatModelSettingKey:
 		req.Value = strings.TrimSpace(req.Value)
 	case "metadata_ai.on_view":
 		switch req.Value {
@@ -3283,6 +3308,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 			// A provider binding is checked against the registry the dependency
 			// group pulls in, as the batch write does.
 			if isPlaybackRoutingPairSetting(key) || key == adminAIChatModelKey || key == adminAILegacyChatModelKey || key == adminAIReasoningEffortKey ||
+				key == config.UnderstoryChatModelSettingKey || key == config.UnderstoryReasoningEffortSettingKey ||
 				slices.Contains(config.AIProviderBindingKeys(), key) {
 				changed := map[string]string{key: req.Value}
 				validationSnapshot := adminSettingsValidationSnapshot(h.activeAdminSettings(prospective), changed)

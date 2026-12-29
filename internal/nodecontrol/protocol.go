@@ -9,6 +9,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/nodesessions"
+	"github.com/Silo-Server/silo-server/internal/nodesource"
 	"github.com/Silo-Server/silo-server/internal/opslog"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
@@ -85,11 +86,20 @@ type NodeConfigBody struct {
 	// own library mount, "core" over HTTP from the core
 	// (nodesource.ModeLocal, nodesource.ModeCore). The node reads it at each
 	// source open, so it applies to jobs started after a change.
-	SourceAccess string          `json:"source_access"`
-	Playback     PlaybackConfig  `json:"playback"`
-	Download     DownloadConfig  `json:"download"`
-	Subtitles    SubtitlesConfig `json:"subtitles"`
-	Logging      LoggingConfig   `json:"logging"`
+	SourceAccess string `json:"source_access"`
+	// PathMappings place folders of the catalog's paths elsewhere on the
+	// node, for local source access (nodesource.MapPath). Read at each source
+	// open like SourceAccess. Omitted when empty, so a node without mappings
+	// keeps the revision it had before the field existed.
+	PathMappings []nodesource.PathMapping `json:"path_mappings,omitempty"`
+	Playback     PlaybackConfig           `json:"playback"`
+	Download     DownloadConfig           `json:"download"`
+	Subtitles    SubtitlesConfig          `json:"subtitles"`
+	Logging      LoggingConfig            `json:"logging"`
+	// Proxy is set in a proxy's document only; its other sections are the
+	// server settings with its row's overrides, as a transcode node's are.
+	// Omitted for a transcode node.
+	Proxy *ProxyConfig `json:"proxy,omitempty"`
 }
 
 // NodeIdentity is the node's registered row.
@@ -238,6 +248,13 @@ type Report struct {
 	Truncated bool                          `json:"truncated,omitzero"`
 	Sessions  []nodesessions.SessionInfo    `json:"sessions"`
 	Telemetry *streamtelemetry.NodeSnapshot `json:"telemetry,omitempty"`
+	// Deliveries are a proxy's playback delivery records
+	// (nodesessions.Tracker.RecordDelivery): which sessions' clients it
+	// served, and how long ago. The core writes each with its remaining
+	// lifetime, so readers of RecentDeliveries see the time of the delivery.
+	// Unlike the sessions they are not a complete set: a session the report
+	// leaves out keeps its records.
+	Deliveries []nodesessions.DeliveryRecord `json:"deliveries,omitempty"`
 }
 
 // LogBatch is one batch of a node's operational log entries.

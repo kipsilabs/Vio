@@ -203,7 +203,7 @@ export function SettingFieldRow({
 }
 
 interface SettingFieldProps {
-  label: string;
+  label: ReactNode;
   /** The field has an unsaved edit; drive it from `form.isDirty(key)`. */
   dirty?: boolean;
   /** A secret uses `SecretField`, which keeps the saved value when emptied. */

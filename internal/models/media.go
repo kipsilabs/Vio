@@ -10,6 +10,7 @@ const (
 	mediaBaseTypeAudiobook = "audiobook"
 	mediaBaseTypePodcast   = "podcast"
 	mediaCodecMJPEG        = "mjpeg"
+	mediaCodecH264         = "h264"
 )
 
 // MediaFolder represents a row in the media_folders table.
@@ -23,9 +24,17 @@ type MediaFolder struct {
 	AutoTranslateMetadata    bool   // AI-translate descriptions when providers lack this language
 	ChapterThumbnailsEnabled bool
 	IntroDetectionEnabled    bool
-	// TrickplayEnabled generates seek-bar previews for the library's video
+	// DialogueProcessingEnabled opts the library into Understory: its
+	// subtitle dialogue may be sent to the server's AI provider to write
+	// recaps and answer viewers' questions. Off by default.
+	DialogueProcessingEnabled bool
+	// TrickplayEnabled turns on seek-bar previews for the library's video
 	// files (internal/trickplay). Off by default.
 	TrickplayEnabled bool
+	// TrickplayGenerate makes previews with FFmpeg for files without a usable
+	// sidecar (a .trickplay folder or .bif file) beside them. On by default;
+	// off imports sidecars only.
+	TrickplayGenerate bool
 	// BoxSetsEnabled browses the movies TMDB lists in one collection as a
 	// single box set card once at least BoxSetMinMovies of them are in the
 	// library. BoxSetsInSearch also lists matching box sets in search.
@@ -51,13 +60,6 @@ type MediaFolder struct {
 	EpisodeOrderProvider string
 }
 
-// VirtualProvenance is the explicit origin discriminator for virtual media.
-// It answers "which subsystem owns this virtual row" without redefining
-// owner zero: zero still means local (see MediaFile.VirtualOwnerInstallationID),
-// and the legacy-0-vs-NULL ambiguity stays with VirtualOwnerInstallationSet.
-// The zero value ("") means legacy/unknown and follows the pre-existing plugin
-// path; only the NEW core dispatch fails closed on unknown/inconsistent
-// provenance. No DB column backs this in Phase 2 — struct-level only.
 type VirtualProvenance string
 
 const (
@@ -75,16 +77,6 @@ type MediaFile struct {
 	SeasonNumber                int    // parsed from filename (nullable)
 	EpisodeNumber               int    // parsed from filename (nullable)
 	MediaFolderID               int
-	CanonicalRootPath           string
-	ObservedRootPath            string
-	ContentGroupKey             string
-	GroupKeyVersion             int
-	BaseTitle                   string
-	BaseYear                    int
-	BaseType                    string
-	IdentityConfidence          string
-	IdentityJSON                []byte
-	FilePath                    string
 	VirtualOwnerInstallationID  int  // owner for zero-storage virtual files; zero for local files
 	VirtualOwnerInstallationSet bool // distinguishes legacy virtual owner 0 from local NULL
 	// VirtualProvenance is the explicit origin discriminator (core/plugin/
@@ -92,6 +84,16 @@ type MediaFile struct {
 	// resolved by ResolvedVirtualProvenance(), which infers core provenance
 	// for virtual files with owner <= 0 across database reloads.
 	VirtualProvenance            VirtualProvenance
+	CanonicalRootPath            string
+	ObservedRootPath             string
+	ContentGroupKey              string
+	GroupKeyVersion              int
+	BaseTitle                    string
+	BaseYear                     int
+	BaseType                     string
+	IdentityConfidence           string
+	IdentityJSON                 []byte
+	FilePath                     string
 	FileSize                     int64
 	FileModifiedAt               *time.Time
 	FileHash                     string // OSHash (16-char hex)
@@ -102,7 +104,7 @@ type MediaFile struct {
 	HDR                          bool
 	Container                    string             // mkv, mp4
 	Duration                     int                // seconds
-	PreciseDuration              float64            // fractional seconds (precise_duration); 0 when not recorded
+	PreciseDuration              float64            // fractional seconds (precise_duration); 0 when not probed since it was stored
 	AudioDetails                 *AudioFileDetails  // audio-only probe details (audio_details); nil when not recorded
 	Bitrate                      int                // kbps
 	VideoTracks                  []VideoTrack       // JSONB
@@ -174,12 +176,6 @@ type MediaFile struct {
 	MultiplePPSScanMtime *time.Time `json:"-"`
 	ProbeSource          string     // arrs, local
 	ProbeUpdatedAt       *time.Time
-	// RefusedProbeEvidence marks an in-memory inventory override assembled from a
-	// probe whose catalog write was refused. The tracks are real measured
-	// evidence, but no durable write committed them, so no reader may report the
-	// override as verified. It is never persisted and never serialized: catalog
-	// rows loaded from storage leave it false.
-	RefusedProbeEvidence bool `json:"-"`
 	// ProbedFormatSize is ffprobe's format.size for the bytes a virtual probe
 	// actually read, in bytes. It is in-memory only and never serialized: the
 	// playback probe path compares it against the row's declared FileSize to
@@ -197,10 +193,7 @@ type MediaFile struct {
 	// (audio/subtitle track shape, track languages). Scans bump it so rows
 	// probed before a probe-shape change are re-probed once instead of being
 	// served forever with the legacy shape.
-	ProbeVersion     int
-	ProbeFailedAt    *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
-	MatchAttemptedAt *time.Time
-	MissingSince     *time.Time
+	ProbeVersion int
 	// FailedAt marks a virtual candidate that produced no bytes at
 	// stream-open (corrupted NZB, dead provider URL). A fresh listing clears
 	// it; the auto-pick skips failed candidates while the dropdown still
@@ -209,7 +202,11 @@ type MediaFile struct {
 	// LastDeliveredAt is the last time this virtual candidate delivered media
 	// bytes to a client. It is the durable known-good evidence the delivery
 	// grace and the optimistic start path read; nil means never delivered.
-	LastDeliveredAt *time.Time
+	LastDeliveredAt     *time.Time
+	ProviderVideoHash   string `json:"-"`
+	ProviderGUID        string `json:"-"`
+	ProviderReleaseName string `json:"-"`
+	ProviderReleaseSize int64  `json:"-"`
 	// ResolvedURL is the provider stream URL this virtual candidate last
 	// successfully resolved to. It is purely additive to the neutral
 	// `virtual://...?result=<id>` file_path, which remains the row's listing
@@ -219,25 +216,26 @@ type MediaFile struct {
 	// parsed expiry (see stream.ParseStreamDetails); nil when the URL carries
 	// no parseable expiry.
 	//
-	// The Provider* fields are the candidate's durable identity in the same
-	// tier order as the dedup key: video hash, then source GUID, then release
-	// name + size. They let a row be re-matched to a fresh listing after the
-	// provider rotates result ids.
+	// The Provider* fields above are the candidate's durable identity in the
+	// same tier order as the dedup key: video hash, then source GUID, then
+	// release name + size.
 	ResolvedURL          string     `json:"-"`
 	ResolvedURLExpiresAt *time.Time `json:"-"`
-	ProviderVideoHash    string     `json:"-"`
-	ProviderGUID         string     `json:"-"`
-	ProviderReleaseName  string     `json:"-"`
-	ProviderReleaseSize  int64      `json:"-"`
 	// ProviderRequestHeaders is the request header set the provider stream URL
 	// needs (the relay forwards Referer/Origin/User-Agent from
 	// behaviorHints.proxyHeaders). It is stored alongside ResolvedURL so a
 	// header-authenticated URL is usable when served from the catalog instead
 	// of a fresh listing. Nil means the row carries no headers.
 	ProviderRequestHeaders map[string]string `json:"-"`
-	FirstSeenScanRunID     string
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
+	// RefusedProbeEvidence marks in-memory probe evidence the catalog guard
+	// refused to commit: served for the live session only, never verified.
+	RefusedProbeEvidence bool       `json:"-"`
+	ProbeFailedAt        *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
+	MatchAttemptedAt     *time.Time
+	MissingSince         *time.Time
+	FirstSeenScanRunID   string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 
 	// Non-nil only for an ephemeral on-demand overlay; fences canonical edits.
 	MarkerThumbnailBaseSegments []MarkerSegment `json:"-"`
@@ -306,6 +304,68 @@ func (f *MediaFile) PrimaryDVProfile() int {
 	return f.VideoTracks[0].DVProfile
 }
 
+// VideoCopySafetyUnknown reports whether this file is an H.264 video whose
+// multi-PPS copy-safety verdict is not stamped on the in-memory track. Only
+// H.264 can carry the conflicting in-band parameter sets that make a video
+// stream-copy unsafe, so every other codec is trivially known-safe.
+//
+// This is the single definition of "the verdict is still open", shared by the
+// scanner that resolves it, the catalog surfaces that trigger the resolution,
+// and playback.
+func (f *MediaFile) VideoCopySafetyUnknown() bool {
+	if f == nil || len(f.VideoTracks) == 0 {
+		return false
+	}
+	if f.VideoTracks[0].MultiplePPS != nil {
+		return false
+	}
+	codec := strings.ToLower(strings.TrimSpace(f.VideoTracks[0].Codec))
+	if codec == "" {
+		codec = strings.ToLower(strings.TrimSpace(f.CodecVideo))
+	}
+	return codec == mediaCodecH264 || codec == "avc" || codec == "avc1"
+}
+
+// PersistedVideoCopyVerdict returns the H.264 multi-PPS verdict recorded on the
+// media_files row and whether it still describes the file as it stands.
+//
+// The verdict is self-validating: it is only honored while the size and mtime
+// it was computed from still match the row, so a rewrite in place falls through
+// to a rescan without any writer having to clear it. A verdict recorded for a
+// row that carries no mtime is trusted on size alone — that is the only signal
+// such a row has, and it is the same rule the scanner's in-process memo
+// applies.
+//
+// This lives on the model because the row columns are loaded by every media
+// file read, while the VideoTrack copy-safety flags are runtime-only and are
+// stamped by the probe ensurer, which not every path that loads a file runs.
+func (f *MediaFile) PersistedVideoCopyVerdict() (bool, bool) {
+	if f == nil || f.MultiplePPS == nil || f.MultiplePPSScanSize == nil {
+		return false, false
+	}
+	if *f.MultiplePPSScanSize != f.FileSize {
+		return false, false
+	}
+	if f.MultiplePPSScanMtime == nil || f.FileModifiedAt == nil {
+		if f.MultiplePPSScanMtime != nil || f.FileModifiedAt != nil {
+			return false, false
+		}
+		return *f.MultiplePPS, true
+	}
+	if !NormalizeFileModifiedAt(*f.MultiplePPSScanMtime).Equal(NormalizeFileModifiedAt(*f.FileModifiedAt)) {
+		return false, false
+	}
+	return *f.MultiplePPS, true
+}
+
+// NormalizeFileModifiedAt puts a filesystem mtime in the one shape every
+// comparison uses. Postgres stores microseconds and local filesystems report
+// nanoseconds, so a round trip through the database is only equal to the value
+// that was written after truncation.
+func NormalizeFileModifiedAt(ts time.Time) time.Time {
+	return ts.UTC().Truncate(time.Microsecond)
+}
+
 // AudioOnlyProbeFacts is the compact probe shape needed to distinguish known
 // audio media from incomplete video probes and legacy attached cover art.
 type AudioOnlyProbeFacts struct {
@@ -336,9 +396,8 @@ func IsAudioBaseType(baseType string) bool {
 // HasLegacyAttachedPictureVideo reports the stale shape in which every video
 // track on known audio media is embedded cover art.
 func (f AudioOnlyProbeFacts) HasLegacyAttachedPictureVideo() bool {
-	knownAudioType := f.BaseType == mediaBaseTypeAudiobook || f.BaseType == mediaBaseTypePodcast
 	hasAudio := f.HasAudioTracks || strings.TrimSpace(f.CodecAudio) != ""
-	if !knownAudioType || !hasAudio {
+	if !IsAudioBaseType(f.BaseType) || !hasAudio {
 		return false
 	}
 	if !f.HasVideoTracks {
@@ -489,6 +548,7 @@ type VideoTrack struct {
 	DVProvenanceCurrent *bool  `json:"-"`
 	DVBLPresent         bool   `json:"dv_bl_present,omitempty"`
 	DVRPUPresent        bool   `json:"dv_rpu_present,omitempty"`
+	DVRPUStrippable     *bool  `json:"-"`
 	DVELPresent         bool   `json:"dv_el_present,omitempty"`
 	DVEnhancementLayer  string `json:"dv_enhancement_layer,omitempty"` // none, mel, fel, unknown
 	HDR10Plus           bool   `json:"hdr10_plus,omitempty"`
@@ -538,10 +598,6 @@ type VideoTrack struct {
 	// safety scan cannot establish that video stream-copy is safe. It is
 	// runtime-only so transient scan failures are retried on a later request.
 	VideoCopyUnsafe bool `json:"-"`
-	// DVRPUStrippable is the runtime verdict for removing Dolby Vision RPUs
-	// from this exact source. It is populated for resolved virtual streams,
-	// whose loopback relay cannot be os.Stat'ed by the local-file probe.
-	DVRPUStrippable *bool `json:"-"`
 	// HDR10PlusUnchecked records that the track's HDR10+ status was never
 	// read from a decoded frame: it was probed before frame-level detection,
 	// by playback's quick repair, or when the frame read failed transiently.
@@ -740,16 +796,6 @@ type ItemPerson struct {
 	LocalPhotoSource string
 }
 
-// AudiobookSeriesMembership captures a book's membership in an audiobook
-// series and its optional sequence number within that series.
-type AudiobookSeriesMembership struct {
-	Name  string
-	Index *float64
-	// Key is LOWER(series_name) as the database computes it: the series
-	// identity the ABS surface groups, filters, and looks up by.
-	Key string
-}
-
 // MediaItem represents a row in the media_items table.
 // AdvisoryColumns normalizes an advisory age and its source for storage.
 //
@@ -791,10 +837,14 @@ type MediaItem struct {
 	Title                   string
 	SortTitle               string
 	DefaultMetadataLanguage string
-	OriginalTitle           string
-	Year                    int
-	Genres                  []string
-	ContentRating           string // PG-13, TV-MA
+	// OverviewLanguage and TaglineLanguage are set when the text is not in
+	// DefaultMetadataLanguage; see OverviewTextLanguage.
+	OverviewLanguage string
+	TaglineLanguage  string
+	OriginalTitle    string
+	Year             int
+	Genres           []string
+	ContentRating    string // PG-13, TV-MA
 	// AdvisoryAge is a recommended minimum viewer age from an advisory service
 	// (Common Sense Media), distinct from the certification in ContentRating.
 	// It never feeds ContentRating or content_rating_age; a profile's
@@ -809,7 +859,8 @@ type MediaItem struct {
 	Runtime        int // minutes
 	// AudiobookDurationSeconds is an exact transient duration overlay loaded
 	// from active audiobook file stats for protocol adapters that use seconds.
-	AudiobookDurationSeconds     int
+	AudiobookDurationSeconds     float64
+	AudiobookFiles               *AudiobookFileStats // transient overlay: the audiobook's active files summarized; nil when not loaded
 	Overview                     string
 	Tagline                      string
 	RatingIMDB                   *float64
@@ -845,9 +896,10 @@ type MediaItem struct {
 	AirTime                      *string // Series broadcast time (e.g. "20:00"), nullable
 	AirTimezone                  *string // Series broadcast timezone (IANA name, e.g. "America/New_York"), nullable
 	EpisodeLabels                string  // How clients label a series' episodes, "" (season and episode numbers) or EpisodeLabelsAirDate; an episode row from the episode catalog carries its series' value
-	ShowStatus                   string  // Series lifecycle: "returning", "ended", "in_production", "upcoming", or "" if unknown (series; manga uses its own domain, e.g. "Ongoing")
+	ShowStatus                   string  // Series lifecycle: "returning", "ended", "cancelled", "in_production", "upcoming", or "" if unknown (series; manga uses its own domain, e.g. "Ongoing")
 	People                       []ItemPerson
 	AudiobookSeries              []AudiobookSeriesMembership
+	AudiobookChapters            []MediaChapter // transient overlay: an audiobook's admin chapter list on the whole book's timeline, replacing its files' chapters; nil when it has none
 	MatchedAt                    *time.Time
 	EpisodeMetadataIncomplete    bool
 	EpisodeMetadataLastCheckedAt *time.Time
@@ -940,6 +992,7 @@ type Season struct {
 	Title                   string
 	DefaultMetadataLanguage string
 	Overview                string
+	OverviewLanguage        string // see OverviewTextLanguage
 	AirDate                 *time.Time
 	PosterPath              string
 	PosterSourcePath        string
@@ -1000,13 +1053,6 @@ type MediaItemLibrary struct {
 	FirstSeenAt   time.Time
 }
 
-// EpisodeLibrary represents a row in the episode_libraries junction table.
-type EpisodeLibrary struct {
-	EpisodeID     string
-	MediaFolderID int
-	FirstSeenAt   time.Time
-}
-
 // Localization field provenance values. Precedence when writing:
 // manual beats provider beats ai — a provider refresh may overwrite an AI
 // translation but never a manual edit, and AI never overwrites either, not
@@ -1061,63 +1107,6 @@ type EpisodeLocalization struct {
 	UpdatedAt        time.Time
 }
 
-// PersistedVideoCopyVerdict returns the H.264 multi-PPS verdict recorded on the
-// media_files row and whether it still describes the file as it stands.
-func (f *MediaFile) PersistedVideoCopyVerdict() (bool, bool) {
-	if f == nil || f.MultiplePPS == nil || f.MultiplePPSScanSize == nil {
-		return false, false
-	}
-	if *f.MultiplePPSScanSize != f.FileSize {
-		return false, false
-	}
-	if f.MultiplePPSScanMtime == nil || f.FileModifiedAt == nil {
-		if f.MultiplePPSScanMtime != nil || f.FileModifiedAt != nil {
-			return false, false
-		}
-		return *f.MultiplePPS, true
-	}
-	if !NormalizeFileModifiedAt(*f.MultiplePPSScanMtime).Equal(NormalizeFileModifiedAt(*f.FileModifiedAt)) {
-		return false, false
-	}
-	return *f.MultiplePPS, true
-}
-
-// NormalizeFileModifiedAt puts a filesystem mtime in the one shape every
-// comparison uses. Postgres stores microseconds and local filesystems report
-// nanoseconds, so a round trip through the database is only equal to the value
-// that was written after truncation.
-func NormalizeFileModifiedAt(ts time.Time) time.Time {
-	return ts.UTC().Truncate(time.Microsecond)
-}
-
-// VideoCopySafetyUnknown reports whether this file is an H.264 video whose
-// multi-PPS copy-safety verdict is not stamped on the in-memory track. Only
-// H.264 can carry the conflicting in-band parameter sets that make a video
-// stream-copy unsafe, so every other codec is trivially known-safe.
-//
-// This is the single definition of "the verdict is still open", shared by the
-// scanner that resolves it, the catalog surfaces that trigger the resolution,
-// and playback.
-func (f *MediaFile) VideoCopySafetyUnknown() bool {
-	if f == nil || len(f.VideoTracks) == 0 {
-		return false
-	}
-	if f.VideoTracks[0].MultiplePPS != nil {
-		return false
-	}
-	codec := strings.ToLower(strings.TrimSpace(f.VideoTracks[0].Codec))
-	if codec == "" {
-		codec = strings.ToLower(strings.TrimSpace(f.CodecVideo))
-	}
-	return codec == "h264" || codec == "avc" || codec == "avc1"
-}
-
-// VirtualFilePersistArgs carries the full persistence payload for a virtual
-// probe result. The SQL update is CAS-fenced on the caller's snapshot to
-// prevent stale or out-of-order probes from overwriting newer evidence.
-// Defined here (not in the handler packages) so both the native and
-// Jellyfin-compat persistence paths share one contract without an import
-// cycle.
 type VirtualFilePersistArgs struct {
 	FileID           int
 	ExpectedFilePath string // CAS: what file_path should be in the DB right now
@@ -1194,6 +1183,11 @@ type VirtualFilePersistArgs struct {
 	// URL's parsed expiry (nil when unparseable).
 	ResolvedURL          string
 	ResolvedURLExpiresAt *time.Time
+	FailedAt             *time.Time
+	// LastDeliveredAt is the last time this virtual candidate delivered media
+	// bytes to a client. It is the durable known-good evidence the delivery
+	// grace and the optimistic start path read; nil means never delivered.
+	LastDeliveredAt *time.Time
 	// Provider* is the candidate's durable identity, in the same tier order
 	// as the dedup key. A non-empty value overwrites the stored one; an empty
 	// value preserves it, so a metadata-only write cannot erase identity.

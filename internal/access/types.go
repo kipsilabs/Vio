@@ -111,6 +111,25 @@ type MaturityLimits struct {
 	//
 	// omitempty for the same reason as MaxAdvisoryAge.
 	AllowedTitleIDs []string `json:",omitempty"`
+	// ExcludedTags are the profile's excluded custom tags, normalized
+	// (NormalizeTags) and sorted: a movie or series carrying any of them is
+	// hidden, and so is every season and episode of such a series. A title
+	// allowance does not lift it; allowances answer rating limits only.
+	// Build it with WithExcludedTags.
+	//
+	// omitempty for the same reason as MaxAdvisoryAge.
+	ExcludedTags []string `json:",omitempty"`
+}
+
+// WithExcludedTags returns the limits excluding tags, normalized and sorted
+// so that one set of tags always renders and caches alike; nil when none.
+func (m MaturityLimits) WithExcludedTags(tags []string) MaturityLimits {
+	m.ExcludedTags = nil
+	if tags = NormalizeTags(tags); len(tags) > 0 {
+		slices.Sort(tags)
+		m.ExcludedTags = tags
+	}
+	return m
 }
 
 // WithAllowedTitles returns the limits carrying ids as their allowed titles

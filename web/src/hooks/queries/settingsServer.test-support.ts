@@ -5,6 +5,8 @@ import { onTestFinished, type vi } from "vitest";
 import { v2Problem } from "@/api/v2/problems.test-support";
 import { SETTINGS_API_VERSION } from "@/lib/settingsContract";
 import { resolveSettingValues, type StoredSettingRow } from "@/lib/settingsResolve";
+
+export type { StoredSettingRow };
 import { storage } from "@/utils/storage";
 
 export function createHarness() {

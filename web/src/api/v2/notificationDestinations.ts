@@ -31,6 +31,18 @@ async function destinationPages<T>(
 type WebPush = V2Result<"GET /api/v2/notifications/web-push/subscriptions">["items"][number];
 type Webhook = V2Result<"GET /api/v2/notifications/webhooks">["items"][number];
 type ServerChannel = V2Result<"GET /api/v2/admin/notifications/server-channels">["items"][number];
+type PluginDestination = V2Result<"GET /api/v2/notifications/plugin-destinations">["items"][number];
+
+export function listNotificationPluginDestinations(profileContext: ProfileRequestContextSnapshot) {
+  return destinationPages<PluginDestination>(
+    (cursor) =>
+      v2("GET /api/v2/notifications/plugin-destinations", {
+        profileContext,
+        query: { cursor, limit: 100 },
+      }),
+    profileContext,
+  );
+}
 
 export function listNotificationWebPushSubscriptions(
   profileContext: ProfileRequestContextSnapshot,

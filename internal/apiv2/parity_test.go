@@ -43,7 +43,19 @@ type fakeSessions struct{ roles map[string]string }
 
 const storeDownSession = "s-store-down"
 
+// remotePlaybackSession is a remote-playback handoff session bound to p-owner.
+const remotePlaybackSession = "s-remote-playback"
+
+// grantedAppSessionID is member 1's session another app's key opened.
+const grantedAppSessionID = "s-granted-app"
+
 func (f fakeSessions) ActiveSession(_ context.Context, id string, _ int) (auth.SessionAuthority, bool, error) {
+	if id == remotePlaybackSession {
+		return auth.SessionAuthority{Role: "user", Purpose: models.SessionPurposeRemotePlayback, BoundProfileID: "p-owner"}, true, nil
+	}
+	if id == grantedAppSessionID {
+		return auth.SessionAuthority{Role: "user", Purpose: models.SessionPurposeAccount, Kind: auth.SessionKindGrantedApp, GrantedAppKeyID: "c4204763-b629-4e49-82b3-e7a472ad4f78", GrantedAppName: "Example Player"}, true, nil
+	}
 	if id == storeDownSession {
 		return auth.SessionAuthority{}, false, errors.New("checking session validity: dial tcp: connection refused")
 	}
@@ -87,9 +99,16 @@ func (fakeResolver) Resolve(_ context.Context, in access.ResolveInput) (access.S
 	return access.Scope{}, access.ErrProfileNotFound
 }
 
-type fakeSettings struct{ demo bool }
+type fakeSettings struct {
+	demo bool
+	// err fails every read.
+	err error
+}
 
 func (f fakeSettings) Get(_ context.Context, key string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
 	if key == "demo.enabled" && f.demo {
 		return "true", nil
 	}
@@ -102,7 +121,14 @@ func (f fakeSettings) GetAll(context.Context) (map[string]string, error) {
 
 const (
 	memberToken = "tok-member"
-	adminToken  = "tok-admin"
+	// remotePlaybackToken is member 1's remote-playback handoff session.
+	remotePlaybackToken = "tok-remote-playback"
+	// grantedAppToken is member 1's session another app's key opened.
+	grantedAppToken = "tok-granted-app"
+	// deviceLoginToken is member 1's session a device signed in by code
+	// opened: no kind of its own, so it passes like a password session.
+	deviceLoginToken = "tok-device-login"
+	adminToken       = "tok-admin"
 	// otherAdminToken is a second admin account, for cursors that must not
 	// cross accounts.
 	otherAdminToken = "tok-admin-other"
@@ -174,6 +200,9 @@ func fakeAuth(users map[int]*models.User) *apimw.AuthMiddleware {
 	claims := map[string]*auth.Claims{
 		"tok-events":           {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
 		memberToken:            {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess},
+		remotePlaybackToken:    {UserID: 1, Role: "user", SessionID: remotePlaybackSession, TokenType: auth.TokenTypeAccess, SessionPurpose: models.SessionPurposeRemotePlayback, ProfileID: "p-owner"},
+		grantedAppToken:        {UserID: 1, Role: "user", SessionID: grantedAppSessionID, TokenType: auth.TokenTypeAccess},
+		deviceLoginToken:       {UserID: 1, Role: "user", SessionID: "s6", TokenType: auth.TokenTypeAccess},
 		adminToken:             {UserID: 2, Role: "admin", SessionID: "s2", TokenType: auth.TokenTypeAccess},
 		otherAdminToken:        {UserID: 3, Role: "admin", SessionID: "s3", TokenType: auth.TokenTypeAccess},
 		expiredToken:           {UserID: 1, Role: "user", SessionID: "s-gone", TokenType: auth.TokenTypeAccess},

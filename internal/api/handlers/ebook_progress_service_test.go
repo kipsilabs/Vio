@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/clientclock"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -135,6 +136,17 @@ func TestEbookProgressEventsPostgres(t *testing.T) {
 		t.Fatalf("legacy: %+v %v", got, err)
 	}
 
+	// A device clock slightly ahead still saves, under the time it reported, so
+	// a retry of the same event stays a duplicate.
+	ahead := event
+	ahead.ProfileID = "ahead"
+	ahead.UpdatedAt = time.Now().UTC().Add(clientclock.MaxSkew / 2).Truncate(time.Millisecond)
+	for range 2 {
+		got, err = handler.SaveReaderProgress(ctx, ahead, filter)
+		if err != nil || got.Location != "new" || !got.UpdatedAt.Equal(ahead.UpdatedAt) {
+			t.Fatalf("event from a clock slightly ahead: %+v %v", got, err)
+		}
+	}
 	// Hiding history excludes the real stored row until new reading activity.
 	if _, err := pool.Exec(ctx, `CREATE TABLE user_history_hidden_items (
  user_id integer, profile_id text, media_item_id text, hidden_before timestamptz)`); err != nil {
@@ -164,6 +176,18 @@ func TestEbookProgressEventsPostgres(t *testing.T) {
 	rows, err = store.ListByContentIDs(ctx, 1, "one", []string{"book"})
 	if err != nil || len(rows) != 1 || !rows["book"].UpdatedAt.Equal(resumed.UpdatedAt) {
 		t.Fatalf("resumed reading history = %+v, %v", rows, err)
+	}
+	// Marking a hidden book read shows it again, even when its position and so
+	// the cutoff are dated slightly ahead.
+	if _, err := pool.Exec(ctx, `INSERT INTO user_history_hidden_items VALUES (1, 'ahead', 'book', $1)`, ahead.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := markEbookRead(ctx, store, 1, "ahead", "book", time.Now().UTC(), nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = store.ListByContentIDs(ctx, 1, "ahead", []string{"book"})
+	if err != nil || rows["book"].Progress != 1 || rows["book"].Location != "new" {
+		t.Fatalf("hidden book marked read = %+v, %v", rows, err)
 	}
 }
 

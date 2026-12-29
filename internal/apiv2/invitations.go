@@ -26,6 +26,8 @@ type InvitationService interface {
 	SupportsDefaultProfile() bool
 	EmailDeliveryAvailable(context.Context) bool
 	Lookup(context.Context, string) (*invitations.LookupResult, error)
+	// IssueAppCode starts a join through the Silo app (invitations.Service).
+	IssueAppCode(context.Context, invitations.AppCodeRequest) (auth.IssuedAppCode, error)
 	AcceptInvitation(ctx context.Context, token, email, password, device, ip string) (handlers.InvitationAcceptanceView, error)
 	GetByID(context.Context, int64) (*models.Invitation, error)
 	ListPage(context.Context, *invitations.PageKey, int) ([]*models.Invitation, bool, error)

@@ -914,6 +914,23 @@ type candidateRejection struct {
 	requiredScore float64
 }
 
+// EvaluateInitialMatch scores and ranks candidates against hints using the
+// production automatic-selection rules, returning the accepted winner (if any),
+// whether it matched, the rejection rule when none was accepted, and the
+// annotated candidates ordered by descending score.
+func EvaluateInitialMatch(hints *MatchHints, candidates []MatchCandidate, providerPriority []string) (*MatchCandidate, bool, MatchRejection, []MatchCandidate) {
+	scored := rankMatchCandidates(hints, candidates)
+	winner, ok, rejection := selectFromScored(hints, scored, providerPriority)
+	annotated := make([]MatchCandidate, len(scored))
+	for i := range scored {
+		annotated[i] = scored[i].candidate
+	}
+	if winner != nil {
+		winner.MatchReasons = slices.Clone(winner.MatchReasons)
+	}
+	return winner, ok, rejection.rule, annotated
+}
+
 func selectInitialMatchCandidate(hints *MatchHints, candidates []MatchCandidate, providerPriority []string) (*MatchCandidate, bool) {
 	winner, ok, _ := selectInitialMatch(hints, candidates, providerPriority)
 	return winner, ok

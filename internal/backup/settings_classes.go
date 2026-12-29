@@ -48,6 +48,7 @@ var serverSpecificSettings = append(strings.Fields(`
 	download.artifact_dir
 	ai.providers ai.chatgpt. ai.text_provider_id ai.speech_provider_id
 	ai.auth_mode ai.chat_model ai.reasoning_effort subtitle_ai.chat_model
+	understory.chat_model understory.reasoning_effort understory.service_tier
 	notifications.push_relay_ notifications.web_push.vapid_keypair
 	jellyfin_compat.public_url jellyfin_compat.web_install_dir
 	recommendations.embedding_provider_id recommendations.embedding_lock recommendations.policy_marked_generation
@@ -85,6 +86,7 @@ const (
 var restoredFlagSettings = map[string]string{
 	"allow_4k_transcode":                                   whyCapacity,
 	"catalog.scope_versions_to_library":                    "presentation",
+	"catalog.show_unavailable_episodes":                    "presentation",
 	"catalog.search.meilisearch.binary_quantized":          "search index tuning",
 	"download.local_transcode_fallback":                    "how a permitted download is prepared",
 	"enable_transcode_throttle":                            whyCapacity,

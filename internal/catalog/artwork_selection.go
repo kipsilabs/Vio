@@ -356,10 +356,24 @@ func lockedArtworkAssignments(table, lockedSQL string, columns ...string) string
 	return strings.Join(assignments, ",\n\t\t\t")
 }
 
+// lockedArtworkExpression is the value the conflict update gives column of the
+// slot whose path column is pathColumn; see lockedArtworkAssignments.
+func lockedArtworkExpression(table, lockedSQL, column, pathColumn string) string {
+	return fmt.Sprintf("CASE WHEN %[2]s AND COALESCE(%[1]s.%[4]s, '') <> '' THEN %[1]s.%[3]s ELSE EXCLUDED.%[3]s END",
+		table, lockedSQL, column, pathColumn)
+}
+
 // imagesLockedSQL holds when the locked_fields column named by lockedFields
 // has FieldImages locked.
 func imagesLockedSQL(lockedFields string) string {
 	return fmt.Sprintf("%d = ANY(%s)", fieldImagesLocked, lockedFields)
+}
+
+// itemSlotLockedSQL holds when an item's slot, named by its lock field, keeps
+// its image: the slot's own lock or FieldImages is set in the locked_fields
+// column named by lockedFields.
+func itemSlotLockedSQL(lockedFields string, slotField int) string {
+	return fmt.Sprintf("(%s OR %d = ANY(%s))", imagesLockedSQL(lockedFields), slotField, lockedFields)
 }
 
 // seriesImagesLockedSQL holds when the series of the table row being written
@@ -368,6 +382,13 @@ func imagesLockedSQL(lockedFields string) string {
 func seriesImagesLockedSQL(table string) string {
 	return fmt.Sprintf("EXISTS (SELECT 1 FROM media_items WHERE content_id = %s.series_id AND %s)",
 		table, imagesLockedSQL("media_items.locked_fields"))
+}
+
+// childSlotLockedSQL holds when a season's or episode's slot, named by its
+// lock field, keeps its image: the row has the slot locked, which is where an
+// admin pick sets it, or its series has FieldImages locked.
+func childSlotLockedSQL(table string, slotField int) string {
+	return fmt.Sprintf("(%d = ANY(%s.locked_fields) OR %s)", slotField, table, seriesImagesLockedSQL(table))
 }
 
 // artworkUpsertTxOptions runs a season or episode upsert at READ COMMITTED, so

@@ -1,0 +1,130 @@
+package playback
+
+import (
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Silo-Server/silo-server/internal/playback/keyframes"
+)
+
+// A resume starts at the keyframe its copy seek anchor resolved to. Its plan
+// starts there too, so the player gets the complete playlist from that point
+// on instead of FFmpeg's growing one (#1466).
+func TestPlanCopySegmentsForAResume(t *testing.T) {
+	stubKeyframeIndex(t, keyframes.Index{Keyframes: []float64{0, 2, 4, 6, 8}, VideoEnd: 10}, nil)
+	opts := plannedOpts()
+	opts.SeekSeconds, opts.StartSegmentNumber = 4.5, 2
+	opts.StreamOriginSeconds, opts.CopySeekAnchorResolved = 4, true
+	plan := planOrNil(t, opts)
+	if plan == nil {
+		t.Fatal("no plan for a resume at a resolved keyframe")
+	}
+	if want := []float64{2, 2, 2}; !sameSegmentDurations(plan.durations, want) {
+		t.Fatalf("durations = %v, want %v", plan.durations, want)
+	}
+	// The first run seeks to the keyframe before the resume keyframe, as a
+	// restart for segment 0 does.
+	if got := plan.restartSeekSeconds(0); got != 2 {
+		t.Fatalf("restartSeekSeconds(0) = %v, want 2", got)
+	}
+
+	t.Run("anchor between keyframes", func(t *testing.T) {
+		opts := opts
+		opts.StreamOriginSeconds = 5
+		if plan := planOrNil(t, opts); plan != nil {
+			t.Fatalf("plan = %v, want none for an origin no keyframe is at", plan.durations)
+		}
+	})
+	t.Run("anchor not resolved", func(t *testing.T) {
+		opts := opts
+		opts.CopySeekAnchorResolved = false
+		if plan := planOrNil(t, opts); plan != nil {
+			t.Fatalf("plan = %v, want none", plan.durations)
+		}
+	})
+}
+
+// A session moved to another node plans on the timeline its first node's runs
+// used, rather than whatever the new node's first run measures. One that isn't
+// a number is ignored.
+func TestResolveCopyPlanKeepsAMovedSessionsTimeline(t *testing.T) {
+	stubKeyframeIndex(t, keyframes.Index{Keyframes: []float64{0, 2, 4, 6, 8}, VideoEnd: 10}, nil)
+	for name, tc := range map[string]struct {
+		timeline float64
+		want     bool
+	}{
+		"B-frame delay": {timeline: 0.083, want: true},
+		"not a number":  {timeline: math.NaN()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := plannedOpts()
+			opts.OutputDir = t.TempDir()
+			opts.KeyframePlanTimeline = &tc.timeline
+			plan := mustResolveCopyPlan(t, t.Context(), opts)
+			if plan == nil {
+				t.Fatal("no plan")
+			}
+			if got := plan.timeline != nil; got != tc.want || got && *plan.timeline != tc.timeline {
+				t.Fatalf("plan timeline = %v, want %v set %v", plan.timeline, tc.timeline, tc.want)
+			}
+			a := newCopyGroupAssembler(opts.OutputDir, plan)
+			if _, ok := a.timelineOffset(); ok != tc.want {
+				t.Fatalf("assembler has a timeline %v, want %v", ok, tc.want)
+			}
+		})
+	}
+}
+
+// A planned session's recipe carries the timeline its runs are on, so a
+// rebuild without this directory's plan record, such as one on another API
+// server, lines its segments up with the ones the player has.
+func TestRecipeOptsCarriesThePlanTimeline(t *testing.T) {
+	timeline := 0.083
+	plan := &copySegmentPlan{durations: []float64{2, 2}, keyframes: []float64{0, 2}, firstKey: []int{0, 1}, timeline: &timeline}
+	s := &TranscodeSession{opts: plannedOpts(), copyPlan: plan, copyGroups: newCopyGroupAssembler(t.TempDir(), plan)}
+	if got := s.RecipeOpts().KeyframePlanTimeline; got == nil || *got != timeline {
+		t.Fatalf("recipe timeline = %v, want %v", got, timeline)
+	}
+}
+
+// A rebuild of a session whose recipe says it served a keyframe plan, which
+// its player holds, fails rather than serve FFmpeg's playlist when the plan
+// can't be made again.
+func TestResolveCopyPlanFailsAPlannedRebuildThatCannotPlan(t *testing.T) {
+	stubKeyframeIndex(t, keyframes.Index{}, keyframes.ErrNoIndex)
+	opts := plannedOpts()
+	opts.OutputDir = t.TempDir()
+	opts.Reconstructed, opts.KeyframePlanned = true, true
+	if plan, err := resolveCopyPlan(t.Context(), opts); !errors.Is(err, ErrKeyframePlanChanged) {
+		t.Fatalf("rebuild = %v, %v; want ErrKeyframePlanChanged", plan, err)
+	}
+	// Nor does a record it can't read, or one that says otherwise, let it
+	// serve FFmpeg's playlist.
+	for _, record := range []string{`{"planned":tr`, `{"planned":false}`} {
+		if err := os.WriteFile(filepath.Join(opts.OutputDir, copyPlanRecordFile), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if plan, err := resolveCopyPlan(t.Context(), opts); !errors.Is(err, ErrKeyframePlanChanged) {
+			t.Fatalf("rebuild with record %s = %v, %v; want ErrKeyframePlanChanged", record, plan, err)
+		}
+	}
+}
+
+// A failed index read must not end a copy that never served a plan. A
+// recorded plan, by contrast, must survive the outage without falling back.
+func TestCopyRebuildDuringIndexOutage(t *testing.T) {
+	stubKeyframeIndex(t, keyframes.Index{}, os.ErrPermission)
+	opts := plannedOpts()
+	opts.OutputDir = t.TempDir()
+	opts.Reconstructed = true
+	if plan, err := resolveCopyPlan(t.Context(), opts); plan != nil || err != nil {
+		t.Fatalf("unplanned rebuild: got %v, %v, want FFmpeg's playlist", plan, err)
+	}
+	opts.KeyframePlanned = true
+	if _, err := resolveCopyPlan(t.Context(), opts); !errors.Is(err, ErrKeyframePlanUnavailable) {
+		t.Fatalf("planned rebuild: got %v, want a retryable index failure", err)
+	}
+}

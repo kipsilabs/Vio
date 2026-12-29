@@ -117,11 +117,17 @@ type observation struct {
 	pathPattern string
 	errorCode   string
 	authClass   string
-	userID      *int
+	// quiet writes the access line at debug level (RawOperation.QuietLog).
+	quiet  bool
+	userID *int
 	// playbackSessionID correlates request logs only. It is never a metric label.
 	playbackSessionID string
 	// untimed keeps the request out of requestDuration (metaUntimed).
 	untimed bool
+	// clientNamedByGate marks a request whose client name the origin gate set
+	// (a session another app's key opened); only then is the reserved name
+	// logged.
+	clientNamedByGate bool
 	// operationError is the application error a handler returned, captured
 	// before Huma converts it to a problem envelope. It is what the request log
 	// reports, so a 500 names its underlying cause under the same request_id

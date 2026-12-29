@@ -16,3 +16,8 @@ import type { KeyboardEvent } from "react";
 export function isImeComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
 }
+
+/** `isImeComposing` for a listener added outside React. */
+export function isNativeImeComposing(event: globalThis.KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}

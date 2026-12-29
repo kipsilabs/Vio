@@ -209,6 +209,7 @@ export const FEATURE_DEFERRED_TRACK_INVENTORY_V3 = "deferred_track_inventory_v1"
  * onto the file's own audio tracks, so a non-default track needs no remux.
  */
 export const CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3 = "client_selected_audio_track_v1";
+export const CLAIM_NATIVE_MP4_DEFAULT_AUDIO_V3 = "native_mp4_default_audio_v1";
 
 /**
  * `original_http` validated claim: the client accepts an HDR original and
@@ -217,6 +218,13 @@ export const CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3 = "client_selected_audio_track
  * client's presentation depends on a base layer it may not carry.
  */
 export const CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3 = "client_managed_dynamic_range_v1";
+
+/**
+ * Prefix of the per-codec `original_http` validated claims, completed as
+ * `<prefix><codec>_v1`: the client accepts HDR and Dolby Vision originals in
+ * that codec and resolves presentation for the live output itself.
+ */
+export const CLAIM_CLIENT_MANAGED_CODEC_RANGE_PREFIX_V3 = "client_managed_dynamic_range_";
 
 /**
  * Prefix of the `original_http` validated claim that narrows managed dynamic
@@ -535,6 +543,12 @@ export interface RouteEventV3 {
 
 export interface StreamV3 {
   url: string;
+  /**
+   * Where the engine may read the file's ranges over several connections: the plan's own stream
+   * (relative, as `url`), the same stream on the admin's media origin, or the proxy node's own
+   * URL. It authorizes itself and is used as given, with no login token added.
+   */
+  parallel_range_url?: string;
   protocol: StreamProtocolV3;
   container?: string;
   mime_type?: string;
@@ -591,6 +605,8 @@ export interface SourceDescriptorV3 {
   dolby_vision_profile?: number;
   dolby_vision_level?: number;
   dv_bl_compat_id?: number;
+  /** The scan proved a standards-compatible base layer exists for this source. */
+  dv_base_layer_proven?: boolean;
   dv_enhancement_layer: EnhancementLayerV3;
   audio_codec?: string;
   audio_channels?: number;

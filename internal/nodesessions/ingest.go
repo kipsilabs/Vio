@@ -109,6 +109,14 @@ func IngestNodeSessions(ctx context.Context, rdb *redis.Client, nodeID int, node
 
 // clampStartedAt moves a start time later than latest back to latest, in both
 // the nanosecond field and the RFC 3339 one.
+// validSessionID refuses a reported session id that cannot key a record.
+func validSessionID(id string) error {
+	if id == "" || len(id) > maxSessionIDLen {
+		return fmt.Errorf("%w: session id must be 1-%d bytes", ErrInvalidSession, maxSessionIDLen)
+	}
+	return nil
+}
+
 func clampStartedAt(info *SessionInfo, latest time.Time) {
 	if info.StartedAtUnixNano > latest.UnixNano() {
 		info.StartedAtUnixNano = latest.UnixNano()

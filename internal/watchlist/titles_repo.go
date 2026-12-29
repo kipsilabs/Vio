@@ -57,6 +57,12 @@ func scanTitle(row pgx.Row, extra ...any) (Title, error) {
 // titleByTMDB returns the title holding the TMDB ID as a current or former
 // alias, or nil. A title no entry references is left for the orphan sweep and
 // not returned: nothing keeps its snapshot current.
+const titleByTMDBFrom = `
+		FROM watchlist_title_aliases a
+		JOIN watchlist_titles t ON t.id = a.title_id
+		WHERE a.media_type = $1 AND a.provider = 'tmdb' AND a.provider_id = $2
+		  AND EXISTS (SELECT 1 FROM user_watchlist_titles e WHERE e.title_id = t.id)`
+
 func (r *titlesRepo) titleByTMDB(ctx context.Context, mediaType string, tmdbID int) (*Title, error) {
 	t, err := scanTitle(r.pool.QueryRow(ctx, `
 		SELECT `+titleColumns+`
@@ -322,36 +328,6 @@ func createTitle(ctx context.Context, tx pgx.Tx, snap Snapshot, now time.Time) (
 		return 0, false, err
 	}
 	return titleID, false, nil
-}
-
-// removeByTMDB removes the profile's entry for the title holding the TMDB ID
-// (current or former), deleting the title when no entry remains. It returns
-// the title as it was, or nil when no title holds the ID.
-func (r *titlesRepo) removeByTMDB(ctx context.Context, userID int, profileID, mediaType string, tmdbID int) (*Title, bool, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("beginning watchlist title remove: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	titleID, found, err := lockTitleByTMDB(ctx, tx, mediaType, tmdbID)
-	if err != nil || !found {
-		return nil, false, err
-	}
-	title, err := scanTitle(tx.QueryRow(ctx, `SELECT `+titleColumns+` FROM watchlist_titles t WHERE t.id = $1`, titleID))
-	if err != nil {
-		return nil, false, fmt.Errorf("reading watchlist title: %w", err)
-	}
-	if err := keepSyncTitleIDsLocked(ctx, tx, userID, profileID, titleID); err != nil {
-		return nil, false, err
-	}
-	removed, err := deleteEntryLocked(ctx, tx, userID, profileID, titleID)
-	if err != nil {
-		return nil, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, false, fmt.Errorf("committing watchlist title remove: %w", err)
-	}
-	return &title, removed, nil
 }
 
 // promoteEntry moves the profile's entry on one title to the library

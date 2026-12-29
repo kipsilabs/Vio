@@ -26,7 +26,7 @@ func TestRouteInventoryMatchesRuntimeRouter(t *testing.T) {
 	}
 	router := NewServer(
 		nodeconfig.NewWatcher(nil, nil, nil, nodeconfig.BootstrapOverrides{}),
-		nodesessions.NewTracker(nil, "", "", ""),
+		nodesessions.NewReportingTracker("", "", ""),
 	).router()
 
 	observed, err := routeinventory.Observed(router)

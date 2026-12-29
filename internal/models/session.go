@@ -12,6 +12,21 @@ const (
 	SessionPurposeRemotePlayback = "remote_playback"
 )
 
+// How a login session was opened (auth_sessions.opened_via). A session
+// older than the column has none, and is treated as the least trusted kind.
+const (
+	SessionOpenedPassword      = "password"
+	SessionOpenedProvider      = "provider"
+	SessionOpenedDeviceLogin   = "device_login"
+	SessionOpenedAppKey        = "app_key"
+	SessionOpenedImpersonation = "impersonation"
+	// SessionOpenedDemo is a session demo sign-in opened, which presented
+	// no credential, or one a device collected after such a session
+	// approved it. It may never create lasting access to the account
+	// (auth.SessionOrigin.Allows), with demo mode on or off.
+	SessionOpenedDemo = "demo"
+)
+
 // AuthSession represents a row in the auth_sessions table.
 type AuthSession struct {
 	ID                     string     // UUID session ID (included in JWT claims)
@@ -55,6 +70,16 @@ type AuthSession struct {
 	// AbsoluteExpiresAt is the latest ExpiresAt may reach: a refresh never
 	// extends the session past it. nil for a session without a fixed end.
 	AbsoluteExpiresAt *time.Time
+	// DeviceKeyID is the app device key that opened the session
+	// (auth_sessions.device_key_id); nil for every other sign-in. Revoking
+	// the key ends the session.
+	DeviceKeyID *string
+	// OpenedVia is how the session was opened, one of the SessionOpened
+	// values; written once at creation.
+	OpenedVia string
+	// VerifiedLoginBinding is the public fingerprint verified at device
+	// login (auth_sessions.verified_login_binding); empty otherwise.
+	VerifiedLoginBinding string
 }
 
 // IsRemotePlayback reports whether the session is a remote-playback handoff.

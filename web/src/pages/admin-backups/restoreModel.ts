@@ -104,7 +104,7 @@ export function neverRestoredSettings(entries: readonly string[]): string[] {
 }
 
 /** A message whose plural selects on `count`, which it prints as `count_text`. */
-function counted(key: MessageKey, count: number, values: TextValues = {}): string {
+export function counted(key: MessageKey, count: number, values: TextValues = {}): string {
   return t(key, { ...values, count, count_text: count });
 }
 

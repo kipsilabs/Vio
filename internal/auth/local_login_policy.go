@@ -69,6 +69,36 @@ func localPasswordLoginAllowed(ctx context.Context, db rowQuerier) (bool, error)
 	return readBoolSetting(ctx, db, config.AuthLocalPasswordLoginSettingKey, true)
 }
 
+// LocalPasswordRefusal is localPasswordPolicy for values already read: the
+// server-wide switch (LocalPasswordLoginSwitch) and whether a network
+// identity provider refuses the account (NetworkRefusedAccounts), so a list
+// of accounts reads each once. nil when the account may sign in with a local
+// password on this server.
+func LocalPasswordRefusal(user *models.User, switchOn, networkRefused bool) error {
+	switch {
+	case user.BreakGlass:
+		return nil
+	case !switchOn:
+		return ErrLocalLoginDisabled
+	case networkRefused:
+		return ErrNotPermitted
+	}
+	return nil
+}
+
+// LocalPasswordLoginSwitch reads the server-wide auth.local_password_login
+// switch.
+func LocalPasswordLoginSwitch(ctx context.Context, db rowQuerier) (bool, error) {
+	return localPasswordLoginAllowed(ctx, db)
+}
+
+// LockServerSettingsInTransaction takes the server-settings lock in tx, so
+// a caller that must check or change settings-dependent state atomically
+// with a write serializes with settings changes.
+func LockServerSettingsInTransaction(ctx context.Context, tx pgx.Tx) error {
+	return lockServerSettings(ctx, tx)
+}
+
 // EnsureLocalPasswordLoginAllowedInTransaction serializes local account
 // creation with settings changes, so a refused signup cannot spend an invite.
 func EnsureLocalPasswordLoginAllowedInTransaction(ctx context.Context, tx pgx.Tx) error {
@@ -347,6 +377,9 @@ const (
 	// LocalPasswordOffAdminLink: nothing links the account until an
 	// administrator does.
 	LocalPasswordOffAdminLink = "admin_link"
+	// LocalPasswordOffBlocking: the account would be left with app keys as
+	// its only sign-in, so the switch change is refused.
+	LocalPasswordOffBlocking = "blocking"
 )
 
 // What decides an affected account's outcome (LocalPasswordOffAccount.Reason).
@@ -396,6 +429,9 @@ type LocalPasswordOffPage struct {
 	EmailAutoMatch  bool
 	EmailMatchTotal int
 	AdminLinkTotal  int
+	// BlockingTotal counts the blocking group: zero on a server whose
+	// accounts hold no app keys.
+	BlockingTotal int
 }
 
 // localPasswordOffSQL answers LocalPasswordOffAccounts in one query: $1 is
@@ -403,27 +439,24 @@ type LocalPasswordOffPage struct {
 // for, $3 and $4 the last row of the previous page, $5 the row limit, $6
 // the installations that can sign people in (signInProviders).
 func localPasswordOffSQL() string {
-	return `WITH affected AS (
-			SELECT u.id, COALESCE(u.username::text, '') AS username, COALESCE(u.email, '')::text AS email,
-				COALESCE(u.role, '') AS role, COALESCE(u.is_owner, false) AS is_owner,
-				CASE
-					WHEN ` + emailMatchCandidateSQL("u") + ` AND btrim(COALESCE(u.email, '')) <> '' THEN
-						CASE WHEN $1 THEN 'email_match' ELSE 'email_match_off' END
-					WHEN ` + emailMatchCandidateSQL("u") + ` THEN 'no_email'
-					ELSE 'administrator'
-				END AS reason
-			FROM users u
-			WHERE u.enabled AND ` + passwordSignsInSQL("u") + ` AND NOT u.break_glass
-				AND NOT EXISTS (SELECT 1 FROM plugin_auth_identities i WHERE i.user_id = u.id AND i.plugin_installation_id = ANY($6))),
+	return `WITH affected AS (` + localPasswordOffAffectedSQL("$1", "$6") + `),
+		grouped AS (
+			SELECT *, CASE
+				WHEN reason = 'email_match' THEN 'email_match'
+				WHEN reason IN ('keys_only', 'no_way_in') THEN 'blocking'
+				ELSE 'admin_link'
+			END AS grp
+			FROM affected),
 		totals AS (
-			SELECT COUNT(*) FILTER (WHERE reason = 'email_match') AS matched,
-				COUNT(*) FILTER (WHERE reason <> 'email_match') AS unmatched
-			FROM affected)
-		SELECT t.matched, t.unmatched, a.id, a.username, a.email, a.role, a.is_owner, a.reason
+			SELECT COUNT(*) FILTER (WHERE grp = 'email_match') AS matched,
+				COUNT(*) FILTER (WHERE grp = 'admin_link') AS unmatched,
+				COUNT(*) FILTER (WHERE grp = 'blocking') AS blocking
+			FROM grouped)
+		SELECT t.matched, t.unmatched, t.blocking, a.id, a.username, a.email, a.role, a.is_owner, a.reason
 		FROM totals t
 		LEFT JOIN LATERAL (
-			SELECT * FROM affected
-			WHERE (reason = 'email_match') = $2 AND (username, id) > ($3::text, $4::int)
+			SELECT * FROM grouped
+			WHERE grp = $2 AND (username, id) > ($3::text, $4::int)
 			ORDER BY username, id
 			LIMIT $5) a ON true
 		ORDER BY a.username, a.id`
@@ -443,7 +476,7 @@ func localPasswordOffSQL() string {
 // an account without one), then ID.
 func (s *IdentityService) LocalPasswordOffAccounts(ctx context.Context, q LocalPasswordOffQuery) (LocalPasswordOffPage, error) {
 	var page LocalPasswordOffPage
-	if q.Group != LocalPasswordOffEmailMatch && q.Group != LocalPasswordOffAdminLink {
+	if q.Group != LocalPasswordOffEmailMatch && q.Group != LocalPasswordOffAdminLink && q.Group != LocalPasswordOffBlocking {
 		return page, fmt.Errorf("unknown group %q", q.Group)
 	}
 	if q.Limit <= 0 {
@@ -465,7 +498,7 @@ func (s *IdentityService) LocalPasswordOffAccounts(ctx context.Context, q LocalP
 		return page, err
 	}
 	rows, err := s.pool.Query(ctx, localPasswordOffSQL(),
-		matching, q.Group == LocalPasswordOffEmailMatch, q.AfterUsername, q.AfterID, q.Limit+1, providers)
+		matching, q.Group, q.AfterUsername, q.AfterID, q.Limit+1, providers)
 	if err != nil {
 		return page, fmt.Errorf("listing accounts that lose password sign-in: %w", err)
 	}
@@ -476,7 +509,7 @@ func (s *IdentityService) LocalPasswordOffAccounts(ctx context.Context, q LocalP
 			username, email, role, reason *string
 			owner                         *bool
 		)
-		if err := rows.Scan(&page.EmailMatchTotal, &page.AdminLinkTotal, &id, &username, &email, &role, &owner, &reason); err != nil {
+		if err := rows.Scan(&page.EmailMatchTotal, &page.AdminLinkTotal, &page.BlockingTotal, &id, &username, &email, &role, &owner, &reason); err != nil {
 			return page, fmt.Errorf("listing accounts that lose password sign-in: %w", err)
 		}
 		if id == nil {

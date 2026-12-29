@@ -301,7 +301,7 @@ func TestMarkAccountsStalePostgres(t *testing.T) {
 		userID  int
 		profile string
 	}{{changed, first}, {changed, second}, {other, otherProfile}} {
-		if err := repo.UpsertTasteProfile(ctx, p.userID, p.profile, axisVector(2450, nil), map[string]int{"favorited": 1}, "", now); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, p.userID, p.profile, axisVector(2450, nil), tasteTerms{}, map[string]int{"favorited": 1}, "", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -350,7 +350,7 @@ func TestDeletingAProfilePurgesItsRecommendationRowsPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `INSERT INTO user_ratings(user_id, profile_id, media_item_id, rating) VALUES($1, $2, $3, 10)`, userID, profile, prefix+"movie"); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(2500, nil), map[string]int{"rated_5": 1}, "", now); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(2500, nil), tasteTerms{}, map[string]int{"rated_5": 1}, "", now); err != nil {
 			t.Fatal(err)
 		}
 		if err := repo.UpsertTasteClusters(ctx, userID, profile, []TasteCluster{{ClusterIdx: 0, Embedding: axisVector(2500, nil), Label: "Test", MemberCount: 1, TotalWeight: 1}}); err != nil {

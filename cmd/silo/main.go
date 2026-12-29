@@ -1347,7 +1347,7 @@ func main() {
 			os.Exit(1)
 		}
 
-		tracker := nodesessions.NewTracker(redisClient, nodeURL, nodeName, mode)
+		tracker := nodesessions.NewReportingTracker(nodeURL, nodeName, mode)
 		tracker.StartRefresh(appCtx)
 		defer func() {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2933,7 +2933,21 @@ func main() {
 				for i := range sessions {
 					ids[i] = sessions[i].ID
 				}
-				return nodesessions.RecentDeliveries(ctx, deliveryRedisClient, ids)
+				recent, err := nodesessions.RecentDeliveries(ctx, deliveryRedisClient, ids)
+				if err != nil {
+					return nil, err
+				}
+				activity := make(map[string]time.Time, len(recent))
+				for id, delivery := range recent {
+					at := delivery.Media
+					if at.IsZero() {
+						at = delivery.Contact
+					}
+					if !at.IsZero() {
+						activity[id] = at
+					}
+				}
+				return activity, nil
 			})
 		}
 	}
@@ -3381,6 +3395,7 @@ func main() {
 	// shares one budget per profile even with ratelimit.backend at its memory
 	// default, and is process-local only on a Redis-less deployment.
 	deps.ProfilePINAttempts = ratelimit.NewProfilePINAttemptLimiter(apiRedisClient)
+	deps.GrantedAppPINAttempts = ratelimit.NewGrantedAppPINAttemptLimiter(apiRedisClient)
 	// The Quick Connect code budget per account follows the same rule, and
 	// the native approval routes and Jellyfin's Authorize share it.
 	deps.QuickConnectCodeAttempts = ratelimit.NewQuickConnectCodeAttemptLimiter(apiRedisClient)
@@ -4273,6 +4288,7 @@ func main() {
 		overlayImageStore = deps.Blobs.Assets
 	}
 	deps.OverlayImages = overlays.NewImageLibrary(deps.DB, overlayImageStore)
+	deps.CustomOverlays = overlays.NewCustomStore(deps.DB, catalog.NewOverlayRefResolver(deps.DB))
 	var transitionPrivate blobstore.Store
 	if deps.S3Private != nil {
 		transitionPrivate = deps.Blobs.Operational
@@ -4341,6 +4357,9 @@ func main() {
 			slog.Default(),
 		)
 	}
+
+	// The index reader needs no kept-track store, so every API server gets one.
+	deps.DialogueIndex = keptsub.NewIndexReader(func() string { return deps.CurrentConfig().Playback.FFmpegPath })
 
 	router := api.NewRouter(deps)
 
@@ -4426,7 +4445,7 @@ func main() {
 			itemRefreshExecutor,
 			libraryRefreshExecutor,
 			adminjob.NewLibraryDeleteExecutor(deps.FolderRepo, sectionRepo,
-				librarySettingsCleaner(deps.DB, userStoreProvider)),
+				librarySettingsCleaner(deps.DB, userStoreProvider), deps.EventBus),
 			adminjob.NewImageCacheCleanupExecutor(deps.Blobs.Assets),
 			templateBundleApplyExecutor,
 			deps.RealtimeHub,

@@ -178,12 +178,12 @@ export const adminUsersKey = (scope = adminUserScope()) => [...adminKeys.users()
 export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
   return listAdminUsers(captureAdminUserAuthority(), signal);
 }
-export function useAdminUsers() {
+export function useAdminUsers({ enabled = true }: { enabled?: boolean } = {}) {
   const context = captureProfileRequestContext();
   return useQuery({
     queryKey: adminUsersKey(adminUserScope(context)),
     queryFn: ({ signal }) => listAdminUsers(context ?? captureAdminUserAuthority(), signal),
-    enabled: context !== null,
+    enabled: enabled && context !== null,
     retry: false,
     staleTime: ADMIN_STALE_TIME,
   });
@@ -296,6 +296,7 @@ export function useAdminUserSettingCounts(userId: number) {
  */
 export function useAdminUserSettings(userId: number) {
   const values = useAdminUserSettingValues(userId);
+  const { isLoading, isPending, isError, isFetching, refetch } = values;
   const data = useMemo<AdminUserSettingEntry[]>(
     () =>
       (values.data ?? []).map((row) => ({
@@ -311,7 +312,7 @@ export function useAdminUserSettings(userId: number) {
       })),
     [values.data],
   );
-  return { data, isLoading: values.isLoading, isError: values.isError };
+  return { data, isLoading, isPending, isError, isFetching, refetch };
 }
 
 export function useUpdateAdminUserSetting() {

@@ -2,14 +2,19 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/titleutil"
 )
+
+// columnTaglineLanguage is the item tagline's childColumnOverviewLanguage.
+const columnTaglineLanguage = "tagline_language"
 
 // The nullable columns an edit can clear. Each name is also the API member.
 const (
@@ -58,6 +63,10 @@ var ratingColumnSources = []struct{ column, source string }{
 	{columnRatingRTAudience, models.RatingSourceRTAudience},
 }
 
+// ErrCustomTagsUnsupported reports custom tags on an item that is not a
+// movie or a series.
+var ErrCustomTagsUnsupported = errors.New("custom tags belong to movies and series")
+
 // MetadataUpdate contains the fields that can be updated on a media item,
 // season, or episode. Nil pointer fields are skipped (not updated).
 type MetadataUpdate struct {
@@ -65,18 +74,21 @@ type MetadataUpdate struct {
 	// cleared field's pointer stays nil.
 	Clear []string
 
-	Title              *string
-	SortTitle          *string
-	OriginalTitle      *string
-	Overview           *string
-	Tagline            *string
-	ContentRating      *string
-	Year               *int
-	Runtime            *int
-	Genres             *[]string
-	Studios            *[]string
-	Networks           *[]string
-	Countries          *[]string
+	Title         *string
+	SortTitle     *string
+	OriginalTitle *string
+	Overview      *string
+	Tagline       *string
+	ContentRating *string
+	Year          *int
+	Runtime       *int
+	Genres        *[]string
+	Studios       *[]string
+	Networks      *[]string
+	Countries     *[]string
+	// CustomTags replaces a movie's or series' custom tags, already
+	// normalized (access.NormalizeTags). No provider writes them.
+	CustomTags         *[]string
 	ReleaseDate        *string
 	FirstAirDate       *string
 	LastAirDate        *string
@@ -112,6 +124,26 @@ type MetadataUpdate struct {
 	// LockedFields replaces the whole list; an update sets one form or the other.
 	LockFields   []int
 	UnlockFields []int
+}
+
+// touchesSearchDocument reports whether the update changes anything but the
+// artwork fields and the locked fields, which the search document never reads.
+// It zeroes those fields on a copy and asks reflect whether any field is left,
+// so a field added to MetadataUpdate later counts as touching the document until
+// it is listed here. An empty Clear counts as no Clear; a Clear that names a
+// rating column also deletes a rating source, which feeds popularity, so any
+// entry in it counts.
+func (u *MetadataUpdate) touchesSearchDocument() bool {
+	rest := *u
+	if len(rest.Clear) == 0 {
+		rest.Clear = nil
+	}
+	rest.LockedFields, rest.LockFields, rest.UnlockFields = nil, nil, nil
+	rest.PosterPath, rest.PosterSourcePath, rest.PosterThumbhash = nil, nil, nil
+	rest.BackdropPath, rest.BackdropSourcePath, rest.BackdropThumbhash = nil, nil, nil
+	rest.LogoPath, rest.LogoSourcePath = nil, nil
+	rest.StillPath, rest.StillSourcePath, rest.StillThumbhash = nil, nil, nil
+	return !reflect.ValueOf(rest).IsZero()
 }
 
 // changesLocks reports whether the update writes the lock list.
@@ -166,6 +198,15 @@ func (u *MetadataUpdate) clearedRatingSources() []string {
 
 // UpdateMediaItemMetadata updates specific metadata fields on a media_items row.
 func (s *DetailService) UpdateMediaItemMetadata(ctx context.Context, contentID string, upd *MetadataUpdate) error {
+	if upd.CustomTags != nil {
+		item, err := s.itemRepo.GetByID(ctx, contentID)
+		if err != nil {
+			return err
+		}
+		if item != nil && item.Type != AdminCatalogTypeMovie && item.Type != AdminCatalogTypeSeries {
+			return ErrCustomTagsUnsupported
+		}
+	}
 	relinkWork := false
 	if s.workLinker != nil && upd.Title != nil {
 		item, err := s.itemRepo.GetByID(ctx, contentID)

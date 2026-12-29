@@ -266,3 +266,18 @@ export async function fetchAdminBoardOrderSnapshot(libraryId: number, groupIds: 
     throw new Error(t("web.admin.errors.collectionOrderChanged"));
   return { groupOrder, collectionOrders };
 }
+
+/** How many titles one read names, which keeps its URL short enough for a proxy. */
+const TITLES_PER_READ = 50;
+/** Titles by ID as an administrator reads them, whatever the acting profile has watched. */
+export async function fetchAdminTitles(ids: readonly string[], signal?: AbortSignal) {
+  const titles: components["schemas"]["AdminCatalogItem"][] = [];
+  for (let start = 0; start < ids.length; start += TITLES_PER_READ) {
+    const page = await v2("GET /api/v2/admin/catalog/items", {
+      query: { content_ids: ids.slice(start, start + TITLES_PER_READ), limit: TITLES_PER_READ },
+      signal,
+    });
+    titles.push(...page.items);
+  }
+  return titles;
+}

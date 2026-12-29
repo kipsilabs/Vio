@@ -19,6 +19,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 const setupMediaTypeJSON = "application/json"
@@ -32,6 +33,35 @@ type AuthHandler struct {
 	oauthRoutesAvailable bool
 	accessGroups         access.GroupPolicyProvider
 	checkPrimaryProfile  apimw.PrimaryProfileChecker
+	// appKeys signs devices in with app keys; nil until SetAppKeySignIn.
+	appKeys *auth.AppKeySignIn
+	// householdStores opens an account's profiles for the main-profile rule
+	// (ActsAsVerifiedMainProfile); nil refuses everyone.
+	householdStores userstore.UserStoreProvider
+	// profilesOutsidePostgres is set when those profiles are not Postgres
+	// rows (SetHouseholdStores).
+	profilesOutsidePostgres bool
+	directRevoker           DirectRevoker
+}
+
+// DirectRevoker withdraws the direct-connection enrollments that a sign-out, a
+// device removal or a profile delete ends. It reports no error: a store failure is its own to log,
+// and the enrollment then lapses at its lease end.
+type DirectRevoker interface {
+	// RevokeSession withdraws every entry of the account that the login session
+	// last enrolled or renewed, whatever device ID the entry names.
+	RevokeSession(ctx context.Context, userID int, sessionID string)
+	// RevokeSessions withdraws several of the account's sessions from one
+	// read of its entries, and stops when ctx ends; unlike a RevokeSession
+	// per session it carries on past an entry that keeps changing
+	// (directconn.Coordination.RevokeSessions).
+	RevokeSessions(ctx context.Context, userID int, sessionIDs []string)
+	// RevokeProfileDevice withdraws the account's entry for one device ID when
+	// it belongs to the profile.
+	RevokeProfileDevice(ctx context.Context, userID int, deviceID, profileID string)
+	// RevokeProfile withdraws every entry of the account that records the
+	// profile, whichever device holds it.
+	RevokeProfile(ctx context.Context, userID int, profileID string)
 }
 
 type accountPasswordService interface {
@@ -152,6 +182,9 @@ type UserView struct {
 	Impersonation   *ImpersonationView `json:"impersonation,omitempty"`
 	// PasswordChangeRequired is v2-only: the frozen v1 body does not carry it.
 	PasswordChangeRequired bool `json:"-"`
+	// CreatedAt is v2-only (TokenPair.account_created_at): when the
+	// account was made. Not serialized in this view.
+	CreatedAt time.Time `json:"-"`
 	// PolicyPermissions is v2-only (Account.permissions): the permissions
 	// after the access-group mask, without the admin role grant that the
 	// frozen v1 Permissions list keeps (v1AccountPermissions).
@@ -343,7 +376,18 @@ func (h *AuthHandler) Logout(ctx context.Context, claims *auth.Claims) error {
 	if err := h.service.Logout(ctx, claims.SessionID); err != nil {
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
+	h.sessionEnded(ctx, claims.UserID, claims.SessionID)
 	return nil
+}
+
+// SetDirectRevoker wires the direct-connection enrollments that sign-out ends.
+func (h *AuthHandler) SetDirectRevoker(r DirectRevoker) { h.directRevoker = r }
+
+// sessionEnded withdraws the ended session's direct-connection enrollments.
+func (h *AuthHandler) sessionEnded(ctx context.Context, userID int, sessionID string) {
+	if h.directRevoker != nil {
+		h.directRevoker.RevokeSession(ctx, userID, sessionID)
+	}
 }
 
 // EndImpersonation returns an impersonating session to the administrator.
@@ -694,6 +738,7 @@ func buildUserResponse(user *models.User, policy accountPolicy, impersonatorUser
 		DownloadAllowed: policy.DownloadAllowed,
 		// An impersonating administrator is not restricted (auth.Service.Refresh).
 		PasswordChangeRequired: user.PasswordChangeRequired && impersonatorUserID == nil,
+		CreatedAt:              user.CreatedAt,
 		PolicyPermissions:      policy.Permissions,
 	}
 	if resp.PolicyPermissions == nil {

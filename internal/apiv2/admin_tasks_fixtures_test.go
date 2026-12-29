@@ -20,3 +20,17 @@ func adminTasksFixtureCases() []fixtureCase {
 		{name: "admin_task_schedule_guard_required", operationID: "updateAdminTaskSchedule", method: "PUT", path: base + "/triggers", headers: bearer(adminToken), body: `{"triggers":[]}`, status: 428, assertHeaders: []string{"Content-Type"}, schema: schema + "Problem", scenario: "Schedule edits require the captured validator."},
 	}
 }
+
+func adminTaskReadFixture(name, operation, path, schema, scenario string) fixtureCase {
+	return fixtureCase{name: name, operationID: operation, method: "GET", path: path, headers: bearer(adminToken), status: 200, assertHeaders: []string{"Content-Type"}, schema: "#/components/schemas/" + schema, scenario: scenario}
+}
+
+func adminSubtitleJobFixtureCases() []fixtureCase {
+	get := adminTaskReadFixture
+	return []fixtureCase{
+		get("admin_subtitle_jobs", "listAdminSubtitleJobs", Prefix+"/admin/subtitle-jobs", "AdminSubtitleJobPage", "Active subtitle jobs preserve opaque IDs and requester names."),
+		get("admin_subtitle_job_capabilities", "getAdminSubtitleJobCapabilities", Prefix+"/admin/subtitle-jobs/capabilities", "AdminSubtitleJobCapabilities", "An acting administrator can discover subtitle job monitoring."),
+		get("admin_subtitle_job_history", "getAdminSubtitleJobHistory", Prefix+"/admin/subtitle-jobs/history?period=week", "AdminSubtitleJobHistory", "A finished job remains visible without its account or file."),
+		{name: "admin_subtitle_job_cancel", operationID: "cancelAdminSubtitleJob", method: "POST", path: Prefix + "/admin/subtitle-jobs/9007199254740993/cancel", headers: bearer(adminToken), status: 204, assertHeaders: []string{"Cache-Control"}, scenario: "The acting administrator requests cancellation by exact job ID."},
+	}
+}

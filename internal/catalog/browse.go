@@ -203,6 +203,34 @@ func (r *BrowseRepository) BrowseCount(ctx context.Context, filters BrowseFilter
 	return total, nil
 }
 
+// BrowseContentIDs returns the content ids of the items a browse of filters
+// lists, in one statement and without their rows, for a caller that needs the
+// whole listing rather than a page of it. It returns at most limit ids, the
+// items the catalog has had longest first (created_at, then content_id), and
+// does not use the filters' Sort, Order, Limit and Offset.
+func (r *BrowseRepository) BrowseContentIDs(ctx context.Context, db RowQuerier, filters BrowseFilters, limit int) ([]string, error) {
+	plan, earlyEmpty, err := r.buildBrowsePlan(filters)
+	if err != nil || earlyEmpty {
+		return nil, err
+	}
+	query, args := plan.contentIDsSQL(limit)
+	rows, _ := db.Query(ctx, query, args...)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("browse content ids: %w", err)
+	}
+	return ids, nil
+}
+
+func (p browseQueryPlan) contentIDsSQL(limit int) (string, []any) {
+	args := append([]any{}, p.args...)
+	sql := fmt.Sprintf(
+		"SELECT mi.content_id FROM %s %s GROUP BY mi.content_id ORDER BY mi.created_at, mi.content_id LIMIT $%d",
+		p.fromClause, p.whereClause, len(args)+1,
+	)
+	return sql, append(args, limit)
+}
+
 // BrowseRecentlyAddedAcrossLibraries serves a recently_added browse spanning
 // multiple libraries by running the proven single-library index path once per
 // library and merging the already-sorted results in memory. Each per-library
@@ -1413,10 +1441,13 @@ func queryDistinctStrings(ctx context.Context, pool *pgxpool.Pool, query string,
 }
 
 // browseItemColumns returns the item columns prefixed with the given alias.
+// Keywords are left out: no browse caller reads them, and cards carry none.
+// Localizing a card compares its target language with the language columns.
 func browseItemColumns(alias string) string {
 	cols := []string{
 		"content_id", "type", "title", "sort_title", "original_title", "year", "genres",
 		"content_rating", "runtime", "overview", "tagline",
+		"default_metadata_language", childColumnOverviewLanguage, columnTaglineLanguage,
 		"rating_imdb", "rating_tmdb", "rating_rt_critic", "rating_rt_audience",
 		"imdb_id", "tmdb_id", "tvdb_id",
 		"poster_path", "poster_thumbhash", "backdrop_path", "backdrop_thumbhash", "logo_path",
@@ -1509,6 +1540,7 @@ func browseGroupByColumns(alias string) string {
 	cols := []string{
 		"content_id", "type", "title", "sort_title", "original_title", "year", "genres",
 		"content_rating", "runtime", "overview", "tagline",
+		"default_metadata_language", childColumnOverviewLanguage, columnTaglineLanguage,
 		"rating_imdb", "rating_tmdb", "rating_rt_critic", "rating_rt_audience",
 		"imdb_id", "tmdb_id", "tvdb_id",
 		"poster_path", "poster_thumbhash", "backdrop_path", "backdrop_thumbhash", "logo_path",
@@ -1560,6 +1592,9 @@ func scanBrowseItems(rows pgx.Rows) ([]*models.MediaItem, error) {
 			&item.Runtime,
 			&item.Overview,
 			&item.Tagline,
+			&item.DefaultMetadataLanguage,
+			&item.OverviewLanguage,
+			&item.TaglineLanguage,
 			&item.RatingIMDB,
 			&item.RatingTMDB,
 			&item.RatingRTCritic,

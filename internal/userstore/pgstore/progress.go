@@ -163,7 +163,8 @@ func (s *PostgresUserStore) CommitPlaybackStop(ctx context.Context, stop usersto
 	if err := s.commitStopProgress(ctx, tx, stop); err != nil {
 		return nil, false, err
 	}
-	spanned, err := s.markWatchedBatchTx(ctx, tx, entry.ProfileID, stop.SpannedTargets, stop.SpannedHistory, stop.Expiry)
+	order, explicit := stop.Order()
+	spanned, err := s.markWatchedBatchTx(ctx, tx, entry.ProfileID, stop.SpannedTargets, stop.SpannedHistory, order, explicit)
 	if err != nil {
 		return nil, false, err
 	}
@@ -596,7 +597,7 @@ func (s *PostgresUserStore) MarkWatchedBatch(
 		return nil, fmt.Errorf("begin mark watched batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	written, err := s.markWatchedBatchTx(ctx, tx, profileID, targets, entries, nil)
+	written, err := s.markWatchedBatchTx(ctx, tx, profileID, targets, entries, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +607,7 @@ func (s *PostgresUserStore) MarkWatchedBatch(
 	return written, nil
 }
 
-func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, profileID string, targets []userstore.MarkWatchedTarget, entries []userstore.WatchHistoryEntry, expiry *userstore.PlaybackSample) ([]userstore.WatchHistoryEntry, error) {
+func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, profileID string, targets []userstore.MarkWatchedTarget, entries []userstore.WatchHistoryEntry, expiry *userstore.PlaybackSample, explicitStop bool) ([]userstore.WatchHistoryEntry, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
@@ -668,7 +669,7 @@ func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, p
 		}
 	}
 
-	marked, err := s.markBatchProgress(ctx, tx, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, expiry)
+	marked, err := s.markBatchProgress(ctx, tx, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, expiry, explicitStop)
 	if err != nil {
 		return nil, err
 	}
@@ -680,10 +681,16 @@ func (s *PostgresUserStore) markWatchedBatchTx(ctx context.Context, tx pgx.Tx, p
 	return s.addMarkedHistory(ctx, tx, profileID, entries, marked)
 }
 
-func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, profileID string, mediaItemIDs []string, durations []float64, eventDates []*time.Time, rewatchIDs []string, expiry *userstore.PlaybackSample) ([]string, error) {
+// markBatchProgress marks the targets watched. order places a play's end among
+// other writes, as in updateProgress; nil always applies.
+func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, profileID string, mediaItemIDs []string, durations []float64, eventDates []*time.Time, rewatchIDs []string, order *userstore.PlaybackSample, explicitStop bool) ([]string, error) {
 	var acceptedAt *time.Time
-	if expiry != nil && !expiry.AcceptedAt.IsZero() {
-		acceptedAt = &expiry.AcceptedAt
+	var sessionID string
+	if order != nil {
+		sessionID = order.SessionID
+		if !order.AcceptedAt.IsZero() {
+			acceptedAt = &order.AcceptedAt
+		}
 	}
 	markedRows, err := tx.Query(ctx, `
 		WITH target(media_item_id, duration_seconds, event_at) AS (
@@ -694,12 +701,14 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 				t.media_item_id,
 				t.duration_seconds,
 				t.event_at,
+				hhi.hidden_before,
 				CASE
-					WHEN hhi.hidden_before IS NOT NULL AND COALESCE($7::timestamptz, statement_timestamp()) <= hhi.hidden_before
+					WHEN hhi.hidden_before IS NOT NULL AND seed.written_at <= hhi.hidden_before
 					THEN hhi.hidden_before + interval '1 second'
-					ELSE COALESCE($7::timestamptz, statement_timestamp())
+					ELSE seed.written_at
 				END AS updated_at
 			FROM target t
+			CROSS JOIN (SELECT COALESCE(CASE WHEN NOT $9 THEN $7::timestamptz END, statement_timestamp()) AS written_at) seed
 			LEFT JOIN user_history_hidden_items hhi
 			  ON hhi.user_id = $1
 			 AND hhi.profile_id = $2
@@ -708,8 +717,11 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 		INSERT INTO user_watch_progress
 			(user_id, profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at, event_at, resume_at)
 		SELECT $1, $2, media_item_id, 0, duration_seconds, TRUE, updated_at, COALESCE(event_at, updated_at),
-		       CASE WHEN $8 THEN clock_timestamp() ELSE COALESCE($7, 'epoch'::timestamptz) END
-		FROM visible
+		       CASE WHEN $8 OR $9 THEN clock_timestamp() ELSE COALESCE($7, 'epoch'::timestamptz) END
+		FROM visible v
+		-- As in updateProgress, an expiry can't bring back a row the viewer cleared.
+		WHERE $8 OR $9 OR NOT (COALESCE(hidden_before > $7::timestamptz AND hidden_before <= clock_timestamp(), FALSE)
+		           AND NOT EXISTS (SELECT 1 FROM user_watch_progress p WHERE p.user_id = $1 AND p.profile_id = $2 AND p.media_item_id = v.media_item_id))
  ORDER BY media_item_id
 		ON CONFLICT (user_id, profile_id, media_item_id) DO UPDATE SET
 			position_seconds = 0,
@@ -722,11 +734,14 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 			END,
 			completed = TRUE,
 			-- A batch can wait on an earlier episode while this one receives progress.
-			resume_at = CASE WHEN $8 THEN clock_timestamp() ELSE EXCLUDED.resume_at END,
+			resume_at = CASE WHEN $8 OR $9 THEN clock_timestamp() ELSE EXCLUDED.resume_at END,
 			resume_session_id = NULL,
+			last_file_position_seconds = NULL,
 			updated_at = EXCLUDED.updated_at,
 			event_at = EXCLUDED.event_at
- WHERE ($8 OR COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) < $7::timestamptz)
+ WHERE ($8
+  OR ($9 AND NOT (COALESCE(user_watch_progress.resume_session_id <> $10::text, FALSE) AND user_watch_progress.resume_at > $7::timestamptz))
+  OR (NOT $9 AND COALESCE(user_watch_progress.resume_at, user_watch_progress.updated_at) < $7::timestamptz))
  AND (NOT user_watch_progress.completed
   OR (user_watch_progress.position_seconds > 0 AND user_watch_progress.media_item_id = ANY($6::text[]))
   OR EXISTS (
@@ -735,7 +750,7 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
   AND hhi.media_item_id = user_watch_progress.media_item_id AND user_watch_progress.updated_at <= hhi.hidden_before
  ))
  RETURNING media_item_id`,
-		s.userID, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, acceptedAt, expiry == nil,
+		s.userID, profileID, mediaItemIDs, durations, eventDates, rewatchIDs, acceptedAt, order == nil, explicitStop, sessionID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("marking watched batch: %w", err)
@@ -746,7 +761,7 @@ func (s *PostgresUserStore) markBatchProgress(ctx context.Context, tx pgx.Tx, pr
 	}
 	// The upsert locked every target. Finish any episode whose newer
 	// position won without moving its date, position or file hints.
-	if expiry != nil && len(marked) < len(mediaItemIDs) {
+	if order != nil && len(marked) < len(mediaItemIDs) {
 		rows, err := tx.Query(ctx, `UPDATE user_watch_progress SET completed = TRUE
 			WHERE user_id = $1 AND profile_id = $2 AND media_item_id = ANY($3::text[]) AND NOT completed
 			RETURNING media_item_id`, s.userID, profileID, mediaItemIDs)
@@ -1319,6 +1334,39 @@ func (s *PostgresUserStore) ListProgressByMediaItems(ctx context.Context, profil
 	// parameters can make a reused plan scan all profile progress and compare
 	// each row against thousands of parameters instead of using the item index.
 	rows, err := s.pool.Query(ctx, `
+		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
+		FROM user_watch_progress
+		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = ANY($3::text[])
+		  AND `+visibleProgressSQL("user_watch_progress"),
+		s.userID, profileID, mediaItemIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing progress by media items: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		wp, err := scanWatchProgress(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning progress row: %w", err)
+		}
+		result[wp.MediaItemID] = *wp
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating progress rows: %w", err)
+	}
+	return result, nil
+}
+
+func (s watchedBatchReader) ListProgressByMediaItems(ctx context.Context, profileID string, mediaItemIDs []string) (map[string]userstore.WatchProgress, error) {
+	result := make(map[string]userstore.WatchProgress, len(mediaItemIDs))
+	if len(mediaItemIDs) == 0 {
+		return result, nil
+	}
+
+	// Keep one statement shape for every batch size, as the store method does.
+	rows, err := s.db.Query(ctx, `
 		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
 		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
 		FROM user_watch_progress
@@ -2142,10 +2190,12 @@ func (s *PostgresUserStore) clearWatchedState(ctx context.Context, tx pgx.Tx, pr
 	return s.deleteClearedProgress(ctx, tx, profileID, mediaItemIDs)
 }
 
-// raiseHistoryCutoffs moves hidden_before to at, or past the newest play when
-// one is dated later, under the imported-history lock. A removal moves
-// removed_before with it. An unmark keeps the listing cutoff: a legacy NULL
-// becomes the old hidden_before it stood for, and a new row stores -infinity.
+// raiseHistoryCutoffs moves hidden_before to at, or past the newest play or
+// ebook position when one is dated later, under the imported-history lock. A
+// device whose clock runs ahead can date either one after at, and a removal
+// keeps the ebook position. A removal moves removed_before with it. An unmark
+// keeps the listing cutoff: a legacy NULL becomes the old hidden_before it
+// stood for, and a new row stores -infinity.
 // A removal returns each item's stored removed_before; an unmark returns nil.
 func (s *PostgresUserStore) raiseHistoryCutoffs(ctx context.Context, tx pgx.Tx, profileID string, mediaItemIDs []string, at time.Time, removal bool) (map[string]time.Time, error) {
 	if at.IsZero() {
@@ -2181,12 +2231,17 @@ func (s *PostgresUserStore) raiseHistoryCutoffs(ctx context.Context, tx pgx.Tx, 
 		watermark AS (
 			SELECT
 				t.media_item_id,
-				GREATEST($4::timestamptz, COALESCE(MAX(h.watched_at), $4::timestamptz)) AS hidden_before
+				GREATEST($4::timestamptz, COALESCE(MAX(h.watched_at), $4::timestamptz),
+					COALESCE(MAX(e.updated_at), $4::timestamptz)) AS hidden_before
 			FROM target t
 			LEFT JOIN user_watch_history h
 			  ON h.user_id = $1
 			 AND h.profile_id = $2
 			 AND h.media_item_id = t.media_item_id
+			LEFT JOIN ebook_reader_progress e
+			  ON e.user_id = $1
+			 AND e.profile_id = $2
+			 AND e.content_id = t.media_item_id
 			GROUP BY t.media_item_id
 		),
 		sessions AS MATERIALIZED (

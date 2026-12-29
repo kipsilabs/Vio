@@ -65,6 +65,38 @@ func personalCollectionCountQuery(userID int, c PersonalCollectionDefinition, ac
 	return executor.buildCountQuery(display, access)
 }
 
+// displayedMemberCountQuery counts a collection's members, as its catalog
+// page lists them for access, less those display hides: stored members
+// admitted by storedWhere (with storedArgs), or the matches of live, read
+// with memberAccess. Fork-shaped on the personal-count primitives above.
+func displayedMemberCountQuery(storedWhere string, storedArgs []any, live *QueryDefinition, display string, memberAccess, access AccessFilter) (string, []any, error) {
+	displayDef := QueryDefinition{}.Normalize()
+	canonical, err := NormalizeDisplayQueryFragment([]byte(display))
+	if err != nil {
+		return "", nil, err
+	}
+	if canonical != "" {
+		if err := json.Unmarshal([]byte(canonical), &displayDef); err != nil {
+			return "", nil, err
+		}
+	}
+	if live == nil {
+		executor := &QueryExecutor{BaseRelationSQL: catalogBaseRelationForScope(""), SourceWhere: storedWhere, SourceArgs: storedArgs}
+		return executor.buildCountQuery(displayDef, access)
+	}
+	base := &QueryExecutor{Scope: live.MediaScope, BaseRelationSQL: catalogBaseRelationForScope(live.MediaScope)}
+	if canonical == "" {
+		return base.buildCountQuery(*live, memberAccess)
+	}
+	predicate, args, err := collectionDefinitionPredicate(base, *live, memberAccess)
+	if err != nil {
+		return "", nil, err
+	}
+	executor := &QueryExecutor{Scope: live.MediaScope, BaseRelationSQL: catalogBaseRelationForScope(live.MediaScope), SourceWhere: predicate, SourceArgs: args}
+	displayDef.MediaScope = live.MediaScope
+	return executor.buildCountQuery(displayDef, access)
+}
+
 // Collection counts run as at most collectionCountConcurrency concurrent
 // statements of at most collectionCountBatchSize definitions each. One
 // statement evaluates its counts one after another, so a single batch makes

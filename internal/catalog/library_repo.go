@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -484,7 +486,7 @@ func (r *LibraryItemRepository) Delete(ctx context.Context, contentID string, fo
 // its surviving media_files rows and syncPresentLibraryState re-inserts the
 // membership from those rows.
 func (r *LibraryItemRepository) ReconcileFolderMembership(ctx context.Context, folderID int, protectedPathPrefixes []string) (int, int, []string, error) {
-	return r.reconcileMemberships(ctx, folderID, nil, protectedPathPrefixes, false)
+	return r.reconcileMemberships(ctx, folderID, nil, protectedPathPrefixes, false, nil)
 }
 
 // ReconcileItemMemberships removes stale memberships and orphaned items only
@@ -495,7 +497,7 @@ func (r *LibraryItemRepository) ReconcileItemMemberships(ctx context.Context, fo
 	if len(contentIDs) == 0 {
 		return 0, 0, nil, nil
 	}
-	return r.reconcileMemberships(ctx, folderID, contentIDs, protectedPathPrefixes, false)
+	return r.reconcileMemberships(ctx, folderID, contentIDs, protectedPathPrefixes, false, nil)
 }
 
 // ReconcileRelinkedItems cleans up after code outside the scanner relinks
@@ -508,7 +510,7 @@ func (r *LibraryItemRepository) ReconcileRelinkedItems(ctx context.Context, fold
 	if len(contentIDs) == 0 {
 		return 0, 0, nil, nil
 	}
-	return r.reconcileMemberships(ctx, folderID, contentIDs, nil, true)
+	return r.reconcileMemberships(ctx, folderID, contentIDs, nil, true, nil)
 }
 
 // reconcileMemberships limits removal to contentIDs when it is non-nil. With
@@ -518,14 +520,14 @@ func (r *LibraryItemRepository) ReconcileRelinkedItems(ctx context.Context, fold
 // Postgres can pick this transaction as a deadlock victim. It rolls the whole
 // transaction back, and a rerun recomputes from the current rows, so a
 // deadlock is retried rather than failing the scan.
-func (r *LibraryItemRepository) reconcileMemberships(ctx context.Context, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool) (int, int, []string, error) {
+func (r *LibraryItemRepository) reconcileMemberships(ctx context.Context, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool, scope *BookCleanupScope) (int, int, []string, error) {
 	var (
 		removed, deleted int
 		imageDirs        []string
 	)
 	err := retryOnDeadlock(ctx, func() error {
 		var err error
-		removed, deleted, imageDirs, err = r.reconcileMembershipsOnce(ctx, folderID, contentIDs, protectedPathPrefixes, onlyFileless)
+		removed, deleted, imageDirs, err = r.reconcileMembershipsOnce(ctx, folderID, contentIDs, protectedPathPrefixes, onlyFileless, scope)
 		return err
 	})
 	if err != nil {
@@ -534,13 +536,13 @@ func (r *LibraryItemRepository) reconcileMemberships(ctx context.Context, folder
 	return removed, deleted, imageDirs, nil
 }
 
-func (r *LibraryItemRepository) reconcileMembershipsOnce(ctx context.Context, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool) (int, int, []string, error) {
+func (r *LibraryItemRepository) reconcileMembershipsOnce(ctx context.Context, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool, scope *BookCleanupScope) (int, int, []string, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("beginning membership reconciliation transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	removed, deleted, dirs, err := r.reconcileMembershipsTx(ctx, tx, folderID, contentIDs, protectedPathPrefixes, onlyFileless)
+	removed, deleted, dirs, err := r.reconcileMembershipsTx(ctx, tx, folderID, contentIDs, protectedPathPrefixes, onlyFileless, scope)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -566,11 +568,36 @@ func (r *LibraryItemRepository) ReconcileConvertedFileTx(ctx context.Context, tx
 	if contentID == "" {
 		return nil, nil
 	}
-	_, _, dirs, err := r.reconcileMembershipsTx(ctx, tx, folderID, []string{contentID}, nil, true)
+	_, _, dirs, err := r.reconcileMembershipsTx(ctx, tx, folderID, []string{contentID}, nil, true, nil)
 	return dirs, err
 }
 
-func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx pgx.Tx, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool) (int, int, []string, error) {
+// ReconcileBookCleanup reconciles book memberships and orphans for one
+// scoped book scan: only files the scope covers can be treated as absent.
+func (r *LibraryItemRepository) ReconcileBookCleanup(ctx context.Context, folderID int, scope *BookCleanupScope) (int, int, []string, error) {
+	if scope == nil {
+		scope = &BookCleanupScope{Full: true}
+	}
+	return r.reconcileMemberships(ctx, folderID, nil, scope.ProtectedRoots, false, scope)
+}
+
+func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx pgx.Tx, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool, scope *BookCleanupScope) (int, int, []string, error) {
+	if scope != nil && len(scope.SeenPaths) > 0 {
+		if _, err := tx.Exec(ctx, `CREATE TEMP TABLE book_scan_seen_paths (path text COLLATE "C" PRIMARY KEY) ON COMMIT DROP`); err != nil {
+			return 0, 0, nil, fmt.Errorf("creating book scan observations: %w", err)
+		}
+		next, stop := iter.Pull(maps.Keys(scope.SeenPaths))
+		defer stop()
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "book_scan_seen_paths"}, []string{"path"}, pgx.CopyFromFunc(func() ([]any, error) {
+			path, ok := next()
+			if !ok {
+				return nil, nil
+			}
+			return []any{path}, nil
+		})); err != nil {
+			return 0, 0, nil, fmt.Errorf("writing book scan observations: %w", err)
+		}
+	}
 	args := []any{folderID}
 	itemPredicate := ""
 	if contentIDs != nil {
@@ -581,41 +608,50 @@ func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx p
 	// their own — their membership is keyed to having chapters, not files. Exclude
 	// them here so file-presence reconciliation never sweeps a live series; orphan
 	// series (no remaining chapters) are cleaned up separately by the manga scan.
-	rows, err := tx.Query(ctx, `
-		DELETE FROM media_item_libraries mil
-		WHERE mil.media_folder_id = $1`+itemPredicate+`
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM media_files mf
-			WHERE mf.media_folder_id = mil.media_folder_id
-			  AND mf.content_id = mil.content_id
-			  AND (mf.missing_since IS NULL OR mf.container = 'virtual')
-		  )
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM media_items mi
-			WHERE mi.content_id = mil.content_id
-			  AND mi.type = 'manga'
-		  )
-		RETURNING mil.content_id
-	`, args...)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("deleting stale folder memberships: %w", err)
-	}
-	defer rows.Close()
-
-	removedContentIDs := make([]string, 0)
-	for rows.Next() {
-		var contentID string
-		if err := rows.Scan(&contentID); err != nil {
-			return 0, 0, nil, fmt.Errorf("scanning removed folder membership: %w", err)
+	var removedContentIDs []string
+	if scope != nil {
+		var err error
+		removedContentIDs, err = deleteStaleFolderMemberships(ctx, tx, folderID, contentIDs, scope, false)
+		if err != nil {
+			return 0, 0, nil, err
 		}
-		removedContentIDs = append(removedContentIDs, contentID)
+	} else {
+		rows, err := tx.Query(ctx, `
+			DELETE FROM media_item_libraries mil
+			WHERE mil.media_folder_id = $1`+itemPredicate+`
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM media_files mf
+				WHERE mf.media_folder_id = mil.media_folder_id
+				  AND mf.content_id = mil.content_id
+				  AND (mf.missing_since IS NULL OR mf.container = 'virtual')
+			  )
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM media_items mi
+				WHERE mi.content_id = mil.content_id
+				  AND mi.type = 'manga'
+			  )
+			RETURNING mil.content_id
+		`, args...)
+		if err != nil {
+			return 0, 0, nil, fmt.Errorf("deleting stale folder memberships: %w", err)
+		}
+		defer rows.Close()
+
+		removedContentIDs = make([]string, 0)
+		for rows.Next() {
+			var contentID string
+			if err := rows.Scan(&contentID); err != nil {
+				return 0, 0, nil, fmt.Errorf("scanning removed folder membership: %w", err)
+			}
+			removedContentIDs = append(removedContentIDs, contentID)
+		}
+		if err := rows.Err(); err != nil {
+			return 0, 0, nil, fmt.Errorf("iterating removed folder memberships: %w", err)
+		}
+		rows.Close()
 	}
-	if err := rows.Err(); err != nil {
-		return 0, 0, nil, fmt.Errorf("iterating removed folder memberships: %w", err)
-	}
-	rows.Close()
 
 	deletedItems := 0
 	var orphanedImageDirs []string
@@ -887,87 +923,6 @@ func excludeOrphansUnderProtectedPrefixes(ctx context.Context, tx pgx.Tx, orphan
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
-}
-
-const anyMediaFilePredicate = "TRUE"
-
-// BookCleanupScope describes the files a book scan can treat as absent. The
-// fork's book cleanup does not construct scopes yet; the zero value is a
-// full scope, and the only caller today passes nil.
-type BookCleanupScope struct {
-	Full bool
-}
-
-// EligibleFilesSQL is a no-op for the full scope this fork constructs.
-func (s *BookCleanupScope) EligibleFilesSQL(int) (string, []any) { return "", nil }
-
-func (s *BookCleanupScope) keepFilesSQL(int) (string, []any) { return "", nil }
-
-func deleteStaleFolderMemberships(ctx context.Context, tx pgx.Tx, folderID int, contentIDs []string, scope *BookCleanupScope, keepAnyFile bool) ([]string, error) {
-	args := []any{folderID}
-	itemPredicate := ""
-	if contentIDs != nil {
-		args = append(args, contentIDs)
-		itemPredicate = " AND mil.content_id = ANY($2::text[])"
-	}
-	keepFile := playableFileExists
-	sameFolder := " AND mf.media_folder_id = mil.media_folder_id"
-	if keepAnyFile {
-		sameFolder = ""
-		keepFile = anyMediaFilePredicate
-	}
-	if scope != nil {
-		if !scope.Full {
-			eligible, eligibleArgs := scope.EligibleFilesSQL(len(args) + 1)
-			args = append(args, eligibleArgs...)
-			// An item with no file row in any library has nothing outside the
-			// scope to protect. An interrupted relink leaves one behind.
-			itemPredicate += `
-			  AND (EXISTS (
-				SELECT 1
-				FROM media_files mf
-				WHERE mf.media_folder_id = mil.media_folder_id
-				  AND mf.content_id = mil.content_id
-				  AND mf.missing_since IS NOT NULL` + eligible + `
-			  ) OR NOT EXISTS (
-				SELECT 1 FROM media_files mf WHERE mf.content_id = mil.content_id
-			  ))`
-		}
-		if keep, keepArgs := scope.keepFilesSQL(len(args) + 1); keep != "" {
-			keepFile += " OR " + keep
-			args = append(args, keepArgs...)
-		}
-	}
-
-	// Manga series items (type='manga') are virtual parents with no media_file of
-	// their own — their membership is keyed to having chapters, not files. Exclude
-	// them here so file-presence reconciliation never sweeps a live series; orphan
-	// series (no remaining chapters) are cleaned up separately by the manga scan.
-	rows, err := tx.Query(ctx, `
-		DELETE FROM media_item_libraries mil
-		WHERE mil.media_folder_id = $1`+itemPredicate+`
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM media_files mf
-			WHERE mf.content_id = mil.content_id`+sameFolder+`
-			  AND (`+keepFile+`)
-		  )
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM media_items mi
-			WHERE mi.content_id = mil.content_id
-			  AND mi.type = 'manga'
-		  )
-		RETURNING mil.content_id
-	`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("deleting stale folder memberships: %w", err)
-	}
-	removed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("reading removed folder memberships: %w", err)
-	}
-	return removed, nil
 }
 
 // deleteOrphanedItemsAndImageDirs deletes the orphanIDs that still have no

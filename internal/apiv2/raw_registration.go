@@ -23,6 +23,11 @@ type RawOperation struct {
 	// WildcardParam names a terminal path parameter that captures nested paths.
 	// OpenAPI retains {name}; Chi receives its corresponding /* route.
 	WildcardParam string
+	// QuietLog writes the request's access line at debug level unless the
+	// answer is a refusal for the rate limit (429) or a server fault (5xx
+	// other than 503). For images a page asks for by the dozen, which the
+	// request metrics still count.
+	QuietLog bool
 }
 
 // RawImpliedStatuses lists only failures of the shared authorization gates.
@@ -145,6 +150,7 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	op.Metadata[metaHouseholdGate] = op.HouseholdProfileGate
 	op.Metadata[metaRateLimitBucket] = op.RateLimitBucket
 	op.Metadata[metaRetrySafety] = string(op.RetrySafety)
+	op.Metadata[metaQuietLog] = raw.QuietLog
 	// A WebSocket lasts as long as the client stays connected. A HEAD sends no
 	// body, so its duration is the server's own.
 	op.Metadata[metaUntimed] = raw.Protocol == eventsRawProtocol || (op.Untimed && op.Method != http.MethodHead)

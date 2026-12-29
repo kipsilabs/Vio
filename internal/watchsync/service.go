@@ -2477,7 +2477,7 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 	if event.PlaybackSessionID == "" || event.UserID == 0 || event.ProfileID == "" {
 		return nil
 	}
-	conns, err := s.repo.ListScrobbleConnections(ctx, event.UserID, event.ProfileID)
+	conns, err := s.repo.ListScrobbleConnections(ctx, event, confirm)
 	if err != nil {
 		return err
 	}

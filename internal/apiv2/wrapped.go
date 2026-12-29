@@ -155,7 +155,7 @@ func registerWrapped(reg *Registry) {
 		return &WrappedCapabilitiesOutput{Body: WrappedCapabilities{
 			Capability: Capability{State: state},
 			Invitations: state == StateAvailable && claimsFrom(ctx).IsOwnLoginSession() &&
-				!demoRestricted(ctx, reg.deps.DemoSettings),
+				demoAllows(ctx, reg.deps.DemoSettings),
 		}}, nil
 	})
 	// The report includes import milestones, so it follows the stricter

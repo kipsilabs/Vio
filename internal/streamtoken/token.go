@@ -17,6 +17,9 @@ const (
 	// PlayMethodDownload identifies a token minted only after the API has
 	// authorized a file download. Proxy download routes reject playback tokens.
 	PlayMethodDownload = "download"
+	// PlayMethodHeldDownload makes a download under the account's download
+	// limits in progress.
+	PlayMethodHeldDownload = "download_held_v1"
 	// PlayMethodToneMapDownload makes attested prepared downloads fail closed on
 	// older proxies that do not validate the receipt fields.
 	PlayMethodToneMapDownload = "download_tonemap_v1"
@@ -43,7 +46,25 @@ const (
 	// a theme token can never reach a video route or an older worker.
 	PlayMethodThemeDirect = "theme_direct_v1"
 	PlayMethodThemeAAC    = "theme_aac_v1"
+	// PlayMethodConnectionReceipt marks a receipt: the signed statement a host
+	// sends with the probe bytes it served, naming the account, the device and
+	// the connection class that carried them. It authorizes no media route.
+	PlayMethodConnectionReceipt = "connection_receipt"
 )
+
+// ConnectionReceiptHeader is the response header that carries a connection
+// receipt.
+const ConnectionReceiptHeader = "Silo-Connection-Receipt"
+
+// Connection classes a receipt names.
+const (
+	ConnectionClassRegular = "regular"
+	ConnectionClassDirect  = "direct"
+)
+
+// ConnectionReceiptHostAPI is the receipt host of the API server. A media proxy
+// is "node:<id>".
+const ConnectionReceiptHostAPI = "api"
 
 // Claims holds everything a stateless proxy or transcode node needs
 // to serve a streaming session without database access.
@@ -87,9 +108,28 @@ type Claims struct {
 	CopyAudioCodec          string  `json:"cac,omitempty"`
 	HLSVariableSubstitution bool    `json:"hlsvs,omitempty"`
 	AudioChannels           int     `json:"ach,omitempty"`
-	AudioTrackIndex         int     `json:"ati,omitempty"`
-	RequireAudioTrack       bool    `json:"rat,omitempty"`
-	AudioOnly               bool    `json:"ao,omitempty"`
+	// ProxyNodeID binds a download or bandwidth-probe token to the media
+	// proxy it was issued for, by that proxy's stream_nodes row id, the
+	// identity routed playback binds its egress to. A proxy refuses a token
+	// bound to another proxy. Zero is a token from a server that predates the
+	// binding; proxies accept it until its short lifetime ends.
+	// ProbeDevice is the device whose bandwidth probe a probe token authorizes,
+	// taken from the probe request's X-Silo-Device-Id. The serving proxy puts it
+	// in the receipt it sends. It is internal to Silo's token.
+	ProbeDevice string `json:"pdev,omitempty"`
+	ProxyNodeID int    `json:"pxnid,omitempty"`
+	// Connection receipt fields (PlayMethodConnectionReceipt; the account is
+	// UserID). DeviceID is the device, Host the serving host, ConnectionClass
+	// the class that carried the bytes. ConnectionKey and PathGeneration are
+	// set only for the direct class.
+	DeviceID          string `json:"did,omitempty"`
+	Host              string `json:"host,omitempty"`
+	ConnectionClass   string `json:"class,omitempty"`
+	ConnectionKey     string `json:"key,omitempty"`
+	PathGeneration    uint64 `json:"gen,omitempty"`
+	AudioTrackIndex   int    `json:"ati,omitempty"`
+	RequireAudioTrack bool   `json:"rat,omitempty"`
+	AudioOnly         bool   `json:"ao,omitempty"`
 	// DVProfile is the file's Dolby Vision profile (0 = none); remux nodes
 	// use it to strip dangling profile 7 RPUs. Absent in older tokens, which
 	// decodes as 0 (no strip — the pre-existing behavior).
@@ -260,6 +300,18 @@ func (c *Claims) AuthorizesPlaybackMedia() bool {
 		return false
 	}
 	return true
+}
+
+// AuthorizesDownload reports whether the token is for a file download.
+func (c *Claims) AuthorizesDownload() bool {
+	if c == nil {
+		return false
+	}
+	switch c.PlayMethod {
+	case PlayMethodDownload, PlayMethodToneMapDownload, PlayMethodHeldDownload:
+		return true
+	}
+	return false
 }
 
 // Verify parses and validates a stream token JWT string.

@@ -16,6 +16,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { DialogPortalsSuspended } from "@/components/ui/portal-container-context";
+import { useT } from "@/i18n";
+import type { IssueTarget, IssueTargetKind } from "@/lib/issueText";
 import { useLocation, useNavigate } from "react-router";
 import {
   type LucideIcon,
@@ -45,6 +47,7 @@ import {
   Hand,
   Wrench,
   Zap,
+  Sparkles,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useDeleteMediaItem } from "@/hooks/queries/items";
@@ -299,6 +302,10 @@ export interface ActionBarProps {
   /** Replaces the Play action. */
   primaryAction?: ActionBarPrimaryAction;
   secondaryActions?: ActionBarSecondaryAction[];
+  /** Opens the recap dialog, from the More menu and from the catch-up line. */
+  onCatchUp?: () => void;
+  /** The text of the quiet line under the buttons and track pickers that offers the recap; no line without it. */
+  catchUpLine?: string;
   links?: ActionBarLink[];
   playHref?: string;
   playLabel?: string;
@@ -343,6 +350,15 @@ export interface ActionBarProps {
   onShowMediaInfo?: () => void;
   /** Library item type for playback history links. */
   historyType?: ItemDetail["type"];
+  /**
+   * Library item type for playback history and issue reports. Set it even
+   * when the viewer cannot report issues. The fork's ActionBar renders no
+   * report action yet (issues UI is named backlog); the prop is carried so
+   * MediaUserActionBar's report subject wiring type-checks.
+   */
+  reportKind?: IssueTargetKind;
+  /** What a report would name as being reported. */
+  reportSubject?: IssueTarget;
   isAdmin?: boolean;
   canCurateMetadata?: boolean;
   /** Enables the "Edit Markers" action (playable items only: movies/episodes). */
@@ -402,6 +418,8 @@ export default function ActionBar({
   watchTogether,
   primaryAction,
   secondaryActions,
+  onCatchUp,
+  catchUpLine,
   links,
   playHref,
   playLabel = "Play",
@@ -479,6 +497,7 @@ export default function ActionBar({
   const overflowOpen = !suspended && overflowRequested;
   const manageOpen = overflowOpen && manageRequested;
   const [managePosition, setManagePosition] = useState<{ left: number; top: number } | null>(null);
+  const t = useT();
   const manageMenuId = useId();
   const manageTriggerRef = useRef<HTMLButtonElement>(null);
   const manageMenuRef = useRef<HTMLDivElement>(null);
@@ -1023,6 +1042,12 @@ export default function ActionBar({
       <DetailOverflowMenuItem key="shuffle" closeMenu={closeOverflowMenu} onAction={onShuffle}>
         <Shuffle className="size-4" />
         Shuffle
+      </DetailOverflowMenuItem>
+    ),
+    onCatchUp && (
+      <DetailOverflowMenuItem key="catch-up" closeMenu={closeOverflowMenu} onAction={onCatchUp}>
+        <Sparkles className="size-4" />
+        {t("web.detail.actions.catchMeUp")}
       </DetailOverflowMenuItem>
     ),
     showRestartInMenu && (
@@ -1706,6 +1731,18 @@ export default function ActionBar({
             />
           )}
         </div>
+      )}
+
+      {onCatchUp && catchUpLine && (
+        <button
+          type="button"
+          onClick={onCatchUp}
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex min-h-8 max-w-full cursor-pointer items-center gap-2 rounded-md px-1 text-start text-sm font-medium transition-colors outline-none focus-visible:ring-2 max-sm:min-h-11"
+        >
+          <Sparkles aria-hidden="true" className="size-4 shrink-0" />
+          <span className="min-w-0">{catchUpLine}</span>
+          <ChevronRight aria-hidden="true" className="size-4 shrink-0 opacity-60 rtl:rotate-180" />
+        </button>
       )}
     </div>
   );

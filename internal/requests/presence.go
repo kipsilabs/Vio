@@ -9,6 +9,19 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalog"
 )
 
+type skipPresenceBackfillKey struct{}
+
+// withoutPresenceBackfill marks a read whose presence lookups must not write
+// the TMDB ID they matched by another ID, such as a season page read.
+func withoutPresenceBackfill(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipPresenceBackfillKey{}, true)
+}
+
+func presenceBackfillAllowed(ctx context.Context) bool {
+	skip, _ := ctx.Value(skipPresenceBackfillKey{}).(bool)
+	return !skip
+}
+
 type PresenceCandidate struct {
 	TMDBID int
 	TVDBID *int
@@ -129,7 +142,7 @@ func (p *CatalogPresence) Lookup(ctx context.Context, mediaType MediaType, candi
 			MatchedProvider:       row.MatchedProvider,
 			SeasonNumberingSource: row.SeasonNumberingSource,
 		}
-		if row.MatchedProvider != SeasonSourceTMDB && p.tmdbBackfill != nil {
+		if row.MatchedProvider != SeasonSourceTMDB && p.tmdbBackfill != nil && presenceBackfillAllowed(ctx) {
 			if err := p.tmdbBackfill.AttachTMDBID(ctx, row.MediaID, string(mediaType), id); err != nil {
 				slog.WarnContext(ctx, "requests: failed to backfill tmdb id from presence lookup", "component", "requests",
 					"content_id", row.MediaID,

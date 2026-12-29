@@ -3,12 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor, act, cleanup } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { setAccessToken, setProfileId, setProfileToken } from "@/api/client";
-import {
-  notificationInboxKeys,
-  useNotifications,
-  applyNotificationRead,
-  applyNotificationCreated,
-} from "./notifications";
+import { notificationInboxKeys, useNotifications, applyNotificationRead, applyNotificationCreated, notificationToast } from "./notifications";
 const row = {
   id: "delivery-1",
   type: "episode.available",
@@ -162,4 +157,12 @@ it("keeps the scoped email reader current after the v2 address admission", async
   );
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "PUT", "GET"]);
+});
+
+it("leaves the server's default episode title out of the toast", () => {
+  const episode = { ...row, series_title: "Paper Lanterns", season_number: 1, episode_number: 2 };
+  expect(notificationToast({ ...episode, episode_title: "Episode 2" })?.description).toBe("S1E2");
+  expect(notificationToast({ ...episode, episode_title: "Low Tide" })?.description).toBe(
+    "S1E2 — Low Tide",
+  );
 });

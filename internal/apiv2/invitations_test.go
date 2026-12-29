@@ -23,6 +23,7 @@ type fakeInvitations struct {
 	profile                           bool
 	row                               models.Invitation
 	send                              *invitations.SendInput
+	appCode                           *invitations.AppCodeRequest
 	writes                            int
 	lookupErr, errorAccept, errorSend error
 	after                             *invitations.PageKey
@@ -34,6 +35,14 @@ type fakeInvitations struct {
 func fixtureInvitations() *fakeInvitations {
 	return &fakeInvitations{profile: true, row: models.Invitation{ID: 7, Email: "invitee@example.invalid", Role: models.RoleUser, TokenHash: "private-token-hash", CreateProfile: true, ShowTour: true, InvitedBy: 2, InvitedByName: "Admin", CreatedAt: fixedTime(), ExpiresAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}}
 }
+func (f *fakeInvitations) IssueAppCode(_ context.Context, in invitations.AppCodeRequest) (auth.IssuedAppCode, error) {
+	f.writes++
+	f.appCode = &in
+	issued := testIssuedAppCode()
+	issued.LinkAllowed = f.row.Role == models.RoleUser
+	return issued, nil
+}
+
 func (f *fakeInvitations) SupportsDefaultProfile() bool { return f.profile }
 func (f *fakeInvitations) EmailDeliveryAvailable(context.Context) bool {
 	return f.emailDelivery

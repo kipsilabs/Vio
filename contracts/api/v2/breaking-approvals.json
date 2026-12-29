@@ -1,3 +1,11 @@
 {
-  "approvals": []
+  "approvals": [
+    {
+      "operation_id": "listNotificationSeries",
+      "change_id": "request-parameter-removed",
+      "fingerprint": "614e49dadfab4b15325805185ddc52f951f81214eebe0c8d0843e6da0f734fe5",
+      "reason": "Upstream listNotificationSeries now keys only on the Next Up cursor, so the reason filter is removed with the adopted upstream handler in PR #932; first-party clients are coordinated with the sync.",
+      "approved_in": "#932"
+    }
+  ]
 }
