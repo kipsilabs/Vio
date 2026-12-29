@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   updateCatalogItemDetail: vi.fn(),
+  refreshUnlinkedEpisodeFiles: vi.fn(async () => {}),
   useMutation: vi.fn(),
   useQueryClient: vi.fn(),
 }));
@@ -64,6 +65,7 @@ vi.mock("./mediaSurfaceRefresh", () => ({
   scheduleMediaSurfaceInvalidation: (...args: unknown[]) =>
     mocks.scheduleMediaSurfaceInvalidation(...args),
   updateCatalogItemDetail: (...args: unknown[]) => mocks.updateCatalogItemDetail(...args),
+  refreshUnlinkedEpisodeFiles: (...args: unknown[]) => mocks.refreshUnlinkedEpisodeFiles(...args),
 }));
 
 vi.mock("@/pages/homeSurfaceRefresh", () => ({

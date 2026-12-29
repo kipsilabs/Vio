@@ -26,7 +26,7 @@ function lower(value: string | undefined | null): string {
 }
 
 /** The audio ordinal the container marks as its default: the first flagged track, else the first. */
-function containerDefaultAudioOrdinal(audioTracks: readonly PlayerAudioTrack[]): number {
+export function containerDefaultAudioOrdinal(audioTracks: readonly PlayerAudioTrack[]): number {
   const index = audioTracks.findIndex((track) => track.default === true);
   return index >= 0 ? index : 0;
 }

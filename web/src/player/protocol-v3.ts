@@ -220,6 +220,13 @@ export const CLAIM_NATIVE_MP4_DEFAULT_AUDIO_V3 = "native_mp4_default_audio_v1";
 export const CLAIM_CLIENT_MANAGED_DYNAMIC_RANGE_V3 = "client_managed_dynamic_range_v1";
 
 /**
+ * Prefix of the per-codec `original_http` validated claims, completed as
+ * `<prefix><codec>_v1`: the client accepts HDR and Dolby Vision originals in
+ * that codec and resolves presentation for the live output itself.
+ */
+export const CLAIM_CLIENT_MANAGED_CODEC_RANGE_PREFIX_V3 = "client_managed_dynamic_range_";
+
+/**
  * Prefix of the `original_http` validated claim that narrows managed dynamic
  * range to one Dolby Vision base-layer compatibility id. The suffix is the
  * numeric `dv_bl_compat_id` (`client_managed_dv_bl_compat_2_v1`). A client
