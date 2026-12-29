@@ -1,6 +1,5 @@
 import { captureRoomCreationDraft } from "@/api/v2/watchTogetherCreate";
-import { getSeasonDisplayTitle, seasonDisplayName } from "@/lib/seasonLabels";
-import { episodeAirDateLabel, episodeName, episodeSubtitle } from "@/lib/episodeCardLabels";
+import { episodeName, episodeSubtitle } from "@/lib/episodeCardLabels";
 import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
 import { updateRoomPolicy } from "@/api/v2/watchTogetherPolicy";
 import { stageRoomItem } from "@/api/v2/watchTogetherStage";

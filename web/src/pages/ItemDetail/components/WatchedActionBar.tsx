@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import type { ItemDetail } from "@/api/types";
 import { useT } from "@/i18n";
 import { episodeName } from "@/lib/episodeCardLabels";

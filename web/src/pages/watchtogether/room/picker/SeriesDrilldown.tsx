@@ -16,11 +16,10 @@ import { hasMachineTranslation } from "@/pages/ItemDetail/components/machineTran
 import { useEpisodeSpoilerPrefs } from "@/hooks/useEpisodeSpoilerPrefs";
 import { codeNumber, useT, type Translate } from "@/i18n";
 import EpisodeRangeBadge from "@/components/EpisodeRangeBadge";
-import { formatEpisodeNumberRange } from "@/lib/episodeRange";
 import { isEpisodeStill, isEpisodeUnwatched, SPOILER_IMAGE_CLASS } from "@/lib/episodeSpoilers";
 import { decodeThumbhash } from "@/lib/thumbhash";
 import { cn } from "@/lib/utils";
-import { countRegularSeasons, getSeasonDisplayTitle } from "@/lib/seasonLabels";
+import { countRegularSeasons } from "@/lib/seasonLabels";
 import type { EpisodeListItem, Season } from "@/api/types";
 import type { ItemMemberState } from "@/api/v2/watchTogetherMemberState";
 import type { WatchTogetherRoomMember } from "@/lib/watchTogether";

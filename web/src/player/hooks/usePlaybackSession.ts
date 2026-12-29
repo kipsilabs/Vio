@@ -1599,7 +1599,7 @@ export function usePlaybackSession(
       h264High10: probe.h264High10,
       mp4DefaultAudio: playsMP4DefaultAudioTrack(navigator.userAgent),
     }),
-    [probe.codecsAudio, probe.codecsVideo, probe.containers],
+    [probe.codecsAudio, probe.codecsVideo, probe.containers, probe.h264High10],
   );
   const capabilityRequestKey = useMemo(
     () => JSON.stringify([clientCapabilities, clientPlaybackContext]),
