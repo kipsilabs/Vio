@@ -202,10 +202,13 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
   const range = videoRangeLabel(source);
   const quality = range || (source.hdr ? "HDR" : source.codec_video?.toUpperCase());
   const repack = /\bREPACK\b/i.test(scan) ? "REPACK" : /\bPROPER\b/i.test(scan) ? "PROPER" : "";
+  const episodeMatch = scan.match(/\bS(\d{1,2})E(\d{1,3})\b/i);
   const episodeCode =
     source.season_number != null && source.episode_number != null
       ? `S${String(source.season_number).padStart(2, "0")}E${String(source.episode_number).padStart(2, "0")}`
-      : "";
+      : episodeMatch
+        ? `S${episodeMatch[1].padStart(2, "0")}E${episodeMatch[2].padStart(2, "0")}`
+        : "";
   const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
   return cached + [tier, episodeCode, audio, group, repack, quality].filter(Boolean).join(" - ");
 }
