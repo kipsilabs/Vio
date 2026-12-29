@@ -225,6 +225,9 @@ func (s *Postgres) getAttempt(ctx context.Context, predicate string, value any) 
 	if record.LastSample, err = decodeProgressSample(sampleJSON); err != nil {
 		return nil, err
 	}
+	if record.PauseSequence, err = decodePauseSequence(sampleJSON); err != nil {
+		return nil, err
+	}
 	if len(desiredJSON) > 0 {
 		record.DesiredTracks = &playback.DesiredTracksV3{}
 		if err := json.Unmarshal(desiredJSON, record.DesiredTracks); err != nil {
@@ -698,6 +701,19 @@ func (s *Postgres) RecordRouteEvent(ctx context.Context, record playback.RouteEv
 	return inserted, nil
 }
 
+// decodePauseSequence reads which sample last changed the pause state. ApplyProgress
+// stores it with the sample; a server too old to do so leaves it out.
+func decodePauseSequence(data []byte) (int64, error) {
+	if len(data) == 0 {
+		return 0, nil
+	}
+	var stored struct {
+		PauseSequence int64 `json:"pause_sequence"`
+	}
+	err := json.Unmarshal(data, &stored)
+	return stored.PauseSequence, err
+}
+
 func decodeProgressSample(data []byte) (*playback.ProgressSampleV3, error) {
 	if len(data) == 0 {
 		return nil, nil
@@ -746,7 +762,10 @@ func (s *Postgres) ApplyProgress(ctx context.Context, sessionID string, sample p
 		receipt := playback.ProgressReceiptV3{Outcome: playback.ProgressAppliedV3, Accepted: &sample, PauseChanged: sample.IsPaused != wasPaused}
 		if err := tx.QueryRow(ctx, `
 			UPDATE playback_v3_attempts
-			SET last_sequence = $2, last_sample = $3::jsonb || jsonb_build_object('accepted_at', clock_timestamp()), updated_at = NOW()
+			SET last_sequence = $2, last_sample = $3::jsonb || jsonb_build_object('accepted_at', clock_timestamp(),
+				'pause_sequence', CASE
+				WHEN ($3::jsonb->>'is_paused')::boolean = COALESCE((last_sample->>'is_paused')::boolean, FALSE)
+				THEN COALESCE(last_sample->'pause_sequence', '0'::jsonb) ELSE $3::jsonb->'sequence' END), updated_at = NOW()
 			WHERE session_id = $1::uuid
 			RETURNING (last_sample->>'accepted_at')::timestamptz`, sessionID, sample.Sequence, sampleJSON).Scan(&receipt.AcceptedAt); err != nil {
 			return playback.ProgressReceiptV3{}, err

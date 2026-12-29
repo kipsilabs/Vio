@@ -43,10 +43,6 @@ func (f *fakeInvitations) IssueAppCode(_ context.Context, in invitations.AppCode
 	return issued, nil
 }
 
-func testIssuedAppCode() auth.IssuedAppCode {
-	return auth.IssuedAppCode{Code: testAppCode, ExpiresAt: time.Now().Add(auth.AppCodeLifetime + 500*time.Millisecond)}
-}
-
 func (f *fakeInvitations) SupportsDefaultProfile() bool { return f.profile }
 func (f *fakeInvitations) EmailDeliveryAvailable(context.Context) bool {
 	return f.emailDelivery

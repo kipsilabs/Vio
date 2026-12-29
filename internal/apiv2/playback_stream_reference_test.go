@@ -38,9 +38,9 @@ func TestPlaybackDeliveryAcceptsStreamReferenceAlone(t *testing.T) {
 		Manifest: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { record(w, r, "application/vnd.apple.mpegurl") }),
 		Segment:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { record(w, r, "video/mp4") }),
 		Subtitle: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { record(w, r, "text/vtt") }),
-		SubtitleFonts: fakeSubtitleFontService(func(context.Context, handlers.SubtitleFontRequest) ([]playback.SubtitleFontBundleItem, error) {
+		SubtitleFonts: fakeSubtitleFontService(func(context.Context, handlers.SubtitleFontRequest) ([]playback.SubtitleFontBundleItem, bool, error) {
 			fontCalls++
-			return nil, nil
+			return nil, false, nil
 		}),
 	}
 	h := newTestHandler(t, deps)

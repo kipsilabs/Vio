@@ -105,6 +105,109 @@ func NewRedisAttemptLimiter(client *redis.Client, p AttemptPolicy) *AttemptLimit
 // profile regardless of the request rate limiter's backend or whether request
 // rate limiting is enabled, and process-local only on a Redis-less (single
 // node) deployment.
+// GrantedAppPINPolicy is the PIN limit of a login session another app's key
+// opened (a key enrolled through a grant): three attempts, then an hour
+// locked. Such an app counts under its own key (GrantedAppPINKey) and never
+// spends the household's count, so its wrong guesses cannot lock the
+// person's own devices out of a profile. The allowance is smaller than the
+// household's because the app needs one attempt to act as a profile the
+// person unlocks for it, and a person typing into the app who misses twice
+// still gets in; the longer lock holds an app that keeps guessing to about
+// seventy guesses a day at one profile, against the household's
+// fourteen hundred.
+var GrantedAppPINPolicy = AttemptPolicy{MaxAttempts: 3, Window: time.Hour}
+
+// GrantedAppPINKey is the attempt key for one profile's PIN as tried by one
+// app device key. It names the key, not the login session, so the app does
+// not get a fresh allowance by signing in again with the same key.
+func GrantedAppPINKey(userID int, profileID, deviceKeyID string) string {
+	return "profile_pin_app:" + strconv.Itoa(userID) + ":" + profileID + ":" + deviceKeyID
+}
+
+// QuickConnectCodePolicy bounds how many six-digit Jellyfin Quick Connect
+// codes one account may try: twenty lookups or decisions, then fifteen
+// minutes locked. Approving one device takes two (the lookup and the
+// decision), so a household can set up several in a sitting, while the
+// window, at least a request's fifteen-minute life, leaves an account a few
+// dozen guesses at any one code. The device sign-in service keys it per
+// account (auth.DeviceLoginService).
+var QuickConnectCodePolicy = AttemptPolicy{MaxAttempts: 20, Window: 15 * time.Minute}
+
+// DevicePreapprovalPolicy bounds wrong binding secrets sent with one
+// pre-approved device sign-in's device code: ten, then fifteen minutes
+// locked. The secret is 32 random bytes, so the budget is not what keeps it
+// from being guessed; it stops someone who learned a device code from
+// polling it without end. The device sign-in service keys it per request
+// and never spends or consults it for the correct secret, which clears the
+// count, so the lock cannot be used to keep the device itself out
+// (auth.DeviceLoginService).
+var DevicePreapprovalPolicy = AttemptPolicy{MaxAttempts: 10, Window: 15 * time.Minute}
+
+// SignInNamePolicy bounds password sign-ins per sign-in name: ten attempts,
+// then fifteen minutes locked. The client address budgets cannot bound
+// guessing at one name from many addresses; this holds it near a thousand
+// guesses a day, while a person who mistypes a few times never meets it.
+// The lock holds only for addresses the account is not known to sign in
+// from, so a stranger who keeps spending it cannot shut the account's people
+// out where they usually sign in (SignInLimiter).
+//
+// A password already counted in the window is checked again without counting
+// up to a hundred times, so clients that send each sign-in several times or
+// keep retrying a stale password every few minutes do not lock the name,
+// while repeats still cannot check a password without end.
+var SignInNamePolicy = AttemptPolicy{MaxAttempts: 10, Window: 15 * time.Minute, MaxRepeats: SignInMaxRepeats}
+
+// SignInMaxRepeats is how many repeats of counted passwords each sign-in
+// budget lets through per window (AttemptPolicy.MaxRepeats).
+const SignInMaxRepeats = 100
+
+// AttemptLimiter counts attempts at a secret per key under an AttemptPolicy.
+// The Redis backend shares the count across every node of a cluster; the
+// memory backend is per process and serves Redis-less single-node
+// deployments.
+//
+// Callers Reserve before checking the secret and Reset after a match.
+// Counting the attempt before the check means concurrent guesses cannot
+// overrun the limit. ReserveAttempt counts each distinct attempt once per
+// window instead, for clients that send one attempt several times. A nil
+// *AttemptLimiter allows everything.
+type AttemptLimiter struct {
+	policy  AttemptPolicy
+	backend attemptBackend
+}
+
+type attemptBackend interface {
+	isLocked(ctx context.Context, key string, p AttemptPolicy) (locked bool, retryAfter time.Duration, err error)
+	// reserve counts one attempt for key; an attempt ID other than "" that
+	// key's current window already counted is allowed without counting it
+	// again (ReserveAttempt).
+	reserve(ctx context.Context, key, attempt string, p AttemptPolicy) (allowed bool, retryAfter time.Duration, err error)
+	reset(ctx context.Context, key string) error
+	locked(ctx context.Context, key string, p AttemptPolicy) (bool, time.Duration, error)
+}
+
+// NewMemoryAttemptLimiter returns a process-local AttemptLimiter.
+func NewMemoryAttemptLimiter(p AttemptPolicy) *AttemptLimiter {
+	return &AttemptLimiter{policy: p, backend: newMemoryAttempts(time.Now)}
+}
+
+// NewRedisAttemptLimiter returns an AttemptLimiter whose counts live in Redis.
+func NewRedisAttemptLimiter(client *redis.Client, p AttemptPolicy) *AttemptLimiter {
+	return &AttemptLimiter{policy: p, backend: redisAttempts{client: client}}
+}
+
+// NewProfilePINAttemptLimiter returns the profile PIN limiter: on Redis
+// whenever the deployment has Redis, so every node shares one count per
+// profile regardless of the request rate limiter's backend or whether request
+// rate limiting is enabled, and process-local only on a Redis-less (single
+// node) deployment.
+// NewGrantedAppPINAttemptLimiter returns the PIN limiter for login sessions
+// another app's key opened (GrantedAppPINPolicy), shared through Redis on the
+// same terms as the profile PIN limiter.
+func NewGrantedAppPINAttemptLimiter(client *redis.Client) *AttemptLimiter {
+	return newSharedAttemptLimiter(client, GrantedAppPINPolicy)
+}
+
 func NewProfilePINAttemptLimiter(client *redis.Client) *AttemptLimiter {
 	return newSharedAttemptLimiter(client, ProfilePINPolicy)
 }

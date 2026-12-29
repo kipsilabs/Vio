@@ -53,7 +53,7 @@ func TestCredentialFallbackAdvancesAccountIDsOnlyFromThisDeployment(t *testing.T
 			var advanced []string
 			loader := olderSchemaLoader{fakeLoader: fakeLoader{ctl: &fakeControl{t: t}}, carries: &carries, advanced: &advanced}
 			post := postLoad{older: true, version: 1, out: io.Discard}
-			if err := post.carry(t.Context(), loader, "postgres://restored/silo", tc.carryFrom, live, nil); err != nil {
+			if _, err := post.carry(t.Context(), loader, "postgres://restored/silo", tc.carryFrom, live, AppKeysKept, nil); err != nil {
 				t.Fatal(err)
 			}
 			if carries != 2 {

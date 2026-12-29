@@ -371,6 +371,9 @@ type AttemptRecordV3 struct {
 	// StoppedAt is set once the attempt has been stopped; a stopped attempt
 	// never replays as a playable decision.
 	StoppedAt *time.Time
+	// PauseSequence is the sequence of the accepted sample that last changed the
+	// pause state, or 0 when none is known to have.
+	PauseSequence int64
 	// StopID is the stop_id the attempt was stopped under; empty while it is
 	// live. Server-minted ids tell who ended it (for example an administrator).
 	StopID string
