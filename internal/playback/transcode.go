@@ -42,6 +42,13 @@ func init() {
 }
 
 // TranscodeOpts holds configuration for an HLS transcode session.
+const (
+	ffmpegProtocolWhitelistArg = "-protocol_whitelist"
+	ffmpegFormatWhitelistArg   = "-format_whitelist"
+	ffmpegProtocolFile         = "file"
+	ffmpegConcatDemuxer        = "concat"
+)
+
 type TranscodeOpts struct {
 	// AudiobookFiles, when set, makes the run an audio-only HLS stream of a
 	// book: FFmpeg reads these files in order as one timeline instead of
