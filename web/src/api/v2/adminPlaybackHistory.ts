@@ -80,6 +80,7 @@ export function adminPlaybackHistoryItemFromV2(
     started_at: entry.started_at,
     ended_at: entry.ended_at,
     watched_seconds: entry.watched_seconds,
+    end_position_seconds: entry.end_position_seconds,
     duration_seconds: entry.duration_seconds,
     completed: entry.completed,
     played_seconds: entry.played_seconds,

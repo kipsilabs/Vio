@@ -46,6 +46,9 @@ type EffectiveUserPolicy struct {
 	TranscodeAllowed           bool
 	AudioTranscodeAllowed      bool
 	MaxStreams                 int
+	ReservedLiveStreams        int // the account's own; no group sets it
+	ConditionalLiveStreams     int
+	LiveStreamPriority         int // the account's own; no group sets it
 	MaxTranscodes              int
 	MaxRemoteStreamBitrateKbps int
 	MaxLocalStreamBitrateKbps  int
@@ -86,6 +89,7 @@ func NoGroupPolicy() GroupPolicy {
 		TranscodeAllowed:           true,
 		AudioTranscodeAllowed:      true,
 		MaxStreams:                 0,
+		ConditionalLiveStreams:     models.UnlimitedLiveStreams,
 		MaxTranscodes:              0,
 		MaxRemoteStreamBitrateKbps: 0,
 		MaxLocalStreamBitrateKbps:  0,
@@ -143,6 +147,9 @@ func ApplyGroupPolicy(user *models.User, group *GroupPolicy) EffectiveUserPolicy
 		TranscodeAllowed:           inheritBool(user.TranscodeAllowed, base.TranscodeAllowed),
 		AudioTranscodeAllowed:      inheritBool(user.AudioTranscodeAllowed, base.AudioTranscodeAllowed),
 		MaxStreams:                 inheritInt(user.MaxStreams, base.MaxStreams),
+		ReservedLiveStreams:        user.ReservedLiveStreams,
+		ConditionalLiveStreams:     inheritLiveCount(user.ConditionalLiveStreams, base.ConditionalLiveStreams),
+		LiveStreamPriority:         user.LiveStreamPriority,
 		MaxTranscodes:              inheritInt(user.MaxTranscodes, base.MaxTranscodes),
 		MaxRemoteStreamBitrateKbps: inheritInt(user.MaxRemoteStreamBitrateKbps, base.MaxRemoteStreamBitrateKbps),
 		MaxLocalStreamBitrateKbps:  inheritInt(user.MaxLocalStreamBitrateKbps, base.MaxLocalStreamBitrateKbps),
@@ -172,6 +179,15 @@ func inheritInt(override *int, inherited int) int {
 			return 0
 		}
 		return *override
+	}
+	return inherited
+}
+
+// inheritLiveCount is inheritInt for the live stream counts, of which any below
+// zero is unlimited.
+func inheritLiveCount(override *int, inherited int) int {
+	if override != nil {
+		return max(*override, models.UnlimitedLiveStreams)
 	}
 	return inherited
 }
