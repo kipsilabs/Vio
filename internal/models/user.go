@@ -10,6 +10,10 @@ import "time"
 // per-user override that replaces the group value for that field. Nothing
 // outside internal/access should read these raw — resolve them through
 // access.EffectivePolicyForUser.
+// UnlimitedLiveStreams is a conditional live stream count without a limit, 0
+// being none. A reserved count always has one, as every source does.
+const UnlimitedLiveStreams = -1
+
 // Bounds and default of an account's live stream priority.
 const (
 	DefaultLiveStreamPriority = 50

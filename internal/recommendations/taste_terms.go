@@ -56,6 +56,10 @@ type titleTerms struct {
 	votes  *int64
 }
 
+// EmptyTasteTerms returns the zero taste weights (fork test helper: the
+// metadata merge test seeds profiles with none).
+func EmptyTasteTerms() tasteTerms { return tasteTerms{} }
+
 // tasteTerms is a profile's weight for each term of each field.
 type tasteTerms [termFieldCount]map[string]float32
 
