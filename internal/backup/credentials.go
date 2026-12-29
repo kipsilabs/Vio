@@ -42,9 +42,7 @@ const (
 	// secretScrubbed tables hold where this server connects to an outside
 	// service and its key there, in rows other restored data refers to. A
 	// full restore keeps the backup's rows but takes address and credentials
-	// from the live row with its key; a row the live server does not have is
-	// restored cleared and turned off. Backup credentials never reach a
-	// service again, nor the live ones the backup's address.
+	// from the live row; a row it does not have is restored cleared and off.
 	secretScrubbed
 )
 
