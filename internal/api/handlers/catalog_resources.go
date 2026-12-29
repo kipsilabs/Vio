@@ -12,6 +12,7 @@ import (
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/dialogue/companion"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/notifications"
@@ -20,7 +21,9 @@ import (
 
 // CatalogResourceHandler serves canonical catalog resource read routes.
 type CatalogResourceHandler struct {
+	DefaultEpisodeProvider   func([]catalog.EpisodeProvider) (string, error)
 	items                    *ItemsHandler
+	companionLines           *companion.Lines // nil while dialogue is off
 	FileResolver             FilePathResolver
 	VirtualResolver          VirtualMediaDetailedResolver
 	MarkVirtualFailed        func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
