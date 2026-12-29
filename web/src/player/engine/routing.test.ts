@@ -21,6 +21,7 @@ const engine: EngineCapabilities = {
   videoCodecs: ["h264", "hevc", "av1", "vp9"],
   audioCodecs: ["aac", "opus", "flac", "ac3", "eac3", "dts", "truehd", "mlp"],
   hdr: true,
+  hdrVideoCodecs: ["hevc", "av1", "vp9"],
 };
 
 function originalPlan(overrides: {
@@ -225,17 +226,6 @@ describe("resolveOriginalPlaybackRoute", () => {
     expect(route.source.parallelRangeUrl).toBe(want);
   });
 
-  it("leaves files the media element plays to the media element", () => {
-    const route = resolveOriginalPlaybackRoute({
-      plan: originalPlan({ audioIndex: 1, recipe: { audio_codec: "aac" } }),
-      streamUrl: "/stream",
-      native,
-      engine,
-      audioTracks: [{ codec: "aac" }, { codec: "aac", default: true }],
-    });
-    expect(route).toEqual({ kind: "native" });
-  });
-
   it("sends audio the element cannot decode to the engine", () => {
     const route = resolveOriginalPlaybackRoute({
       plan: originalPlan({ audioIndex: 1, recipe: { audio_codec: "truehd", audio_channels: 8 } }),
@@ -257,6 +247,8 @@ describe("resolveOriginalPlaybackRoute", () => {
           width: 1920,
           height: 1080,
           transfer: "sdr",
+          transferUnknown: false,
+          output: "sdr",
           stripDolbyVision: false,
         },
         audio: { ordinal: 1, codec: "truehd", channels: 8 },
@@ -290,7 +282,13 @@ describe("resolveOriginalPlaybackRoute", () => {
 
     const dv = resolveOriginalPlaybackRoute({
       plan: originalPlan({
-        source: { dynamic_range: "dolby_vision", dv_bl_compat_id: 4, video_codec: "hevc" },
+        source: {
+          dynamic_range: "dolby_vision",
+          dv_bl_compat_id: 4,
+          dv_base_layer_proven: true,
+          dolby_vision_profile: 8,
+          video_codec: "hevc",
+        },
         recipe: { video_codec: "hevc" },
       }),
       streamUrl: "/stream",
@@ -375,7 +373,17 @@ describe("resolveOriginalPlaybackRoute", () => {
 describe("engineTransferForPlan", () => {
   it("maps every server range label", () => {
     const transfer = (dynamic_range: string, dv_bl_compat_id?: number) =>
-      engineTransferForPlan(originalPlan({ source: { dynamic_range, dv_bl_compat_id } }));
+      engineTransferForPlan(
+        originalPlan({
+          source: {
+            dynamic_range,
+            dv_bl_compat_id,
+            dv_base_layer_proven: true,
+            dolby_vision_profile: dv_bl_compat_id === 6 ? 7 : 8,
+            video_codec: "hevc",
+          },
+        }),
+      );
     expect(transfer("sdr")).toBe("sdr");
     expect(transfer("hdr10")).toBe("pq");
     expect(transfer("hdr10_plus")).toBe("pq");

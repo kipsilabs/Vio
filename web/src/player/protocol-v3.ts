@@ -543,6 +543,12 @@ export interface RouteEventV3 {
 
 export interface StreamV3 {
   url: string;
+  /**
+   * Where the engine may read the file's ranges over several connections: the plan's own stream
+   * (relative, as `url`), the same stream on the admin's media origin, or the proxy node's own
+   * URL. It authorizes itself and is used as given, with no login token added.
+   */
+  parallel_range_url?: string;
   protocol: StreamProtocolV3;
   container?: string;
   mime_type?: string;
@@ -599,6 +605,8 @@ export interface SourceDescriptorV3 {
   dolby_vision_profile?: number;
   dolby_vision_level?: number;
   dv_bl_compat_id?: number;
+  /** The scan proved a standards-compatible base layer exists for this source. */
+  dv_base_layer_proven?: boolean;
   dv_enhancement_layer: EnhancementLayerV3;
   audio_codec?: string;
   audio_channels?: number;

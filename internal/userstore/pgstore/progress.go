@@ -1359,6 +1359,39 @@ func (s *PostgresUserStore) ListProgressByMediaItems(ctx context.Context, profil
 	return result, nil
 }
 
+func (s watchedBatchReader) ListProgressByMediaItems(ctx context.Context, profileID string, mediaItemIDs []string) (map[string]userstore.WatchProgress, error) {
+	result := make(map[string]userstore.WatchProgress, len(mediaItemIDs))
+	if len(mediaItemIDs) == 0 {
+		return result, nil
+	}
+
+	// Keep one statement shape for every batch size, as the store method does.
+	rows, err := s.db.Query(ctx, `
+		SELECT profile_id, media_item_id, position_seconds, duration_seconds, completed, updated_at,
+		       last_file_id, last_resolution, last_hdr, last_codec_video, last_edition_key
+		FROM user_watch_progress
+		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = ANY($3::text[])
+		  AND `+visibleProgressSQL("user_watch_progress"),
+		s.userID, profileID, mediaItemIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing progress by media items: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		wp, err := scanWatchProgress(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning progress row: %w", err)
+		}
+		result[wp.MediaItemID] = *wp
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating progress rows: %w", err)
+	}
+	return result, nil
+}
+
 // Compile-time capability check: the Postgres store computes series and season
 // episode rollups in SQL (see userstore.SeriesEpisodeRollupStore).
 var _ userstore.SeriesEpisodeRollupStore = (*PostgresUserStore)(nil)

@@ -226,7 +226,7 @@ describe("browser decode engine capabilities", () => {
     hdr: true,
   };
 
-  it("widens only original_http and claims track selection, managed range and supported DV ids", () => {
+  it("widens only original_http and claims track selection and supported DV ids, never the blanket managed-range claim", () => {
     const deliveries = buildDeliveriesV3(probe, "test", engine);
     expect(deliveries.original_http).toMatchObject({
       containers: ["mp4", "webm", "mkv"],
@@ -234,7 +234,6 @@ describe("browser decode engine capabilities", () => {
       audio_decode_codecs: ["aac", "opus", "ac3", "eac3", "dts", "truehd"],
       validated_claims: [
         "client_selected_audio_track_v1",
-        "client_managed_dynamic_range_v1",
         "client_managed_dv_bl_compat_1_v1",
         "client_managed_dv_bl_compat_6_v1",
         "client_managed_dv_bl_compat_4_v1",
@@ -290,7 +289,7 @@ describe("browser decode engine capabilities", () => {
     expect(buildClientCapabilitiesV3(probe).codecs_audio).toEqual(["aac", "opus"]);
     expect(
       buildClientPlaybackContextV3(probe, engine).deliveries.original_http?.validated_claims,
-    ).toHaveLength(6);
+    ).toHaveLength(5);
   });
 
   it("claims exactly the Dolby Vision ids routing can present", () => {
@@ -301,7 +300,14 @@ describe("browser decode engine capabilities", () => {
     );
     for (const id of ENGINE_DV_BL_COMPAT_IDS) {
       const plan = fixturePlanV3();
-      plan.source = { ...plan.source, dynamic_range: "dolby_vision", dv_bl_compat_id: id };
+      plan.source = {
+        ...plan.source,
+        dynamic_range: "dolby_vision",
+        dv_bl_compat_id: id,
+        dv_base_layer_proven: true,
+        dolby_vision_profile: id === 6 ? 7 : 8,
+        video_codec: "hevc",
+      };
       expect(engineTransferForPlan(plan)).not.toBeNull();
     }
     for (const absent of [0, 3, 5]) {

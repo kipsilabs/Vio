@@ -6305,6 +6305,28 @@ describe("VideoPlayer source timeline", () => {
     expect([tracks[0].enabled, tracks[1].enabled]).toEqual([false, true]);
   });
 
+  // Plays the first transport, asks for a quality change, and seeks back
+  // to 30 s while the replan is in flight. The old stream completes the seek.
+  async function seekDuringReplan(overrides: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
+    const rendered = renderPlayer({ plan, ...overrides });
+    const video = rendered.container.querySelector("video")!;
+    await waitFor(() =>
+      expect(video.src !== "" || hlsJS.constructed.mock.calls.length > 0).toBe(true),
+    );
+    fireEvent.loadedMetadata(video);
+    fireFrameTimeUpdate(video);
+    fireEvent.playing(video);
+    rendered.rerenderPlayer({ plan, replanning: true });
+    act(() => {
+      controls.current!.onSeek(30);
+    });
+    expect(video.currentTime).toBe(30);
+    fireEvent.seeked(video);
+    fireFrameTimeUpdate(video);
+    return { ...rendered, video };
+  }
+
+
   async function seekBeforeMetadata(overrides: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
     const rendered = renderPlayer({ plan: originalPlan, ...overrides });
     const video = rendered.container.querySelector("video")!;
