@@ -258,6 +258,38 @@ func (tr *Tracker) Touch(ctx context.Context, info SessionInfo) {
 
 // Cleanup ends every session of this node. Called on graceful shutdown, so
 // the node's last report lists none and the core drops its records.
+// Track records an active session with no explicit hold, for callers that
+// end it later with Remove (the transcode node's sessionTracker contract).
+func (tr *Tracker) Track(_ context.Context, info SessionInfo) {
+	if info.SessionID == "" {
+		return
+	}
+	tr.hold(info, false)
+}
+
+// Remove drops every hold Track took for sessionID.
+func (tr *Tracker) Remove(_ context.Context, sessionID string) {
+	tr.mu.Lock()
+	entry := tr.sessions[sessionID]
+	tr.mu.Unlock()
+	if entry == nil {
+		tr.mu.Lock()
+		delete(tr.touched, sessionID)
+		delete(tr.touchedRecs, sessionID)
+		tr.mu.Unlock()
+		return
+	}
+	for {
+		tr.release(sessionID, entry, false)
+		tr.mu.Lock()
+		_, still := tr.sessions[sessionID]
+		tr.mu.Unlock()
+		if !still {
+			return
+		}
+	}
+}
+
 func (tr *Tracker) Cleanup(context.Context) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
