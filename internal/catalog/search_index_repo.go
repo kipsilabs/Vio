@@ -720,3 +720,38 @@ func isSearchIndexSchemaUnavailable(err error) bool {
 	}
 	return false
 }
+
+func (r *SearchIndexEventRepository) ListPendingForTitles(ctx context.Context, provider string, contentIDs []string, limit int) ([]SearchIndexEvent, error) {
+	if r == nil || r.pool == nil || len(contentIDs) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, action, content_id, previous_content_id
+		FROM catalog_search_index_events
+		WHERE provider = $1
+		  AND processed_at IS NULL
+		  AND action <> 'rename'
+		  AND content_id = ANY($2::text[])
+		LIMIT $3
+	`, database.PlanPerRunArgs(r.pool, []any{provider, contentIDs, limit})...)
+	if err != nil {
+		if isSearchIndexSchemaUnavailable(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+
+	var events []SearchIndexEvent
+	for rows.Next() {
+		event := SearchIndexEvent{Provider: provider}
+		if err := rows.Scan(&event.ID, &event.Action, &event.ContentID, &event.PreviousContentID); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
