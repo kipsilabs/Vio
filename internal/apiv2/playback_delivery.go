@@ -43,6 +43,9 @@ const (
 	playbackBinaryFormat       = "binary"
 	playbackCacheControlHeader = "Cache-Control"
 	playbackContentEncoding    = "Content-Encoding"
+	// protocolHLS marks the HLS playlist and segment routes, playback's and
+	// live TV's.
+	protocolHLS = "hls"
 )
 
 // PlaybackMediaHandlers shares the raw byte delivery protocols and the typed
