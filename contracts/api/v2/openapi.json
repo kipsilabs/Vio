@@ -41938,6 +41938,13 @@
             ],
             "type": "string"
           },
+          "custom_overlays": {
+            "description": "Server-defined custom badges matching this card; definitions live in getOverlayConfig",
+            "items": {
+              "$ref": "#/components/schemas/CatalogItemCustomOverlay"
+            },
+            "type": "array"
+          },
           "duration_seconds": {
             "description": "The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair",
             "format": "double",
@@ -42266,6 +42273,37 @@
         ],
         "type": "object"
       },
+      "CatalogItemCustomOverlay": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Custom overlay identifier (custom:\u003cslug\u003e)",
+            "examples": [
+              "custom:imdb-top-250"
+            ],
+            "type": "string"
+          },
+          "rank": {
+            "description": "Optional 1-based rank for ranked rule, collection, or explicit overlays",
+            "examples": [
+              14
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "description": "Optional item-specific label override or value key",
+            "examples": [
+              "Best Picture"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "CatalogItemDetail": {
         "additionalProperties": false,
         "properties": {
@@ -42390,6 +42428,13 @@
             "description": "Empty, never null",
             "items": {
               "$ref": "#/components/schemas/CrewCredit"
+            },
+            "type": "array"
+          },
+          "custom_overlays": {
+            "description": "Server-defined custom badges matching this card; definitions live in getOverlayConfig",
+            "items": {
+              "$ref": "#/components/schemas/CatalogItemCustomOverlay"
             },
             "type": "array"
           },
@@ -52626,6 +52671,13 @@
             ],
             "type": "string"
           },
+          "custom_overlays": {
+            "description": "Server-defined custom badges matching this card; definitions live in getOverlayConfig",
+            "items": {
+              "$ref": "#/components/schemas/CatalogItemCustomOverlay"
+            },
+            "type": "array"
+          },
           "duration_seconds": {
             "description": "The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair",
             "format": "double",
@@ -59805,10 +59857,10 @@
           },
           "next_up_after": {
             "$ref": "#/components/schemas/NotificationEpisodeRef",
-            "description": "With an active Next Up reason, the last episode the profile finished: on that reason alone, only a new episode after it notifies"
+            "description": "With an active Next Up reason, the episode just before the one Next Up waits for, normally the last episode the profile finished: only a new episode after it notifies"
           },
           "notifies": {
-            "description": "True when at least one reason is active and the profile has not muted the series",
+            "description": "True when the episode the profile waits for would notify on arrival: next_up is active, the profile has not muted the series, and it is caught up, meaning the first episode the catalog lists at or after the one Next Up waits for has not arrived, or none is listed. False while that episode is already available: the profile has an episode to watch first, and nothing notifies until it watches on.",
             "type": "boolean"
           },
           "reasons": {
@@ -59863,11 +59915,83 @@
         ],
         "type": "object"
       },
+      "NotificationSeriesMuteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "series_ids": {
+            "description": "Catalog item identifiers of the series. A repeated identifier is reported once.",
+            "examples": [
+              [
+                "series-tvdb-81189"
+              ]
+            ],
+            "items": {
+              "description": "Opaque identifier",
+              "examples": [
+                "1"
+              ],
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "series_ids"
+        ],
+        "type": "object"
+      },
+      "NotificationSeriesMuteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "description": "applied: this call muted or unmuted the series. unchanged: it was already in the requested state. not_found: a mute named no series, or one the viewer may not see; an unmute never answers it.",
+            "enum": [
+              "applied",
+              "unchanged",
+              "not_found"
+            ],
+            "type": "string"
+          },
+          "series_id": {
+            "description": "Opaque identifier",
+            "examples": [
+              "1"
+            ],
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "series_id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "NotificationSeriesMuteResults": {
+        "additionalProperties": false,
+        "properties": {
+          "results": {
+            "description": "One result per distinct requested series, in request order",
+            "items": {
+              "$ref": "#/components/schemas/NotificationSeriesMuteResult"
+            },
+            "maxItems": 500,
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
       "NotificationSeriesReasons": {
         "additionalProperties": false,
         "properties": {
           "next_up": {
-            "description": "The profile finished an episode and waits for the next",
+            "description": "The profile finished an episode and waits for the next: the series is not dropped, its Next Up card is not removed, and no episode is partly watched since",
             "type": "boolean"
           }
         },
@@ -80495,6 +80619,13 @@
             ],
             "type": "string"
           },
+          "custom_overlays": {
+            "description": "Server-defined custom badges matching this card; definitions live in getOverlayConfig",
+            "items": {
+              "$ref": "#/components/schemas/CatalogItemCustomOverlay"
+            },
+            "type": "array"
+          },
           "duration_seconds": {
             "description": "The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair",
             "format": "double",
@@ -80909,6 +81040,13 @@
               "R"
             ],
             "type": "string"
+          },
+          "custom_overlays": {
+            "description": "Server-defined custom badges matching this card; definitions live in getOverlayConfig",
+            "items": {
+              "$ref": "#/components/schemas/CatalogItemCustomOverlay"
+            },
+            "type": "array"
           },
           "duration_seconds": {
             "description": "The length position_seconds is measured against, in seconds, as the progress record holds it. Present with position_seconds; a card draws its progress bar and time left from the pair",
@@ -262803,7 +262941,7 @@
     },
     "/api/v2/notifications/series": {
       "get": {
-        "description": "Every series the profile favorited, put on its watchlist, is partway through, or waits on a next episode of, and every series it muted, filtered and sorted as asked (by title by default). Each carries its reasons, which of them the profile's notification preferences let notify, and whether the profile muted it. Series the viewer may not see are omitted.",
+        "description": "Every series the profile has finished an episode of and waits on a next episode of, and every series it muted, filtered and sorted as asked (by title by default). Each carries its Next Up reason, whether the profile's notification preferences let it notify, whether the next new episode would notify, and whether the profile muted it. Series the viewer may not see are omitted.",
         "operationId": "listNotificationSeries",
         "parameters": [
           {
@@ -262959,33 +263097,18 @@
             }
           },
           {
-            "description": "active keeps the series that notify; inactive keeps the ones that do not, because the profile's preferences silence every reason or the profile muted the series",
+            "description": "active keeps the series whose next new episode would notify (notifies is true); inactive keeps the rest: the profile's preferences silence Next Up, the profile has an available episode to watch first, Next Up is off for the series (dropped, its card removed, an episode partly watched), or the profile muted it; muted keeps only the series the profile muted",
             "explode": false,
             "in": "query",
             "name": "status",
             "schema": {
               "default": "all",
-              "description": "active keeps the series that notify; inactive keeps the ones that do not, because the profile's preferences silence every reason or the profile muted the series",
+              "description": "active keeps the series whose next new episode would notify (notifies is true); inactive keeps the rest: the profile's preferences silence Next Up, the profile has an available episode to watch first, Next Up is off for the series (dropped, its card removed, an episode partly watched), or the profile muted it; muted keeps only the series the profile muted",
               "enum": [
                 "all",
                 "active",
-                "inactive"
-              ],
-              "type": "string"
-            }
-          },
-          {
-            "description": "Keeps the series with this reason, whether or not the preferences let it notify; absent keeps every reason",
-            "explode": false,
-            "in": "query",
-            "name": "reason",
-            "schema": {
-              "description": "Keeps the series with this reason, whether or not the preferences let it notify; absent keeps every reason",
-              "enum": [
-                "favorite",
-                "watchlist",
-                "continue_watching",
-                "next_up"
+                "inactive",
+                "muted"
               ],
               "type": "string"
             }
@@ -263138,6 +263261,378 @@
           "notifications"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/notifications/series/mute": {
+      "post": {
+        "description": "Mutes each named series for the acting profile as PUT /series/{series_id}/mute mutes one, in one request, and answers an outcome per distinct series in request order: applied when this call muted it, unchanged when it was already muted, not_found for an ID that names no series or a series the viewer may not see.",
+        "operationId": "muteManyNotificationSeries",
+        "parameters": [
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSeriesMuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSeriesMuteResults"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Mute new-episode notifications for many series.",
+        "tags": [
+          "notifications"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-demo-restricted": true,
+        "x-silo-retry-safety": "natural_idempotent",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/notifications/series/unmute": {
+      "post": {
+        "description": "Unmutes each named series for the acting profile as DELETE /series/{series_id}/mute unmutes one, in one request, and answers an outcome per distinct series in request order: applied when this call unmuted it, unchanged when it was not muted. No access check runs, so a profile can lift a mute on a series it can no longer see.",
+        "operationId": "unmuteManyNotificationSeries",
+        "parameters": [
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSeriesMuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSeriesMuteResults"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Unmute new-episode notifications for many series.",
+        "tags": [
+          "notifications"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-demo-restricted": true,
+        "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
     },
