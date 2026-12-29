@@ -464,7 +464,7 @@ func (s detailViewerState) applyTo(detail *catalog.ItemDetail) {
 // needs a store whose state lives beside the catalog; batched is false
 // otherwise, and the caller reads one at a time.
 func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) (state detailViewerState, batched bool) {
-	store, profileID, ok := h.items.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.items.viewerUserStore(ctx, v)
 	if !ok || h.items.browseRepo == nil || h.items.browseRepo.Pool() == nil {
 		return state, false
 	}
@@ -523,7 +523,7 @@ func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemV
 }
 
 func (h *CatalogResourceHandler) enrichViewerState(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) {
-	store, profileID, ok := h.items.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.items.viewerUserStore(ctx, v)
 	if !ok || detail == nil {
 		return
 	}

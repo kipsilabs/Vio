@@ -1087,7 +1087,7 @@ func (h *ItemsHandler) resolvePlayableTargets(ctx context.Context, v ItemViewer,
 	if h == nil || h.playableTargets == nil || len(inputs) == 0 {
 		return map[string]catalog.PlayableTarget{}
 	}
-	store, _, _ := h.viewerUserStore(ctx, v.ProfileID)
+	store, _, _ := h.viewerUserStore(ctx, v)
 	targets, err := h.playableTargets.ResolveTargets(ctx, catalog.PlayableTargetQuery{
 		UserID:        apimw.GetUserID(ctx),
 		ProfileID:     v.ProfileID,
@@ -1429,7 +1429,7 @@ func listEpisodeCardMetadata(
 }
 
 func (h *ItemsHandler) listItemUserStates(ctx context.Context, v ItemViewer, items []*models.MediaItem) map[string]*itemUserStateResponse {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return map[string]*itemUserStateResponse{}
 	}
@@ -2289,7 +2289,7 @@ func stringPtrOrNil(v string) *string {
 // listLeafUserData batch-fetches watch progress for the given content IDs in a
 // single query; the result only holds entries for items with progress rows.
 func (h *ItemsHandler) listLeafUserData(ctx context.Context, v ItemViewer, contentIDs []string) map[string]*catalog.SeasonUserData {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok || len(contentIDs) == 0 {
 		return nil
 	}
@@ -2372,7 +2372,7 @@ func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, e
 		return nil
 	}
 
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil
 	}
@@ -2388,7 +2388,7 @@ func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, e
 // watch state in SQL (the Postgres backend). Other stores fold per-episode
 // progress instead.
 func (h *ItemsHandler) episodeRollupStore(ctx context.Context, v ItemViewer) (userstore.SeriesEpisodeRollupStore, bool) {
-	store, _, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, _, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil, false
 	}
@@ -2477,7 +2477,7 @@ func (h *ItemsHandler) seriesSeasonRollups(ctx context.Context, v ItemViewer, se
 }
 
 func (h *ItemsHandler) progressMapForEpisodes(ctx context.Context, v ItemViewer, episodes []*models.Episode) (map[string]userstore.WatchProgress, bool) {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil, false
 	}
@@ -2547,9 +2547,9 @@ func requestProfileID(r *http.Request) string {
 }
 
 // viewerUserStore resolves a declared profile against the authenticated account.
-func (h *ItemsHandler) viewerUserStore(ctx context.Context, profileID string) (userstore.UserStore, string, bool) {
-	store, ok := h.userStoreFor(ctx, apimw.GetUserID(ctx), profileID)
-	return store, profileID, ok
+func (h *ItemsHandler) viewerUserStore(ctx context.Context, v ItemViewer) (userstore.UserStore, string, bool) {
+	store, ok := h.userStoreFor(ctx, v.accountID(ctx), v.ProfileID)
+	return store, v.ProfileID, ok
 }
 
 func (h *ItemsHandler) userStoreForRequest(r *http.Request) (userstore.UserStore, string, bool) {
