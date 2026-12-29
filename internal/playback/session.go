@@ -563,6 +563,7 @@ type SessionReplacementRollback struct {
 	previousPositionSequence     int64
 	restoreProgress              bool
 	previousReplacementMethod    PlayMethod
+	replacement                  *replacementReservation
 	previousPlanCommittedAt      time.Time
 }
 
@@ -1639,8 +1640,19 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 				m.mu.Unlock()
 				return ErrTooManyTranscodes
 			}
+			reservation := &replacementReservation{method: method}
+			stillCurrent.replacement = reservation
 			stillCurrent.replacementPlayMethod = method
 			m.mu.Unlock()
+			if err := m.admitShared(ctx, stillCurrent, reservation, limits); err != nil {
+				m.mu.Lock()
+				if stillCurrent.replacement == reservation {
+					stillCurrent.replacement = nil
+					stillCurrent.replacementPlayMethod = ""
+				}
+				m.mu.Unlock()
+				return err
+			}
 			return nil
 		}
 		m.mu.Lock()
@@ -1648,8 +1660,19 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 		streamsNow, transcodesNow := m.localCountsLocked(userID, sessionID)
 		countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == streamsNow && otherTranscodes == transcodesNow
 		if countsStable {
+			reservation := &replacementReservation{method: method}
+			stillCurrent.replacement = reservation
 			stillCurrent.replacementPlayMethod = method
 			m.mu.Unlock()
+			if err := m.admitShared(ctx, stillCurrent, reservation, limits); err != nil {
+				m.mu.Lock()
+				if stillCurrent.replacement == reservation {
+					stillCurrent.replacement = nil
+					stillCurrent.replacementPlayMethod = ""
+				}
+				m.mu.Unlock()
+				return err
+			}
 			return nil
 		}
 		m.mu.Unlock()
@@ -1661,9 +1684,14 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 // after a replacement fails before UpdateStreamState commits its new method.
 func (m *SessionManager) CancelReplacementReservation(sessionID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var reservation *replacementReservation
 	if session := m.sessions[sessionID]; session != nil {
+		reservation, session.replacement = session.replacement, nil
 		session.replacementPlayMethod = ""
+	}
+	m.mu.Unlock()
+	if reservation != nil && reservation.undo != nil {
+		reservation.undo()
 	}
 }
 
@@ -2057,6 +2085,7 @@ func applySessionStreamStateLocked(s *Session, state SessionStreamState) {
 		// unrelated legacy stream updates arriving mid-replan must not release
 		// the slot and let a concurrent admission race past the transcode cap.
 		s.replacementPlayMethod = ""
+		s.replacement = nil
 	}
 }
 
@@ -3088,6 +3117,9 @@ func (m *SessionManager) applyReplacementLocked(
 		previousReplacementMethod:    s.replacementPlayMethod,
 		previousPlanCommittedAt:      s.PlanCommittedAt,
 	}
+	if replacement.StreamState.TranscodeRouteSet {
+		rollback.replacement = s.replacement
+	}
 	if replacement.PositionSeconds != nil {
 		rollback.previousPosition = s.Position
 		rollback.previousPositionAt = s.PositionAt
@@ -3125,13 +3157,13 @@ func (m *SessionManager) applyReplacementLocked(
 // newer session mutation has superseded it.
 func (m *SessionManager) RollbackReplacement(sessionID string, rollback SessionReplacementRollback) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	s, ok := m.sessions[sessionID]
 	if !ok {
+		m.mu.Unlock()
 		return ErrSessionNotFound
 	}
 	if rollback.sessionID != sessionID || rollback.appliedRevision == 0 || s.streamRevision != rollback.appliedRevision {
+		m.mu.Unlock()
 		return ErrSessionReplacementSuperseded
 	}
 	s.MediaFileID = rollback.previousEffectiveMediaFileID
@@ -3154,6 +3186,12 @@ func (m *SessionManager) RollbackReplacement(sessionID string, rollback SessionR
 	s.PlanCommittedAt = rollback.previousPlanCommittedAt
 	s.streamRevision++
 	m.touchSessionLocked(s)
+	m.mu.Unlock()
+	// ApplyReplacement consumed the reservation. When durable publication
+	// fails the handler cancels the transport before rolling the session back.
+	if reservation := rollback.replacement; reservation != nil && reservation.undo != nil {
+		reservation.undo()
+	}
 	return nil
 }
 
