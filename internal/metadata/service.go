@@ -6781,10 +6781,6 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 	seriesID := series.ContentID
 	seasonIDs := make(map[int]string, len(seasons))
 	isCanonicalWrite := strings.EqualFold(canonicalLanguage, language)
-	// Fork-shaped base-text locals: this persist path keeps the fork's
-	// canonical-write gating, so the base language is the canonical one.
-	baseLanguage := canonicalLanguage
-	writesBase := isCanonicalWrite
 	lendsBase := sync.OnceValue(func() bool { return s.lendsBaseText(ctx, seriesID, canonicalLanguage, language) })
 	// Seasons and episodes that two libraries share take their art from the
 	// selector, read under the series' lock, which this write holds until the
@@ -7041,8 +7037,18 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 		}
 		providerSeason := season
 		providerSeason.PosterPath, providerSeason.PosterSourcePath = splitProviderImagePath(season.PosterPath)
-		if existingSeason != nil && isCanonicalWrite {
-			mergedSeason := seasonResultFromModel(existingSeason)
+		baseLanguage := canonicalLanguage
+		writesBase := isCanonicalWrite
+		mergedSeason := seasonResultFromModel(existingSeason)
+		if existingSeason != nil && !isCanonicalWrite {
+			writesBase = writesBaseText(seasonBaseText(&mergedSeason), seasonBaseText(&providerSeason),
+				existingSeason.DefaultMetadataLanguage, language, existingSeason.LockedFields, lendsBase)
+		}
+		if existingSeason != nil && writesBase {
+			baseLanguage = yieldBaseText(storedSeasonBaseText(&mergedSeason), seasonBaseText(&providerSeason), existingSeason.DefaultMetadataLanguage, language, existingSeason.LockedFields,
+				func(title, overview string) bool {
+					return s.keepSeasonText(ctx, existingSeason.ContentID, existingSeason.DefaultMetadataLanguage, title, overview)
+				})
 			MergeSeasonResult(&providerSeason, &mergedSeason, mergeMode)
 			// preserveCachedArtwork sees the raw provider path so a local
 			// file:// source still routes into *_source_path here.
@@ -7633,8 +7639,18 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 			}
 			providerEpisode := ep
 			providerEpisode.StillPath, providerEpisode.StillSourcePath = splitProviderImagePath(ep.StillPath)
-			if existingEpisode != nil && isCanonicalWrite {
-				mergedEpisode := episodeResultFromModel(existingEpisode)
+			baseLanguage := canonicalLanguage
+			writesBase := isCanonicalWrite
+			mergedEpisode := episodeResultFromModel(existingEpisode)
+			if existingEpisode != nil && !isCanonicalWrite {
+				writesBase = writesBaseText(episodeBaseText(&mergedEpisode), episodeBaseText(&providerEpisode),
+					existingEpisode.DefaultMetadataLanguage, language, existingEpisode.LockedFields, lendsBase)
+			}
+			if existingEpisode != nil && writesBase {
+				baseLanguage = yieldBaseText(episodeBaseText(&mergedEpisode), episodeBaseText(&providerEpisode), existingEpisode.DefaultMetadataLanguage, language, existingEpisode.LockedFields,
+					func(title, overview string) bool {
+						return s.keepEpisodeText(ctx, existingEpisode.ContentID, existingEpisode.DefaultMetadataLanguage, title, overview)
+					})
 				MergeEpisodeResult(&providerEpisode, &mergedEpisode, mergeMode)
 				// preserveCachedArtwork sees the raw provider path so a local
 				// file:// source still routes into *_source_path here.
