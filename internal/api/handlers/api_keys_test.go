@@ -196,7 +196,7 @@ func TestV1CreateRejectsV2OnlyScopes(t *testing.T) {
 
 // Account filtering must survive the transport-to-store boundary: the personal
 // service cannot accidentally call the unfiltered administrator delete.
-type personalAPIKeyStore struct {
+type fakePersonalAPIKeyStore struct {
 	fakeAPIKeyStore
 	userID int
 	keyID  int64
@@ -204,17 +204,19 @@ type personalAPIKeyStore struct {
 	after  *auth.APIKeyPageKey
 }
 
-func (s *personalAPIKeyStore) Delete(_ context.Context, id int64, userID int) error {
+func (s *fakePersonalAPIKeyStore) Delete(_ context.Context, id int64, userID int) error {
 	s.keyID, s.userID = id, userID
 	return auth.ErrAPIKeyNotFound
 }
-func (s *personalAPIKeyStore) DeleteByAdmin(context.Context, int64) error { panic("unfiltered delete") }
-func (s *personalAPIKeyStore) ListByUserAdminPage(_ context.Context, userID int, after *auth.APIKeyPageKey, limit int) ([]*models.APIKeyMetadataWithUser, bool, error) {
+func (s *fakePersonalAPIKeyStore) DeleteByAdmin(context.Context, int64) error {
+	panic("unfiltered delete")
+}
+func (s *fakePersonalAPIKeyStore) ListByUserAdminPage(_ context.Context, userID int, after *auth.APIKeyPageKey, limit int) ([]*models.APIKeyMetadataWithUser, bool, error) {
 	s.userID, s.after, s.limit = userID, after, limit
 	return []*models.APIKeyMetadataWithUser{}, false, nil
 }
 func TestPersonalAPIKeyServiceAccountBoundary(t *testing.T) {
-	store := new(personalAPIKeyStore)
+	store := new(fakePersonalAPIKeyStore)
 	handler := NewAPIKeyHandler(store)
 	if err := handler.RevokePersonalAPIKey(t.Context(), 42, "", 7); !errors.Is(err, auth.ErrAPIKeyNotFound) {
 		t.Fatal(err)

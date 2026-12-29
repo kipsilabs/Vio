@@ -212,6 +212,14 @@ func fakeEpisode(n int) handlers.EpisodeView {
 	return ep
 }
 
+func (f *fakeCatalog) ItemUnavailableEpisodes(context.Context, handlers.ItemViewer, string) ([]handlers.EpisodeView, error) {
+	panic("unused")
+}
+
+func (f *fakeCatalog) SeasonRequestTitle(context.Context, handlers.ItemViewer, string) (mediarequests.SeasonRequestTitle, error) {
+	panic("unused")
+}
+
 func (f *fakeCatalog) ItemEpisodes(_ context.Context, _ handlers.ItemViewer, id string) ([]handlers.EpisodeView, error) {
 	if f.err != nil {
 		return nil, f.err

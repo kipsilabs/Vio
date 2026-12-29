@@ -40,14 +40,11 @@ const (
 	// it is restored with (why says which).
 	secretRestored
 	// secretScrubbed tables hold where this server connects to an outside
-	// service and the key or token it presents there, in rows other
-	// restored data refers to. A full restore keeps the backup's rows, but
-	// each takes its address and credentials from the live row with its
-	// key; one the live server does not have (deleted since, or every row
-	// of another deployment's backup) is restored with its credentials
-	// cleared and turned off, until an admin enters them again. A backup's
-	// credentials never reach a service again, nor the live ones the
-	// backup's address.
+	// service and its key there, in rows other restored data refers to. A
+	// full restore keeps the backup's rows but takes address and credentials
+	// from the live row with its key; a row the live server does not have is
+	// restored cleared and turned off. Backup credentials never reach a
+	// service again, nor the live ones the backup's address.
 	secretScrubbed
 )
 

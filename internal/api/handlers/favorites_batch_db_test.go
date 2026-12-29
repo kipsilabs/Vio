@@ -18,11 +18,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/watchsync"
 )
 
-type recordingListDispatcher struct {
+type recordingBatchListDispatcher struct {
 	events []watchsync.LocalListEvent
 }
 
-func (d *recordingListDispatcher) HandleLocalListEvent(_ context.Context, event watchsync.LocalListEvent) error {
+func (d *recordingBatchListDispatcher) HandleLocalListEvent(_ context.Context, event watchsync.LocalListEvent) error {
 	d.events = append(d.events, event)
 	return nil
 }
@@ -38,7 +38,7 @@ func (n *recordingSignalsNotifier) NotifySignalsChanged(_ context.Context, _ int
 type favBatchFixture struct {
 	h             *PersonalDataHandler
 	store         userstore.UserStore
-	dispatcher    *recordingListDispatcher
+	dispatcher    *recordingBatchListDispatcher
 	signals       *recordingSignalsNotifier
 	viewer        PersonalListViewer
 	movieID       string
@@ -118,7 +118,7 @@ func seedFavBatchFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		t.Fatal(err)
 	}
 
-	dispatcher := &recordingListDispatcher{}
+	dispatcher := &recordingBatchListDispatcher{}
 	signals := &recordingSignalsNotifier{}
 	h := NewPersonalDataHandler(provider, catalog.NewItemRepository(pool))
 	h.SetEpisodeRepo(episodes)

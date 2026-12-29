@@ -23,9 +23,9 @@ import (
 
 const joinTestServerID = "4d0b8f7e-58e4-4c3e-9a51-2b2f0b6c1d7a"
 
-// joinEnv is the invitation service and app key sign-in over the shared
+// appCodeJoinEnv is the invitation service and app key sign-in over the shared
 // test database, wired as the server wires them.
-type joinEnv struct {
+type appCodeJoinEnv struct {
 	pool    *pgxpool.Pool
 	svc     *Service
 	signIn  *auth.AppKeySignIn
@@ -35,7 +35,7 @@ type joinEnv struct {
 	seq     atomic.Int64
 }
 
-func newJoinEnv(t *testing.T) *joinEnv {
+func newAppCodeJoinEnv(t *testing.T) *appCodeJoinEnv {
 	t.Helper()
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -46,7 +46,7 @@ func newJoinEnv(t *testing.T) *joinEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	env := &joinEnv{pool: pool, suffix: strconv.FormatInt(time.Now().UnixNano(), 10)}
+	env := &appCodeJoinEnv{pool: pool, suffix: strconv.FormatInt(time.Now().UnixNano(), 10)}
 	if err := pool.QueryRow(t.Context(), `INSERT INTO users (username, email, password_hash, role, enabled)
 		VALUES ($1, $2, 'x', 'admin', true) RETURNING id`, "join-inviter-"+env.suffix, "join-inviter-"+env.suffix+"@example.invalid").Scan(&env.inviter); err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func newJoinEnv(t *testing.T) *joinEnv {
 }
 
 // invite creates a link invitation (no address) and returns its token.
-func (e *joinEnv) invite(t *testing.T, role string) (string, *models.Invitation) {
+func (e *appCodeJoinEnv) invite(t *testing.T, role string) (string, *models.Invitation) {
 	t.Helper()
 	token := fmt.Sprintf("join-%s-%d", e.suffix, e.seq.Add(1))
 	inv, err := e.svc.repo.Create(t.Context(), models.CreateInvitationInput{Role: role, CreateProfile: true, InvitedBy: int64(e.inviter),
@@ -78,13 +78,13 @@ func (e *joinEnv) invite(t *testing.T, role string) (string, *models.Invitation)
 	return token, inv
 }
 
-func (e *joinEnv) name(label string) string {
+func (e *appCodeJoinEnv) name(label string) string {
 	return strings.ToLower(strings.NewReplacer("/", "-", " ", "-").Replace(label)) + "-" + e.suffix
 }
 
 // redeem redeems code with new keys on a fresh challenge. A join enrolls
 // the sent person key, so a successful answer's person_key_id is its ID.
-func (e *joinEnv) redeem(t *testing.T, code string) (*auth.KeySignInResult, error) {
+func (e *appCodeJoinEnv) redeem(t *testing.T, code string) (*auth.KeySignInResult, error) {
 	t.Helper()
 	challenge, _, err := e.signIn.IssueChallenge(t.Context())
 	if err != nil {
@@ -101,7 +101,7 @@ func (e *joinEnv) redeem(t *testing.T, code string) (*auth.KeySignInResult, erro
 	return result, err
 }
 
-func (e *joinEnv) invitationAccepted(t *testing.T, id int64) bool {
+func (e *appCodeJoinEnv) invitationAccepted(t *testing.T, id int64) bool {
 	t.Helper()
 	var accepted bool
 	if err := e.pool.QueryRow(t.Context(), `SELECT accepted_at IS NOT NULL FROM invitations WHERE id = $1`, id).Scan(&accepted); err != nil {
@@ -110,7 +110,7 @@ func (e *joinEnv) invitationAccepted(t *testing.T, id int64) bool {
 	return accepted
 }
 
-func (e *joinEnv) accountExists(t *testing.T, username string) bool {
+func (e *appCodeJoinEnv) accountExists(t *testing.T, username string) bool {
 	t.Helper()
 	var exists bool
 	if err := e.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)`, username).Scan(&exists); err != nil {
@@ -124,7 +124,7 @@ func (e *joinEnv) accountExists(t *testing.T, username string) bool {
 // the device's session. An administrator invitation's keys start active.
 // Until then nothing exists, and the code works once.
 func TestJoinWithAppCodeDB(t *testing.T) {
-	env := newJoinEnv(t)
+	env := newAppCodeJoinEnv(t)
 	ctx := t.Context()
 	for _, role := range []string{models.RoleUser, models.RoleAdmin} {
 		t.Run(role, func(t *testing.T) {
@@ -176,7 +176,7 @@ func TestJoinWithAppCodeDB(t *testing.T) {
 // server with local passwords off (at issue, and at redeem when the setting
 // changed in between).
 func TestJoinWithAppCodeRefusalsDB(t *testing.T) {
-	env := newJoinEnv(t)
+	env := newAppCodeJoinEnv(t)
 	ctx := t.Context()
 	issue := func(t *testing.T, username string) (string, *models.Invitation) {
 		t.Helper()
@@ -256,7 +256,7 @@ func TestJoinWithAppCodeRefusalsDB(t *testing.T) {
 
 // Two apps redeeming one code at once: exactly one gets the account.
 func TestJoinWithAppCodeConcurrentRedeemDB(t *testing.T) {
-	env := newJoinEnv(t)
+	env := newAppCodeJoinEnv(t)
 	token, _ := env.invite(t, models.RoleUser)
 	issued, err := env.svc.IssueAppCode(t.Context(), AppCodeRequest{Token: token, Username: env.name("concurrent")})
 	if err != nil {

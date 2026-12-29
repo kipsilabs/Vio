@@ -122,6 +122,9 @@ type Service struct {
 	order        []string
 	pluginSource PluginProviderSource
 	accounts     *AccountProvisioner
+	// withdrawer withdraws the direct-connection entries of a key session
+	// the app-key switch ended at renewal; nil until SetSessionWithdrawer.
+	withdrawer SessionWithdrawer
 	// recheck re-checks sessions opened through an external provider at
 	// refresh; nil skips it.
 	recheck *ProviderRecheck
@@ -1453,6 +1456,10 @@ type sessionStanding struct {
 // impersonating administrator still holds the role, and a session opened
 // through an external provider passes the provider re-check under its outage
 // policy. Errors follow Refresh's contract.
+// SetSessionWithdrawer wires what runs for a key session that renewal ended
+// because the app-key switch is off (direct-connection entry withdrawal).
+func (s *Service) SetSessionWithdrawer(w SessionWithdrawer) { s.withdrawer = w }
+
 func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*sessionStanding, error) {
 	session, err := s.sessions.GetByID(ctx, sessionID)
 	if err != nil {
@@ -1485,6 +1492,20 @@ func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*
 			return nil, err
 		}
 		return nil, sessionCheckUnavailable("checking impersonator", err)
+	}
+	if session.DeviceKeyID != nil {
+		// A session a key opened lives only while the switch is on. Turning
+		// it off ends these sessions in the same transaction; one a
+		// database written by hand left live is ended here, at its next
+		// renewal, so it neither refreshes on nor returns with the switch.
+		ended, err := endKeySessionIfSwitchOff(ctx, s.sessions.pool, session.ID)
+		if err != nil {
+			return nil, sessionCheckUnavailable("ending a key session with the switch off", err)
+		}
+		if ended {
+			withdrawEndedSessions(ctx, s.withdrawer, session.UserID, []string{session.ID})
+			return nil, ErrSessionRevoked
+		}
 	}
 
 	now := time.Now()
