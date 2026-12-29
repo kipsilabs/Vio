@@ -6433,6 +6433,9 @@ func buildSeasonLocalizationRecord(
 		loc.SeasonContentID = seasonContentID
 		loc.Language = language
 		dropAIText(&loc.Overview, loc.OverviewSource)
+		if loc.Title == fallbackSeasonTitle(season.SeasonNumber) || titleutil.IsNumberedSeasonTitle(loc.Title, season.SeasonNumber) {
+			loc.Title = ""
+		}
 	}
 
 	previousPosterPath := loc.PosterPath
@@ -6481,6 +6484,9 @@ func buildEpisodeLocalizationRecord(
 		loc.EpisodeContentID = episodeContentID
 		loc.Language = language
 		dropAIText(&loc.Overview, loc.OverviewSource)
+		if loc.Title != "" && realStoredText(loc.Title, episode.EpisodeNumber) == "" {
+			loc.Title = ""
+		}
 	}
 
 	mergeScalar(&loc.Title, episode.Title, mergeMode)
