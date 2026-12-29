@@ -2,6 +2,9 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,6 +47,37 @@ var supportedDiceBearAvatarStyles = map[string]struct{}{
 }
 
 type profileAvatarStore interface{ blobstore.Store }
+
+// profileSetPicturePrefixHash names a profile-set picture that is an
+// uploaded avatar, by the SHA-256 of its stored original.
+const profileSetPicturePrefixHash = "sha256:"
+
+// profileAvatarSourceSHA256 is the SHA-256 of a profile's uploaded avatar
+// original, recording nothing: the fork store keeps no hash column writer
+// yet, so the hash is recomputed per read (upstream records it on the row).
+func (h *ProfileHandler) profileAvatarSourceSHA256(ctx context.Context, store userstore.UserStore, profile userstore.Profile) (string, error) {
+	if !userstore.IsUploadedAvatarRef(profile.Avatar) {
+		return "", nil
+	}
+	if profile.AvatarSourceSHA256 != "" {
+		return profile.AvatarSourceSHA256, nil
+	}
+	if h.AvatarStore == nil {
+		return "", errors.New("avatar upload storage is not configured")
+	}
+	key := strings.TrimPrefix(strings.TrimSpace(profile.Avatar), profileAvatarUploadPrefix)
+	rc, _, err := h.AvatarStore.Get(ctx, key)
+	if err != nil {
+		return "", fmt.Errorf("reading avatar of profile %s: %w", profile.ID, err)
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return "", fmt.Errorf("reading avatar of profile %s: %w", profile.ID, err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
 
 func normalizePresetAvatarReference(raw string) (string, error) {
 	value := strings.TrimSpace(raw)

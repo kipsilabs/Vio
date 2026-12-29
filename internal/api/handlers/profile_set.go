@@ -279,7 +279,7 @@ func storedPicture(p *userstore.Profile) (picture string, known bool) {
 		}
 		return profileSetPicturePrefixHash + p.AvatarSourceSHA256, true
 	}
-	if preset, err := normalizePresetAvatarReference(p.ID, p.Avatar); err == nil {
+	if preset, err := normalizePresetAvatarReference(p.Avatar); err == nil {
 		return preset, true
 	}
 	return "", true
@@ -310,7 +310,7 @@ func (h *ProfileHandler) profileSetPicture(ctx context.Context, store userstore.
 		}
 		return profileSetPicturePrefixHash + label, nil
 	}
-	if preset, err := normalizePresetAvatarReference(p.ID, p.Avatar); err == nil {
+	if preset, err := normalizePresetAvatarReference(p.Avatar); err == nil {
 		return preset, nil
 	}
 	// A stored preset this server no longer knows shows no picture.
@@ -397,11 +397,11 @@ func heldPicture(row *userstore.Profile, picture string) (target string, held, a
 		ok := userstore.IsUploadedAvatarRef(row.Avatar) && row.AvatarSourceSHA256 == label
 		return row.Avatar, ok, ok
 	}
-	preset, err := normalizePresetAvatarReference(row.ID, picture)
+	preset, err := normalizePresetAvatarReference(picture)
 	if err != nil {
 		return row.Avatar, false, false
 	}
-	current, _ := normalizePresetAvatarReference(row.ID, row.Avatar)
+	current, _ := normalizePresetAvatarReference(row.Avatar)
 	return preset, current == preset && !userstore.IsUploadedAvatarRef(row.Avatar), true
 }
 
