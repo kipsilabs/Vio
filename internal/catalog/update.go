@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -61,6 +62,10 @@ var ratingColumnSources = []struct{ column, source string }{
 	{columnRatingRTCritic, models.RatingSourceRTCritic},
 	{columnRatingRTAudience, models.RatingSourceRTAudience},
 }
+
+// ErrCustomTagsUnsupported reports custom tags on an item that is not a
+// movie or a series.
+var ErrCustomTagsUnsupported = errors.New("custom tags belong to movies and series")
 
 // MetadataUpdate contains the fields that can be updated on a media item,
 // season, or episode. Nil pointer fields are skipped (not updated).
@@ -193,6 +198,15 @@ func (u *MetadataUpdate) clearedRatingSources() []string {
 
 // UpdateMediaItemMetadata updates specific metadata fields on a media_items row.
 func (s *DetailService) UpdateMediaItemMetadata(ctx context.Context, contentID string, upd *MetadataUpdate) error {
+	if upd.CustomTags != nil {
+		item, err := s.itemRepo.GetByID(ctx, contentID)
+		if err != nil {
+			return err
+		}
+		if item != nil && item.Type != AdminCatalogTypeMovie && item.Type != AdminCatalogTypeSeries {
+			return ErrCustomTagsUnsupported
+		}
+	}
 	relinkWork := false
 	if s.workLinker != nil && upd.Title != nil {
 		item, err := s.itemRepo.GetByID(ctx, contentID)

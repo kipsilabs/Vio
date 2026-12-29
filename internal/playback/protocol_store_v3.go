@@ -399,6 +399,12 @@ type AttemptIdentityV3 struct {
 	ProfileID         string
 	// Stopped reports that the attempt has been stopped (StoppedAt is set).
 	Stopped bool
+	// StopID is the stop id the attempt was stopped under; empty while it is
+	// live. See AttemptRecordV3.StopID.
+	StopID string
+	// ClientFeatures are the attempt's durable client features
+	// (NormalizedRequest.ClientFeatures), which say how its end is answered.
+	ClientFeatures []string
 	// LoginSessionID is the login session that started the attempt, or
 	// empty; see AttemptRecordV3.LoginSessionID.
 	LoginSessionID string

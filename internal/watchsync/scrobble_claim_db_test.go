@@ -8,8 +8,6 @@ import (
 	"github.com/google/uuid"
 )
 
-func (*serviceFakeRepo) partyStore() partyScrobbleStore { return nil }
-
 // Return the connections a pause or resume selected before a different
 // worker claimed the Stop. The writes still go to PostgreSQL.
 type staleScrobbleTargets struct {

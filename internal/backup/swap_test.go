@@ -253,7 +253,11 @@ type fakeLoader struct {
 	applied []int64
 }
 
-func (l fakeLoader) Empty(context.Context, string) (bool, error) { return true, nil }
+func (l fakeLoader) Empty(context.Context, string) (bool, error)       { return true, nil }
+func (l fakeLoader) HasAccounts(context.Context, string) (bool, error) { return false, nil }
+func (l fakeLoader) StrandedAccounts(context.Context, string) ([]string, string, error) {
+	return nil, "", nil
+}
 func (l fakeLoader) UnbindStorage(context.Context, string) error { return nil }
 func (l fakeLoader) ClearUnreadableSettings(context.Context, string, *secret.Cipher) ([]string, error) {
 	return l.ctl.unreadable, nil

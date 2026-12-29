@@ -1,9 +1,15 @@
-import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { V2ProblemError, v2, type V2Body } from "@/api/v2/request";
 import { t } from "@/i18n";
+
+import {
+  createMediaRequestV2,
+  followRequestMediaV2,
+  unfollowRequestMediaV2,
+} from "@/api/v2/requests";
 
 import { useUnavailableEpisodesAvailable } from "./catalogRead";
 import { requestKeys } from "./keys";
@@ -295,6 +301,18 @@ export function useSeasonRequest(
           },
         },
       );
+    },
+  };
+}
+
+function mediaRequestCreateCallbacks(queryClient: ReturnType<typeof useQueryClient>) {
+  return {
+    onSuccess: () => {
+      toast.success(t("web.common.requests.toast.submitted"));
+      invalidateRequestSurfaces(queryClient);
+    },
+    onError: (err: Error) => {
+      toast.error(err instanceof Error ? err.message : t("requests.error.create"));
     },
   };
 }

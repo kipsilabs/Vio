@@ -115,6 +115,14 @@ func TestRemoveObservedTitleKeepsReplacementDB(t *testing.T) {
 // SQLite store keeps it.
 type memoryWatchlist map[string]time.Time
 
+func (m memoryWatchlist) AddToWatchlistAt(_ context.Context, _, mediaItemID string, addedAt time.Time) (bool, error) {
+	if _, ok := m[mediaItemID]; ok {
+		return false, nil
+	}
+	m[mediaItemID] = addedAt
+	return true, nil
+}
+
 func (m memoryWatchlist) AddPromotedWatchlistEntry(_ context.Context, _, mediaItemID string, addedAt time.Time, _ string) (bool, error) {
 	if _, ok := m[mediaItemID]; ok {
 		return false, nil

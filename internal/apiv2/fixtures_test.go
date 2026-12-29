@@ -2789,3 +2789,21 @@ func (fixtureProfileSets) HeldProfileSet(_ context.Context, userID int) (handler
 		HiddenByOwner: []string{"6c9a2f2e-4f3b-4c55-9d43-1f0e2b7a8c11"},
 		EditsToken:    "e1.mFzDq0dX7eTsc3m6SfN0Lw1o2s0kHqgV"}, nil
 }
+
+func appCodeFixtureCases() []fixtureCase {
+	return []fixtureCase{
+		{name: "create_invitation_app_code_ok", operationID: "createInvitationAppCode",
+			scenario: "The invite page starts a join through the Silo app for an invitation with no address: the name is reserved and the app code comes back with the server address the link carries.",
+			method:   http.MethodPost, path: "/api/v2/invitations/app-code", body: `{"token":"invitation-token","username":"sam"}`,
+			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AppCode"},
+		{name: "create_app_code_ok", operationID: "createAppCode",
+			scenario: "Open in Silo from a signed-in browser acting as the household's main profile.",
+			method:   http.MethodPost, path: "/api/v2/auth/app-codes", body: `{}`,
+			headers: mainProfile(adminToken),
+			status:  http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AppCode"},
+		{name: "get_app_key_session_access_ok", operationID: "getAppKeySessionAccess",
+			scenario: "A browser session opened by password: it may list and manage the account's app keys, and signing in again would change nothing.",
+			method:   http.MethodGet, path: "/api/v2/auth/keys/session", headers: bearer(memberToken),
+			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AppKeySessionAccess"},
+	}
+}

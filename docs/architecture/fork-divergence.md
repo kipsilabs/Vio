@@ -102,6 +102,9 @@ land as tracked slices with the same both-paths gate as a sync.
 | `Provider.ForTypes` removal (upstream #6773 refactor) | Fork interface still requires `ForTypes`; test doubles implement it | Remove with the upstream refactor slice when other fork callers are migrated |
 | Collections editor `hidesWatched` caller wiring | Prop exists on `ManualContentsPanel` (default false); the fork editor does not pass it yet | Wire from the profile's saved preference in `CollectionEditor` |
 | Request-season poster URL (`requestMediaSeasonsOf`) | Known gap below: v2 schema has no `poster_url` field | Contract addition, then mapper + clients |
+| Paused-session timeout sweep (`playback_paused_timeout.go`, `playback.paused_session_timeout_minutes`) | Fork planstore can expire a paused attempt (`ExpirePausedAttempt`) but no setting or lifecycle sweep calls it; the restored DB test was deleted rather than ported wholesale | Port setting, sweep and lifecycle wiring as its own slice; restore `playback_paused_timeout_db_test.go` |
+| Watch-together checkpoint history (`checkpointHistory`, `roomOperation.itemFinished`) | Fork finishes items through the stop path (`itemFinishedLocked` → `stopPlaybackOnce`); upstream checkpoint-history semantics are not ported and the restored `history_test.go` was deleted | Port checkpoint history with `itemFinished` semantics; restore the test |
+| Watch-party scrobble starts/stops (`party_start.go`, `partyScrobbleStore`) | Fork watchsync has no party-start scrobble subsystem; the orphan fake method was removed from `scrobble_claim_db_test.go` | Port the party scrobble claim/dispatch slice |
 
 
 ### Known gaps

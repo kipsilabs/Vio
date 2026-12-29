@@ -27,7 +27,16 @@ vi.mock("@/hooks/queries/admin/settings", () => ({
 vi.mock("@/hooks/useSettingsForm", () => ({
   useSettingsForm: () => ({
     getValue: (key: string) => answers[key] ?? "",
+    // The fork wizard's extra Server step reads the fuller form surface.
+    getPersistedValue: (key: string) => answers[key] ?? "",
+    setValue: () => {},
     envVar: () => undefined,
+    loaded: true,
+    isPending: false,
+    isDirty: () => false,
+    dirtyCount: 0,
+    isSaving: false,
+    save: async () => {},
   }),
 }));
 vi.mock("./setup/PlaybackScreen", () => ({
