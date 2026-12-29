@@ -9,6 +9,7 @@ import type { WatchTogetherRoomSnapshot } from "@/lib/watchTogether";
  * carries today and expires with it (24h), so entries are pruned on read.
  */
 export const RECENT_ROOMS_KEY = "silo.watchParty.recentRooms.v1";
+export const RECENT_WINDOW_MS = 30 * 60 * 1000;
 const MAX_RECENT = 8;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CHANGE_EVENT = "silo:watch-party-recent-rooms";
@@ -23,6 +24,8 @@ export interface RecentRoom {
   role: "host" | "guest";
   last_seen_at: string;
   ended?: boolean;
+  left?: boolean;
+  phase?: WatchTogetherRoomSnapshot["phase"];
 }
 
 type RecentRoomIdentity = Pick<RecentRoom, "room_id" | "user_id" | "profile_id">;
@@ -129,4 +132,21 @@ export function useRecentRooms(): RecentRoom[] {
     };
   }, [select]);
   return rooms;
+}
+
+/** The most recent engagement alone can intercept Play. Leaving a room
+ * keeps Rejoin available without reviving an older room in its place. */
+export function activeRecentRoom(userId: number, profileId: string, pendingDecision?: RecentRoom) {
+  const room = readAll().find(
+    (entry) => entry.user_id === userId && entry.profile_id === profileId,
+  );
+  if (
+    !room ||
+    room.ended ||
+    room.left ||
+    (Date.now() - Date.parse(room.last_seen_at) > RECENT_WINDOW_MS &&
+      (pendingDecision?.room_id !== room.room_id || pendingDecision.token !== room.token))
+  )
+    return null;
+  return room;
 }

@@ -176,6 +176,29 @@ export function deviceTimeZone(): string {
   return reportedTimeZone() ?? "UTC";
 }
 
+const MAX_FORMATTERS = 128;
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * A formatter for these options, kept for the next call: building one costs
+ * far more than using it. A formatter keeps the zone it was built in, so one
+ * whose options name none is built in, and kept for, the zone the device is in.
+ */
+export function cachedFormat(
+  locale: string | undefined,
+  options: Intl.DateTimeFormatOptions = {},
+): Intl.DateTimeFormat {
+  const zoned = { ...options, timeZone: options.timeZone ?? reportedTimeZone() };
+  const key = `${locale ?? ""}\0${JSON.stringify(zoned)}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, zoned);
+    if (formatters.size >= MAX_FORMATTERS) formatters.delete(formatters.keys().next().value!);
+    formatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function formatDate(
   value: Date | string | number,
   style: "numeric" | "medium" = "numeric",
