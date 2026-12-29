@@ -263,7 +263,7 @@ func (h *RecommendationsHandler) HandleSimilarUsers(w http.ResponseWriter, r *ht
 
 // HandleTasteProfile handles GET /recommendations/taste-profile.
 func (h *RecommendationsHandler) HandleTasteProfile(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.TasteProfile(r.Context(), apimw.GetUserID(r.Context()), apimw.GetProfileID(r.Context())))
+	writeJSON(w, http.StatusOK, h.TasteProfile(r.Context(), apimw.GetUserID(r.Context()), apimw.GetProfileID(r.Context()), requestAccessFilter(r)))
 }
 
 // HandlePopular handles GET /recommendations/popular?days=30&limit=20.
