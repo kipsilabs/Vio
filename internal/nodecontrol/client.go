@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/httpstream"
+	"github.com/Silo-Server/silo-server/internal/lantls"
 	"github.com/Silo-Server/silo-server/internal/logstream"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
@@ -138,6 +139,34 @@ func sourceTransport() http.RoundTripper {
 	t.MaxIdleConnsPerHost = 64
 	return t
 }
+
+// PinCoreKey makes the client reach the core over TLS that must present the
+// key whose lantls.Pin is pin, on the core URL's host and port whatever its
+// scheme says (lantls.PinnedURL): the API listener answers TLS and plain HTTP
+// on one port. A node paired over a direct address gets the pin with its
+// pairing (SILO_CORE_SPKI_SHA256). Call it during construction.
+func (c *Client) PinCoreKey(pin string) error {
+	pin = strings.TrimSpace(pin)
+	if pin == "" {
+		return nil
+	}
+	coreURL, err := lantls.PinnedURL(c.coreURL)
+	if err != nil {
+		return err
+	}
+	c.coreURL = coreURL
+	for _, client := range []*http.Client{c.http, c.sources} {
+		transport, ok := client.Transport.(*http.Transport)
+		if !ok {
+			return errors.New("core TLS pin: unexpected transport")
+		}
+		transport.TLSClientConfig = lantls.PinnedClientConfig(pin)
+	}
+	return nil
+}
+
+// CoreURL is the URL the client reaches the core at, after any pin.
+func (c *Client) CoreURL() string { return c.coreURL }
 
 // NodeID is the node's id, as its key names it.
 func (c *Client) NodeID() int { return c.nodeID }

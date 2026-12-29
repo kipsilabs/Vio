@@ -172,6 +172,9 @@ import (
 // run or a "silo node" subcommand.
 const nodeBuildOnly = "this silo build runs only as a transcode node: install it with `silo node install`, or set MODE=transcode"
 
+// serverModeProxy is MODE for a proxy node.
+const serverModeProxy = "proxy"
+
 // resolveNodeIdentity returns a stable node identifier used by the
 // heartbeat writer, reconciler, and shutdown cleanup. Resolution order:
 // SILO_NODE_NAME > NODE_NAME > os.Hostname().
@@ -895,6 +898,24 @@ func main() {
 		"etag", contractETag)
 
 	serving := !*migrateOnly && !*migrateStatus && *migrateDownTo < 0
+	// After transcodeNodeMode, which loads .env: it can set GOGC and
+	// GOMEMLIMIT, for a migration too. A transcode node branches before the
+	// bootstrap: it takes its configuration from the core.
+	transcodeNode := transcodeNodeMode(*envFile) && serving
+	procmem.Configure()
+	if transcodeNode {
+		runTranscodeNode()
+		return
+	}
+	if nodebuild.Node {
+		log.Fatal(nodeBuildOnly)
+	}
+	// A proxy branches before the bootstrap too: it works from its node key
+	// and the core URL alone, and never opens a database or Redis.
+	if serving && proxyNodeMode() {
+		runProxyNode()
+		return
+	}
 	startupDone := procmem.BeginStartup()
 
 	// Step 1: Bootstrap from .env
