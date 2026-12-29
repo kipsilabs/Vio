@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -29,7 +30,9 @@ type QueryBuilder struct {
 	libraryIDs  []int
 	mediaScope  string
 	// titleNotNull records that the relation behind alias is media_items,
-	// whose title and sort_title are NOT NULL, so its title key never is.
+	// whose title and sort_title are NOT NULL, so its title key never is;
+	// nor is its created_at, so an added_at continuation without a join reads
+	// (type, created_at) from its cursor onward.
 	titleNotNull bool
 	// requireUserHistoryCTE is set when an emitted clause references the
 	// per-user history aggregate (audit 2026-05-01 §3.1 Pattern B). The
@@ -42,6 +45,11 @@ type QueryBuilder struct {
 	perRowCompletion bool
 	// inlineRulePredicates is set by WithInlineRulePredicates.
 	inlineRulePredicates bool
+	// listedTitles is set by WithListedTitles.
+	listedTitles bool
+	// readsFilesOnce is set while building a group whose file rules
+	// WithListedTitles changes.
+	readsFilesOnce bool
 }
 
 type QuerySortPlan struct {
@@ -86,6 +94,15 @@ func (qb *QueryBuilder) WithInlineRulePredicates() *QueryBuilder {
 	return qb
 }
 
+// WithListedTitles is for a query that reads only listed titles
+// (listingMatches). It renders the file rules the list was made from so that
+// PostgreSQL reads each rule's files once. In their correlated form it can read
+// every file in a language again for each title.
+func (qb *QueryBuilder) WithListedTitles() *QueryBuilder {
+	qb.listedTitles = true
+	return qb
+}
+
 func (qb *QueryBuilder) WithMediaScope(scope string) *QueryBuilder {
 	qb.mediaScope = strings.TrimSpace(scope)
 	return qb
@@ -124,8 +141,11 @@ func (qb *QueryBuilder) Build(input any) (string, []any, error) {
 	perRow := qb.perRowCompletion
 	defer func() { qb.perRowCompletion = perRow }()
 	anyGroup := normalized.Match == "any" && len(normalized.Groups) > 1
+	listed := slices.IndexFunc(normalized.Groups, QueryGroup.isSplit)
+	defer func() { qb.readsFilesOnce = false }()
 	var groupClauses []string
-	for _, group := range normalized.Groups {
+	for i, group := range normalized.Groups {
+		qb.readsFilesOnce = qb.listedTitles && (normalized.Match == "any" || i == listed)
 		qb.perRowCompletion = perRow || anyGroup || (group.Match == "any" && len(group.Rules) > 1)
 		clause, err := qb.buildGroup(group)
 		if err != nil {
@@ -263,14 +283,6 @@ func UserHistoryCTESQL(argIdx int) string {
 )`, argIdx, argIdx+1, argIdx, argIdx+1, argIdx, argIdx+1, EbookFinishedProgressThresholdSQL, argIdx, argIdx+1)
 }
 
-func (qb *QueryBuilder) BuildSortClause(sortConfig QuerySort) (string, []any, error) {
-	plan, err := qb.BuildSortPlan(sortConfig)
-	if err != nil {
-		return "", nil, err
-	}
-	return plan.OrderBy, plan.Args, nil
-}
-
 func (qb *QueryBuilder) BuildSortPlan(sortConfig QuerySort) (result QuerySortPlan, err error) {
 	qb.cursorTerms = nil
 	defer func() {
@@ -310,10 +322,13 @@ func (qb *QueryBuilder) BuildSortPlan(sortConfig QuerySort) (result QuerySortPla
 		plan.OrderBy = qb.orderByExpr(qb.releaseDateSortExpr(), dir, true, titleExpr)
 		return plan, nil
 	case "added_at":
-		expr, joins, args, nullsLast := qb.addedAtSortPlan()
+		expr, joins, args, nullsLast, notNull := qb.addedAtSortPlan()
 		plan.Joins = joins
 		plan.Args = args
 		plan.OrderBy = qb.orderByExpr(expr, dir, nullsLast, titleExpr)
+		// Without a join the key is media_items.created_at, which is never
+		// NULL either.
+		qb.cursorTerms[0].notNull = notNull || (qb.titleNotNull && len(joins) == 0)
 		return plan, nil
 	case "content_rating":
 		rankExpr := qb.contentRatingRankExpr()
@@ -498,13 +513,13 @@ func (qb *QueryBuilder) buildRule(rule QueryRule) (string, error) {
 		if !isEpisodeCatalogScope(qb.mediaScope) {
 			return "FALSE", nil //nolint:goconst // Keep the SQL predicate literal beside the scope guard.
 		}
-		match, err := qb.buildTextRuleClause("show_title.title", rule)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM media_items show_title WHERE show_title.content_id = %s.episode_series_id AND %s)", qb.alias, match), nil
+		// The episode relation joins the parent series, so its title is a
+		// projected column.
+		return qb.buildTextRuleClause(qb.alias+".episode_series_title", rule)
 	case ruleFieldDecade:
 		return qb.buildDecadeClause(rule)
+	case ruleFieldKeyword:
+		return qb.buildKeywordClause(queryColumnSQL(qb.alias, def.columnSQL), rule)
 	case querySortRuntime, querySortRatingTMDb, querySortRatingRTCritic, querySortRatingRTAudience:
 		return qb.buildNumericRuleClause(queryColumnSQL(qb.alias, def.columnSQL), rule)
 	case "resolution":
@@ -716,6 +731,22 @@ func (qb *QueryBuilder) buildDolbyVisionClause(rule QueryRule) (string, error) {
 	}
 	scopeClause := qb.mediaFileLibraryScopeClause("mf")
 
+	return qb.hasFile(rule.Op, scopeClause, dolbyVisionPredicate("mf", value, qb.inlineRulePredicates)), nil
+}
+
+// hasFile tests whether the title has a present file that passes scopeClause
+// and predicate, for a rule with op. A negated rule keeps the correlated form:
+// NOT IN is not true where a file has no episode.
+func (qb *QueryBuilder) hasFile(op, scopeClause, predicate string) string {
+	if qb.readsFilesOnce && op != "is_not" {
+		return fmt.Sprintf(`%s.content_id IN (
+		SELECT %s
+		FROM media_files mf
+		WHERE mf.missing_since IS NULL
+		  AND %s
+		  AND %s
+	)`, qb.alias, qb.mediaFileGroupExpr("mf"), scopeClause, predicate)
+	}
 	return fmt.Sprintf(`EXISTS (
 		SELECT 1
 		FROM media_files mf
@@ -723,7 +754,7 @@ func (qb *QueryBuilder) buildDolbyVisionClause(rule QueryRule) (string, error) {
 		  AND mf.missing_since IS NULL
 		  AND %s
 		  AND %s
-	)`, qb.mediaFileJoinCondition("mf"), scopeClause, dolbyVisionPredicate("mf", value, qb.inlineRulePredicates)), nil
+	)`, qb.mediaFileJoinCondition("mf"), scopeClause, predicate)
 }
 
 // Keep the predicates in sync with their expression and partial indexes.
@@ -800,14 +831,7 @@ func (qb *QueryBuilder) buildAudioLanguageClause(rule QueryRule) (string, error)
 	// ARRAY[...] uses the GIN index and avoids per-row JSONB unnest
 	// (audit 2026-05-01 §2.5b).
 	qb.args = append(qb.args, strings.ToLower(value))
-	clause := fmt.Sprintf(`EXISTS (
-		SELECT 1
-		FROM media_files mf
-		WHERE %s
-		  AND mf.missing_since IS NULL
-		  AND %s
-		  AND mf.audio_language_codes @> ARRAY[$%d]::text[]
-	)`, qb.mediaFileJoinCondition("mf"), scopeClause, qb.argIdx)
+	clause := qb.hasFile(rule.Op, scopeClause, fmt.Sprintf("mf.audio_language_codes @> ARRAY[$%d]::text[]", qb.argIdx))
 	qb.argIdx++
 	if rule.Op == "is_not" {
 		return "NOT (" + clause + ")", nil
@@ -821,14 +845,7 @@ func (qb *QueryBuilder) buildSubtitleLanguageClause(rule QueryRule) (string, err
 		return "", fmt.Errorf("subtitle_language requires a string value")
 	}
 	scopeClause := qb.mediaFileLibraryScopeClause("mf")
-	clause := fmt.Sprintf(`EXISTS (
-		SELECT 1
-		FROM media_files mf
-		WHERE %s
-		  AND mf.missing_since IS NULL
-		  AND %s
-		  AND %s
-	)`, qb.mediaFileJoinCondition("mf"), scopeClause, qb.subtitleLanguagePredicate("mf", value))
+	clause := qb.hasFile(rule.Op, scopeClause, qb.subtitleLanguagePredicate("mf", value))
 	if rule.Op == "is_not" {
 		return "NOT (" + clause + ")", nil
 	}
@@ -865,22 +882,7 @@ func (qb *QueryBuilder) buildSameFileTechnicalClause(group QueryGroup) (string, 
 		return "", nil, nil
 	}
 
-	whereParts := []string{
-		qb.mediaFileJoinCondition("mf"),
-		"mf.missing_since IS NULL",
-	}
-	if len(qb.libraryIDs) > 0 {
-		placeholders, args := qb.consumeIntArgs(qb.libraryIDs)
-		qb.args = append(qb.args, args...)
-		whereParts = append(whereParts, fmt.Sprintf("mf.media_folder_id IN (%s)", strings.Join(placeholders, ", ")))
-	}
-	whereParts = append(whereParts, predicates...)
-
-	return fmt.Sprintf(`EXISTS (
-		SELECT 1
-		FROM media_files mf
-		WHERE %s
-	)`, strings.Join(whereParts, "\n\t\t  AND ")), consumed, nil
+	return qb.hasFile("is", qb.mediaFileLibraryScopeClause("mf"), strings.Join(predicates, "\n\t\t  AND ")), consumed, nil
 }
 
 func (qb *QueryBuilder) buildTechnicalMediaFilePredicate(rule QueryRule, alias string) (string, error) {
@@ -1265,37 +1267,51 @@ func (qb *QueryBuilder) buildNumericRuleClause(column string, rule QueryRule) (s
 	}
 }
 
-// buildTextRuleClause matches text case-insensitively, whole or in part.
-// The partial operators escape LIKE wildcards, so "100%" matches literally.
+// buildTextRuleClause renders a text rule on column and binds its argument.
 func (qb *QueryBuilder) buildTextRuleClause(column string, rule QueryRule) (string, error) {
+	clause, arg, err := textRuleClause(column, rule, qb.argIdx)
+	if err != nil {
+		return "", err
+	}
+	qb.args = append(qb.args, arg)
+	qb.argIdx++
+	return clause, nil
+}
+
+// textRuleClause matches text case-insensitively, whole or in part, binding
+// the rule's one argument at $argIdx; the caller appends the returned argument
+// at that position. The partial operators escape LIKE wildcards, so "100%"
+// matches literally. Every path that renders a title rule uses it, so the
+// paths cannot disagree on trimming, case or escaping.
+func textRuleClause(column string, rule QueryRule, argIdx int) (string, any, error) {
 	value, ok := rule.Value.(string)
 	if !ok {
-		return "", fmt.Errorf("%s requires a string value", rule.Field)
+		return "", nil, fmt.Errorf("%s requires a string value", rule.Field)
 	}
 	value = strings.TrimSpace(value)
 	escaped := pathscope.EscapeLike(value)
 	var clause string
+	var arg any
 	switch rule.Op {
 	case "is", "is_not":
-		qb.args = append(qb.args, value)
-		clause = fmt.Sprintf("LOWER(BTRIM(%s)) = LOWER($%d)", column, qb.argIdx)
+		arg = value
+		clause = fmt.Sprintf("LOWER(BTRIM(%s)) = LOWER($%d)", column, argIdx)
 	case "contains", ruleOpNotContains:
-		qb.args = append(qb.args, "%"+escaped+"%")
-		clause = fmt.Sprintf(`%s ILIKE $%d ESCAPE '\'`, column, qb.argIdx)
+		arg = "%" + escaped + "%"
+		clause = fmt.Sprintf(`%s ILIKE $%d ESCAPE '\'`, column, argIdx)
 	case ruleOpBeginsWith:
-		qb.args = append(qb.args, escaped+"%")
-		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, qb.argIdx)
+		arg = escaped + "%"
+		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, argIdx)
 	case ruleOpEndsWith:
-		qb.args = append(qb.args, "%"+escaped)
-		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, qb.argIdx)
+		arg = "%" + escaped
+		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, argIdx)
 	default:
-		return "", fmt.Errorf("unsupported operator %q for %s", rule.Op, rule.Field)
+		return "", nil, fmt.Errorf("unsupported operator %q for %s", rule.Op, rule.Field)
 	}
-	qb.argIdx++
 	if rule.Op == "is_not" || rule.Op == ruleOpNotContains {
-		return "NOT (" + clause + ")", nil
+		return "NOT (" + clause + ")", arg, nil
 	}
-	return clause, nil
+	return clause, arg, nil
 }
 
 // buildDecadeClause matches a year within the decade the value starts
@@ -1466,8 +1482,7 @@ func (qb *QueryBuilder) ebookLeafCompletionSQL(contentExpr string, base int) str
 // (ListBySeriesIDs / ListBySeasonIDs) so this verdict agrees with item
 // user-data. That set is "episodes with at least one library link", expressed by
 // episodeAvailabilityPredicate (internal/catalog/episode_repo.go) — embedded
-// verbatim here — with alias layout rows excluded, matching the canonical
-// episode lists. If either predicate changes, this rollup must change with it.
+// verbatim here. If that predicate changes, this rollup must change with it.
 //
 // A row is complete only when at least one available child exists and no
 // available child is incomplete, matching allEpisodesCompleted's false-on-empty
@@ -1480,17 +1495,15 @@ func (qb *QueryBuilder) episodeRollupCompletionSQL(linkColumn, alias string, bas
 			FROM episodes
 			WHERE episodes.%[1]s = %[2]s.content_id
 			  AND %[3]s
-			  AND %[4]s
 		)
 		AND NOT EXISTS (
 			SELECT 1
 			FROM episodes
 			WHERE episodes.%[1]s = %[2]s.content_id
 			  AND %[3]s
-			  AND %[4]s
-			  AND NOT %[5]s
+			  AND NOT %[4]s
 		)
-	)`, linkColumn, alias, episodeAliasExclusionPredicate, episodeAvailabilityPredicate, leaf)
+	)`, linkColumn, alias, episodeAvailabilityPredicate, leaf)
 }
 
 // lastWatchedExpr returns the SQL expression the executor binds to the
@@ -1587,9 +1600,17 @@ func (qb *QueryBuilder) orderByExpr(expr, dir string, nullsLast bool, titleExpr 
 	return clause
 }
 
-func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
+// addedAtSortPlan returns the date-added sort expression, its joins and
+// arguments, whether NULLs sort last, and notNull: whether the expression can
+// never be NULL. Only the two single-library branches are notNull: they inner
+// join the library's membership row, and first_seen_at is NOT NULL on both
+// episode_libraries (migrations/sql/092_episode_libraries.sql) and
+// media_item_libraries (migrations/sql/001_schema.sql). The no-library branch
+// keeps today's seek; the multi-library branches read a LEFT JOINed MIN, which
+// can be NULL. The cursor seek bounds a leading notNull term.
+func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool, bool) {
 	if len(qb.libraryIDs) == 0 {
-		return fmt.Sprintf("%s.created_at", qb.alias), nil, nil, false
+		return qb.alias + ".created_at", nil, nil, false, false
 	}
 
 	placeholders, args := qb.consumeIntArgs(qb.libraryIDs)
@@ -1600,7 +1621,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 				qb.alias,
 				placeholders[0],
 			)
-			return "sort_added.first_seen_at", []string{joinSQL}, args, false
+			return "sort_added.first_seen_at", []string{joinSQL}, args, false, true
 		}
 
 		joinSQL := fmt.Sprintf(
@@ -1613,7 +1634,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 			strings.Join(placeholders, ", "),
 			qb.alias,
 		)
-		return "sort_added.added_at", []string{joinSQL}, args, true
+		return "sort_added.added_at", []string{joinSQL}, args, true, false
 	}
 
 	if len(qb.libraryIDs) == 1 {
@@ -1628,7 +1649,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 			qb.libraryContentExpr(),
 			placeholders[0],
 		)
-		return "sort_added.first_seen_at", []string{joinSQL}, args, false
+		return "sort_added.first_seen_at", []string{joinSQL}, args, false, true
 	}
 
 	joinSQL := fmt.Sprintf(
@@ -1641,7 +1662,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 		strings.Join(placeholders, ", "),
 		qb.libraryContentExpr(),
 	)
-	return "sort_added.added_at", []string{joinSQL}, args, true
+	return "sort_added.added_at", []string{joinSQL}, args, true, false
 }
 
 // contentRatingRankExpr sorts by the stored minimum age, so ratings from
@@ -2029,6 +2050,26 @@ func (qb *QueryBuilder) lastAirDateSortPlan() (string, []string) {
 	return expr, nil // denormalized column — no JOIN required
 }
 
+// buildKeywordClause matches one of a title's keywords whole, the way a
+// title "is" rule compares text: a title matches "is anime" whether its
+// metadata wrote "anime" or "Anime". The keywords GIN index serves only exact
+// containment, so this reads each candidate's keywords; the rule's other
+// conditions and the library scope bound the candidates. is_not also matches
+// a title with no keywords.
+func (qb *QueryBuilder) buildKeywordClause(column string, rule QueryRule) (string, error) {
+	match, arg, err := textRuleClause("keyword", QueryRule{Field: rule.Field, Op: "is", Value: rule.Value}, qb.argIdx)
+	if err != nil {
+		return "", err
+	}
+	qb.args = append(qb.args, arg)
+	qb.argIdx++
+	clause := fmt.Sprintf("EXISTS (SELECT 1 FROM unnest(%s) AS keyword WHERE %s)", column, match)
+	if rule.Op == "is_not" {
+		return "NOT " + clause, nil
+	}
+	return clause, nil
+}
+
 func (qb *QueryBuilder) buildEqualityClause(column string, isArray bool, value any, negate bool) string {
 	qb.args = append(qb.args, value)
 	if isArray {
@@ -2099,27 +2140,31 @@ var postgresMinTimestamp = time.Date(-4713, time.November, 24, 0, 0, 0, 0, time.
 // check; in every unit it reaches far past 4714 BC.
 const maxSpanAmount = 100_000_000
 
+// errInvalidDuration names the accepted form without repeating the rejected
+// value, since validation errors reach API responses.
+var errInvalidDuration = errors.New("duration must be a positive whole number followed by h, d, w, m, or y, such as 30d")
+
 func parseDurationSpec(s string) (relativeDuration, error) {
 	normalized := strings.ToLower(strings.TrimSpace(s))
 	if len(normalized) < 2 {
-		return relativeDuration{}, fmt.Errorf("invalid duration: %q", s)
+		return relativeDuration{}, errInvalidDuration
 	}
 
 	value := strings.TrimSpace(normalized[:len(normalized)-1])
 	unit := normalized[len(normalized)-1]
 	amount, err := strconv.Atoi(value)
 	if err != nil || amount <= 0 {
-		return relativeDuration{}, fmt.Errorf("invalid duration: %q", s)
+		return relativeDuration{}, errInvalidDuration
 	}
 
 	switch unit {
 	case 'h', 'd', 'w', 'm', 'y':
 	default:
-		return relativeDuration{}, fmt.Errorf("unsupported duration unit %q", unit)
+		return relativeDuration{}, errInvalidDuration
 	}
 	spec := relativeDuration{amount: amount, unit: unit}
 	if amount > maxSpanAmount || spec.cutoffTime(time.Now().UTC()).Before(postgresMinTimestamp) {
-		return relativeDuration{}, fmt.Errorf("invalid duration: %q", s)
+		return relativeDuration{}, errInvalidDuration
 	}
 	return spec, nil
 }

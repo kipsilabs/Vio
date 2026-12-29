@@ -159,6 +159,8 @@ func (c *queryCache[V]) fill(ctx context.Context, key string, load func(context.
 	return v, nil
 }
 
+// update stores what change makes of key's value, or of the zero value when key
+// has no fresh one.
 func (c *queryCache[V]) update(key string, change func(V) V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
