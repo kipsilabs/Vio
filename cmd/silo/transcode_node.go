@@ -214,6 +214,7 @@ func runTranscodeNode() {
 	defer func() { _ = opener.Close() }()
 
 	tracker := nodesessions.NewLocalTracker()
+	tracker.SetIdentity(remote.NodeURL(), remote.NodeName())
 	streamTelemetry := newNodeStreamTelemetry(nodeName)
 
 	srv := transcodenode.NewServer(remote, tracker)
@@ -245,7 +246,7 @@ func runTranscodeNode() {
 		telemetrySweep = streamTelemetry.Sweep
 	}
 	reporter := nodecontrol.NewReporter(client, func() []nodesessions.SessionInfo {
-		return srv.WithStreamEnds(tracker.Snapshot())
+		return tracker.Snapshot()
 	}, telemetrySweep)
 	reporting := make(chan struct{})
 	go func() {

@@ -319,6 +319,18 @@ const TranscodeStartReadyMaxDuration = time.Duration(playback.MaxAutoTranscodeSt
 // completion while the old-config process is still live.
 const progressiveRemuxShutdownTimeout = 10 * time.Second
 
+// serverConfigSource is the node's configuration source: *nodeconfig.Watcher
+// for a process that reads the database, and *nodeconfig.Remote for a
+// standalone node that reads the core.
+type serverConfigSource interface {
+	Config() *config.Config
+	ForceReload(ctx context.Context) error
+	NodeDrainRequested() bool
+	OnNodeDrainChange(fn func(requested bool))
+	NodeRowID() (int, bool)
+	NodeRegisteredURL() (string, bool)
+}
+
 type sessionTracker interface {
 	Track(context.Context, nodesessions.SessionInfo)
 	Remove(context.Context, string)
@@ -336,7 +348,7 @@ type progressiveRemuxRequest struct {
 
 // Server is the HTTP handler for transcode mode.
 type Server struct {
-	watcher           *nodeconfig.Watcher
+	watcher           serverConfigSource
 	streamDeny        *playback.StreamDeny
 	nodeRowID         func() (int, bool)
 	registeredNodeURL func() (string, bool)
@@ -817,11 +829,7 @@ func playbackHWAccel(value string) bool {
 	}
 }
 
-func NewServer(watcher *nodeconfig.Watcher, tracker *nodesessions.Tracker) *Server {
-	var trackerImpl sessionTracker
-	if tracker != nil {
-		trackerImpl = tracker
-	}
+func NewServer(watcher serverConfigSource, tracker sessionTracker) *Server {
 	transcodeDir := config.DefaultTranscodeDir
 	artifactDir := ""
 	if watcher != nil {
@@ -838,7 +846,7 @@ func NewServer(watcher *nodeconfig.Watcher, tracker *nodesessions.Tracker) *Serv
 	}
 	s := &Server{
 		watcher:                   watcher,
-		tracker:                   trackerImpl,
+		tracker:                   tracker,
 		transcodeDir:              transcodeDir,
 		artifactRoot:              artifactRoot,
 		artifactProber:            downloadstorage.NewProber(0),

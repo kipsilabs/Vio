@@ -16,6 +16,34 @@ import (
 type LocalTracker struct {
 	mu       sync.Mutex
 	sessions map[string]SessionInfo
+	// identity is the node's registered URL and name, stamped onto the
+	// session records the server builds from this tracker. The core also
+	// knows both from the node's key; a standalone node sets them from its
+	// declaration.
+	identityURL  string
+	identityName string
+}
+
+// SetIdentity records the registered URL and name the server stamps onto
+// session records. Call it during construction, before the server serves.
+func (tr *LocalTracker) SetIdentity(url, name string) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.identityURL, tr.identityName = url, name
+}
+
+// NodeURL returns the registered URL set by SetIdentity.
+func (tr *LocalTracker) NodeURL() string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.identityURL
+}
+
+// NodeName returns the name set by SetIdentity.
+func (tr *LocalTracker) NodeName() string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.identityName
 }
 
 // NewLocalTracker returns an empty tracker.

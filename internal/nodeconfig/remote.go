@@ -347,6 +347,14 @@ func (r *Remote) NodeRowID() (int, bool) {
 }
 
 // NodeName returns the node's registered name.
+// NodeRegisteredURL is the URL this node declared to the core: the remote
+// node's registered URL, which a watcher-based node reads from its
+// stream_nodes row.
+func (r *Remote) NodeRegisteredURL() (string, bool) {
+	url := r.NodeURL()
+	return url, url != ""
+}
+
 func (r *Remote) NodeName() string {
 	if doc := r.document(); doc != nil {
 		return doc.Node.Name

@@ -1470,7 +1470,7 @@ func main() {
 			// SIGTERM drains the node before it shuts down, and every drain
 			// change is announced so placement reacts before the next sweep.
 			srv.SetDrainAnnouncer(nodeDrainAnnouncer(appCtx, eventBus, watcher))
-			standaloneHooks.drain = newTranscodeNodeDrain(srv)
+			standaloneHooks.drain = newTranscodeNodeDrain(srv, nil)
 			handler = srv.Handler()
 			shutdownStandalone = srv.Shutdown
 		}

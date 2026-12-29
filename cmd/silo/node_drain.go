@@ -24,21 +24,31 @@ const nodeDrainTimeoutEnv = "SILO_NODE_DRAIN_TIMEOUT"
 const defaultNodeDrainTimeout = 10 * time.Minute
 
 // nodeDrain is how startStandaloneServer drains a transcode node on SIGTERM.
+// nodeDrainKeyCheckInterval is how often a SIGTERM drain asks whether the
+// core still accepts this node's key.
+const nodeDrainKeyCheckInterval = time.Second
+
 type nodeDrain struct {
 	timeout    time.Duration
 	begin      func()
 	wait       func(context.Context) error
 	activeJobs func() int
+	// keyRejected reports whether the main server refuses this node's key;
+	// a drain ends early when it does, because the node's sessions can then
+	// neither be served nor stopped. Nil means never rejected (an embedded
+	// node, whose key the core knows).
+	keyRejected func() bool
 }
 
 // newTranscodeNodeDrain drains srv on SIGTERM for up to the configured
-// timeout, or not at all when it is 0.
-func newTranscodeNodeDrain(srv *transcodenode.Server) *nodeDrain {
+// timeout, or not at all when it is 0. keyRejected ends the wait early; see
+// nodeDrain.keyRejected.
+func newTranscodeNodeDrain(srv *transcodenode.Server, keyRejected func() bool) *nodeDrain {
 	timeout := nodeDrainTimeout(os.Getenv(nodeDrainTimeoutEnv))
 	if timeout <= 0 {
 		return nil
 	}
-	return &nodeDrain{timeout: timeout, begin: srv.BeginShutdownDrain, wait: srv.WaitDrained, activeJobs: srv.ActiveJobs}
+	return &nodeDrain{timeout: timeout, begin: srv.BeginShutdownDrain, wait: srv.WaitDrained, activeJobs: srv.ActiveJobs, keyRejected: keyRejected}
 }
 
 // nodeDrainTimeout parses SILO_NODE_DRAIN_TIMEOUT
@@ -58,6 +68,10 @@ func nodeDrainTimeout(value string) time.Duration {
 // its sessions and answering health checks.
 func (d *nodeDrain) run(sigCh <-chan os.Signal) {
 	d.begin()
+	if d.rejected() {
+		d.stopUnreachable()
+		return
+	}
 	slog.Info("draining before shutdown: taking no new work while active sessions finish",
 		"timeout", d.timeout, "active_jobs", d.activeJobs())
 
@@ -66,16 +80,41 @@ func (d *nodeDrain) run(sigCh <-chan os.Signal) {
 	started := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- d.wait(ctx) }()
-	select {
-	case sig := <-sigCh:
-		slog.Warn("second signal: stopping without waiting for the drain", "signal", sig, "active_jobs", d.activeJobs())
-	case err := <-done:
-		if err != nil {
-			slog.Warn("drain timed out; stopping the remaining work", "timeout", d.timeout, "active_jobs", d.activeJobs())
-			return
-		}
-		slog.Info("drained: no work left", "waited", time.Since(started).Round(time.Millisecond))
+	var keyCheck <-chan time.Time
+	if d.keyRejected != nil {
+		ticker := time.NewTicker(nodeDrainKeyCheckInterval)
+		defer ticker.Stop()
+		keyCheck = ticker.C
 	}
+	for {
+		select {
+		case sig := <-sigCh:
+			slog.Warn("second signal: stopping without waiting for the drain", "signal", sig, "active_jobs", d.activeJobs())
+			return
+		case err := <-done:
+			if err != nil {
+				slog.Warn("drain timed out; stopping the remaining work", "timeout", d.timeout, "active_jobs", d.activeJobs())
+				return
+			}
+			slog.Info("drained: no work left", "waited", time.Since(started).Round(time.Millisecond))
+			return
+		case <-keyCheck:
+			if d.rejected() {
+				d.stopUnreachable()
+				return
+			}
+		}
+	}
+}
+
+func (d *nodeDrain) rejected() bool {
+	return d.keyRejected != nil && d.keyRejected()
+}
+
+// stopUnreachable logs why the drain ends without waiting for active work.
+func (d *nodeDrain) stopUnreachable() {
+	slog.Warn("the main server no longer accepts this node's key, so its sessions cannot be served or stopped; shutting down without waiting",
+		"active_jobs", d.activeJobs())
 }
 
 // nodeDrainAnnouncer publishes this node's drain changes, so every API server

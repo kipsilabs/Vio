@@ -72,6 +72,13 @@ func (s *Server) SetKeyRejected(rejected func() bool) {
 	s.keyRejected = rejected
 }
 
+// SetNodeKey installs the key this node verifies core-signed requests with
+// (relay_auth.go). Call it during construction. An embedded node derives
+// the same key from its configuration and needs no setter.
+func (s *Server) SetNodeKey(key string) {
+	s.nodeKey = key
+}
+
 // SetPairingState records the state the node's last address report returned,
 // which health carries as pairing until the core puts the node in service
 // ("ok") or confirms its pairing.
