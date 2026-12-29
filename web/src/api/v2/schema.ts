@@ -9515,6 +9515,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/capabilities/direct-connections": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Discover whether this server offers direct connections to the calling client, and the values its engine needs. */
+    get: operations["getDirectConnectionsCapability"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/capabilities/downloads": {
     parameters: {
       query?: never;
@@ -10879,6 +10896,78 @@ export interface paths {
     put?: never;
     /** Consume a local upload session and ingest its diagnostics report without durable receipt replay. */
     post: operations["completeDiagnosticsUpload"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/direct-connections/enrollment": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Enroll the calling device's engine, or renew its enrollment, and return the ticket for the coordination operations. Needs a login session; an API key or a View as user session is refused.
+     * @description Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means another device holds the node key; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off.
+     */
+    post: operations["enrollDirectConnectionDevice"];
+    /** Withdraw the calling device's enrollment. Withdrawing a device that is not enrolled succeeds. */
+    delete: operations["withdrawDirectConnectionDevice"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/direct-connections/netmap": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read the hosts this device can reach, holding the call while the netmap is unchanged. Authenticated by the enrollment ticket. */
+    get: operations["getDirectConnectionNetmap"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/direct-connections/registration": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Publish the calling engine's discovery key, endpoints and confirmations. Authenticated by the enrollment ticket. */
+    post: operations["registerDirectConnectionPeer"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/direct-connections/signal": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Open the calling engine's signaling stream. Authenticated by the enrollment ticket; the stream carries DERP frames as binary messages. */
+    get: operations["connectDirectConnectionSignal"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -36225,6 +36314,65 @@ export interface components {
        */
       manifest: string;
     };
+    DirectConnectionConfirmation: {
+      /** @description That node's discovery key at the pong */
+      disco_key: string;
+      /** @description The unicast UDP source of the pong, as host:port; not validated as a URI */
+      endpoint: string;
+      /** @description The node whose direct pong was received */
+      peer: string;
+    };
+    DirectConnectionEnrollment: {
+      /**
+       * Format: uri-reference
+       * @example /api/v2/direct-connections
+       */
+      coordination_url: string;
+      /**
+       * Format: date-time
+       * @description End of the enrollment lease and of the ticket
+       */
+      expires_at: string;
+      /** @description Secret credential for the coordination operations; send it in the Silo-Signaling-Ticket header and never log it */
+      ticket: string;
+    };
+    DirectConnectionEnrollmentRequest: {
+      /**
+       * @description The device's playback.connection_path setting
+       * @enum {string}
+       */
+      connection_path: "automatic" | "direct_only";
+      /** @description The engine's public node key */
+      node_key: string;
+    };
+    DirectConnectionHostEntry: {
+      /** @description The host's observation of the requesting device, when it has one */
+      confirmation?: components["schemas"]["DirectConnectionConfirmation"];
+      disco_key: string;
+      /** @description Unicast UDP endpoints as host:port */
+      endpoints: string[];
+      /**
+       * Format: int64
+       * @description Always 0: the device builds the signal URL from its base URL
+       */
+      home_region: number;
+      /** @description The host's label; the API host is api */
+      label: string;
+      node_key: string;
+      /** @description Never sent by this server */
+      origin?: string;
+    };
+    DirectConnectionNetmap: {
+      hosts: components["schemas"]["DirectConnectionHostEntry"][];
+      /** Format: int64 */
+      lease_seconds: number;
+      /** Format: int64 */
+      refresh_seconds: number;
+      /** @description Never sent by this server */
+      regions?: components["schemas"]["DirectConnectionRegion"][];
+      /** @description Opaque content hash; send it back as the version query to hold the call until the netmap changes */
+      version: string;
+    };
     DirectConnectionPeer: {
       /** @enum {string} */
       address_family: "ipv4" | "ipv6";
@@ -36268,6 +36416,23 @@ export interface components {
        */
       total: number;
     };
+    DirectConnectionRegion: {
+      code: string;
+      /** Format: int64 */
+      id: number;
+      /** Format: uri */
+      url: string;
+    };
+    DirectConnectionRegistration: {
+      /** @description At most 64 observations of direct pongs, one per peer */
+      confirmations?: components["schemas"]["DirectConnectionConfirmation"][];
+      /** @description The engine's discovery key */
+      disco_key: string;
+      /** @description At most 64 unicast UDP endpoints as host:port */
+      endpoints: string[];
+      /** @description The engine's node key; it must equal the ticket's */
+      node_key: string;
+    };
     DirectConnectionsCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
@@ -36280,6 +36445,41 @@ export interface components {
        */
       state: "available" | "disabled" | "not_configured" | "unsupported";
       status: boolean;
+    };
+    DirectConnectionsCapability: {
+      /** @description true asks the client, which receives the media, to send fewer QUIC ACKs for application data on its direct connections to this server; false asks for the standard RFC 9000 rate. A local receiver setting that nothing negotiates; a client whose QUIC stack cannot change its ACK rate ignores it. Absent: keep the client default */
+      ack_decimation?: boolean;
+      /** @description Whether the current principal may use the capability */
+      allowed: boolean;
+      /**
+       * Format: uri-reference
+       * @description Base URL of the coordination operations. A value that starts with / is appended to the saved base URL, keeping its path; an absolute https URL is used as is
+       * @example /api/v2/direct-connections
+       */
+      coordination_url: string;
+      /** @description The hosts reachable directly; empty when the capability is disabled */
+      hosts: components["schemas"]["DirectConnectionsHost"][];
+      /**
+       * @description Opaque revision of the direct protocol between a client engine and the server. Compare it for exact equality with each revision the client supports; a client that does not know it does not enroll
+       * @example 1
+       */
+      protocol_revision: string;
+      /**
+       * Format: int64
+       * @description Largest flow-control receive window in MiB (1,048,576 bytes) the client grants to one QUIC stream on its direct connections to this server. It sets neither the initial stream window nor the connection window. A client that cannot set a stream window ignores it. Absent: keep the client default
+       */
+      receive_window_mib?: number;
+      /** @description Opaque revision of this document */
+      revision: string;
+      /**
+       * @description Support and configuration state, not health
+       * @enum {string}
+       */
+      state: "available" | "disabled" | "not_configured" | "unsupported";
+      /** @description STUN servers as host:port */
+      stun_servers: string[];
+      /** @description Base64 SHA-256 of the SubjectPublicKeyInfo the direct path and the local route present. It authenticates those two only, never coordination_url */
+      tls_pin: string;
     };
     DirectConnectionsEndpointCandidate: {
       /** @description The address as host:port; not validated as a URI */
@@ -36347,6 +36547,17 @@ export interface components {
       requested?: string;
       /** @enum {string} */
       state: "on" | "off" | "capped" | "fallback" | "degraded" | "unknown";
+    };
+    DirectConnectionsHost: {
+      /** @example api */
+      host_id: string;
+      /** @description The host's node key; the engine dials it */
+      node_key: string;
+      /**
+       * @description Whether the host can take direct connections now. A client treats an unknown state as unavailable
+       * @enum {string}
+       */
+      state: "available" | "unavailable" | "draining";
     };
     DirectConnectionsHostStatus: {
       /**
@@ -43053,6 +43264,12 @@ export interface components {
     PolicyDefaults: {
       /** @example true */
       audio_transcode_allowed: boolean;
+      /**
+       * Format: int64
+       * @description Live streams besides the account's reserved ones, stopped first when a source is full; -1 means unlimited, 0 none
+       * @example -1
+       */
+      conditional_live_streams: number;
       /** @example true */
       download_allowed: boolean;
       /** @example true */
@@ -135595,6 +135812,138 @@ export interface operations {
       };
     };
   };
+  getDirectConnectionsCapability: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        "If-None-Match"?: string;
+        /** @description The household profile acting for this request; it must belong to the authenticated account. */
+        "X-Profile-Id": string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DirectConnectionsCapability"];
+        };
+      };
+      /** @description The representation named by If-None-Match is current; no body. */
+      304: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getDownloadCapability: {
     parameters: {
       query?: never;
@@ -147437,6 +147786,568 @@ export interface operations {
         headers: {
           /** @description Delay after explicit quota/busy refusal; uncertain completion is not safe to replay. */
           "Retry-After"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  enrollDirectConnectionDevice: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description The household profile acting for this request; it must belong to the authenticated account. */
+        "X-Profile-Id": string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+        /** @description The client's stable device identifier */
+        "X-Silo-Device-Id": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DirectConnectionEnrollmentRequest"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DirectConnectionEnrollment"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  withdrawDirectConnectionDevice: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description The household profile acting for this request; it must belong to the authenticated account. */
+        "X-Profile-Id": string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+        /** @description The client's stable device identifier */
+        "X-Silo-Device-Id": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No Content */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getDirectConnectionNetmap: {
+    parameters: {
+      query?: {
+        /** @description The version of the netmap the caller holds; an equal current version holds the call up to 25 seconds */
+        version?: string;
+      };
+      header?: {
+        /** @description The enrollment ticket; a missing or invalid one is 401. Never log it */
+        "Silo-Signaling-Ticket"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DirectConnectionNetmap"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  registerDirectConnectionPeer: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The enrollment ticket; a missing or invalid one is 401. Never log it */
+        "Silo-Signaling-Ticket"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DirectConnectionRegistration"];
+      };
+    };
+    responses: {
+      /** @description No Content */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  connectDirectConnectionSignal: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Offer derp. */
+        "Sec-WebSocket-Protocol": string;
+        /** @description The enrollment ticket; a missing or invalid one is 401 before any upgrade. Never log it. */
+        "Silo-Signaling-Ticket": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Signaling stream established. */
+      101: {
+        headers: {
+          /** @description WebSocket handshake header. */
+          Connection?: string;
+          /** @description WebSocket handshake header. */
+          "Sec-WebSocket-Accept"?: string;
+          /** @description The selected subprotocol, always derp. */
+          "Sec-WebSocket-Protocol"?: string;
+          /** @description WebSocket handshake header. */
+          Upgrade?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Handshake refused. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Handshake refused. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Handshake refused. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Handshake refused. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Handshake refused. */
+      503: {
+        headers: {
           [name: string]: unknown;
         };
         content: {

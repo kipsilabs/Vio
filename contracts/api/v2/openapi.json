@@ -47533,6 +47533,165 @@
         ],
         "type": "object"
       },
+      "DirectConnectionConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "disco_key": {
+            "description": "That node's discovery key at the pong",
+            "pattern": "^discokey:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endpoint": {
+            "description": "The unicast UDP source of the pong, as host:port; not validated as a URI",
+            "type": "string"
+          },
+          "peer": {
+            "description": "The node whose direct pong was received",
+            "pattern": "^nodekey:[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "peer",
+          "disco_key",
+          "endpoint"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionEnrollment": {
+        "additionalProperties": false,
+        "properties": {
+          "coordination_url": {
+            "examples": [
+              "/api/v2/direct-connections"
+            ],
+            "format": "uri-reference",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "End of the enrollment lease and of the ticket",
+            "format": "date-time",
+            "pattern": "^(?:[1-9][0-9]{3}|0[1-9][0-9]{2}|00[1-9][0-9]|000[2-9])-",
+            "patternDescription": "a non-zero RFC 3339 instant",
+            "type": "string"
+          },
+          "ticket": {
+            "description": "Secret credential for the coordination operations; send it in the Silo-Signaling-Ticket header and never log it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_at",
+          "coordination_url"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionEnrollmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_path": {
+            "description": "The device's playback.connection_path setting",
+            "enum": [
+              "automatic",
+              "direct_only"
+            ],
+            "type": "string"
+          },
+          "node_key": {
+            "description": "The engine's public node key",
+            "pattern": "^nodekey:[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_key",
+          "connection_path"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionHostEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmation": {
+            "$ref": "#/components/schemas/DirectConnectionConfirmation",
+            "description": "The host's observation of the requesting device, when it has one"
+          },
+          "disco_key": {
+            "pattern": "^discokey:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endpoints": {
+            "description": "Unicast UDP endpoints as host:port",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "home_region": {
+            "description": "Always 0: the device builds the signal URL from its base URL",
+            "format": "int64",
+            "type": "integer"
+          },
+          "label": {
+            "description": "The host's label; the API host is api",
+            "type": "string"
+          },
+          "node_key": {
+            "pattern": "^nodekey:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Never sent by this server",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "node_key",
+          "disco_key",
+          "endpoints",
+          "home_region"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionNetmap": {
+        "additionalProperties": false,
+        "properties": {
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/DirectConnectionHostEntry"
+            },
+            "type": "array"
+          },
+          "lease_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refresh_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "regions": {
+            "description": "Never sent by this server",
+            "items": {
+              "$ref": "#/components/schemas/DirectConnectionRegion"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "Opaque content hash; send it back as the version query to hold the call until the netmap changes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "lease_seconds",
+          "refresh_seconds",
+          "hosts"
+        ],
+        "type": "object"
+      },
       "DirectConnectionPeer": {
         "additionalProperties": false,
         "properties": {
@@ -47633,6 +47792,65 @@
         ],
         "type": "object"
       },
+      "DirectConnectionRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "url"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionRegistration": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmations": {
+            "description": "At most 64 observations of direct pongs, one per peer",
+            "items": {
+              "$ref": "#/components/schemas/DirectConnectionConfirmation"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "disco_key": {
+            "description": "The engine's discovery key",
+            "pattern": "^discokey:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endpoints": {
+            "description": "At most 64 unicast UDP endpoints as host:port",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "node_key": {
+            "description": "The engine's node key; it must equal the ticket's",
+            "pattern": "^nodekey:[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_key",
+          "disco_key",
+          "endpoints"
+        ],
+        "type": "object"
+      },
       "DirectConnectionsCapabilities": {
         "additionalProperties": false,
         "properties": {
@@ -47664,6 +47882,84 @@
         "required": [
           "status",
           "refresh",
+          "revision",
+          "state",
+          "allowed"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionsCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "ack_decimation": {
+            "description": "true asks the client, which receives the media, to send fewer QUIC ACKs for application data on its direct connections to this server; false asks for the standard RFC 9000 rate. A local receiver setting that nothing negotiates; a client whose QUIC stack cannot change its ACK rate ignores it. Absent: keep the client default",
+            "type": "boolean"
+          },
+          "allowed": {
+            "description": "Whether the current principal may use the capability",
+            "type": "boolean"
+          },
+          "coordination_url": {
+            "description": "Base URL of the coordination operations. A value that starts with / is appended to the saved base URL, keeping its path; an absolute https URL is used as is",
+            "examples": [
+              "/api/v2/direct-connections"
+            ],
+            "format": "uri-reference",
+            "type": "string"
+          },
+          "hosts": {
+            "description": "The hosts reachable directly; empty when the capability is disabled",
+            "items": {
+              "$ref": "#/components/schemas/DirectConnectionsHost"
+            },
+            "type": "array"
+          },
+          "protocol_revision": {
+            "description": "Opaque revision of the direct protocol between a client engine and the server. Compare it for exact equality with each revision the client supports; a client that does not know it does not enroll",
+            "examples": [
+              "1"
+            ],
+            "type": "string"
+          },
+          "receive_window_mib": {
+            "description": "Largest flow-control receive window in MiB (1,048,576 bytes) the client grants to one QUIC stream on its direct connections to this server. It sets neither the initial stream window nor the connection window. A client that cannot set a stream window ignores it. Absent: keep the client default",
+            "format": "int64",
+            "maximum": 128,
+            "minimum": 4,
+            "type": "integer"
+          },
+          "revision": {
+            "description": "Opaque revision of this document",
+            "type": "string"
+          },
+          "state": {
+            "description": "Support and configuration state, not health",
+            "enum": [
+              "available",
+              "disabled",
+              "not_configured",
+              "unsupported"
+            ],
+            "type": "string"
+          },
+          "stun_servers": {
+            "description": "STUN servers as host:port",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tls_pin": {
+            "description": "Base64 SHA-256 of the SubjectPublicKeyInfo the direct path and the local route present. It authenticates those two only, never coordination_url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol_revision",
+          "coordination_url",
+          "tls_pin",
+          "stun_servers",
+          "hosts",
           "revision",
           "state",
           "allowed"
@@ -47799,6 +48095,37 @@
         "required": [
           "feature",
           "kind",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DirectConnectionsHost": {
+        "additionalProperties": false,
+        "properties": {
+          "host_id": {
+            "examples": [
+              "api"
+            ],
+            "type": "string"
+          },
+          "node_key": {
+            "description": "The host's node key; the engine dials it",
+            "pattern": "^nodekey:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "state": {
+            "description": "Whether the host can take direct connections now. A client treats an unknown state as unavailable",
+            "enum": [
+              "available",
+              "unavailable",
+              "draining"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "node_key",
           "state"
         ],
         "type": "object"
@@ -63721,6 +64048,15 @@
             ],
             "type": "boolean"
           },
+          "conditional_live_streams": {
+            "description": "Live streams besides the account's reserved ones, stopped first when a source is full; -1 means unlimited, 0 none",
+            "examples": [
+              -1
+            ],
+            "format": "int64",
+            "minimum": -1,
+            "type": "integer"
+          },
           "download_allowed": {
             "examples": [
               true
@@ -63821,6 +64157,7 @@
           "library_ids",
           "max_playback_quality",
           "max_streams",
+          "conditional_live_streams",
           "max_transcodes",
           "max_remote_stream_bitrate_kbps",
           "max_local_stream_bitrate_kbps",
@@ -205793,6 +206130,207 @@
         "x-silo-service-backed": true
       }
     },
+    "/api/v2/capabilities/direct-connections": {
+      "get": {
+        "operationId": "getDirectConnectionsCapability",
+        "parameters": [
+          {
+            "description": "Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectConnectionsCapability"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The representation named by If-None-Match is current; no body.",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Discover whether this server offers direct connections to the calling client, and the values its engine needs.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-conditional": true,
+        "x-silo-service-backed": true
+      }
+    },
     "/api/v2/capabilities/downloads": {
       "get": {
         "operationId": "getDownloadCapability",
@@ -224894,6 +225432,769 @@
         "x-silo-class": "authenticated",
         "x-silo-demo-restricted": true,
         "x-silo-retry-safety": "non_retryable",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/direct-connections/enrollment": {
+      "delete": {
+        "operationId": "withdrawDirectConnectionDevice",
+        "parameters": [
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The client's stable device identifier",
+            "in": "header",
+            "name": "X-Silo-Device-Id",
+            "required": true,
+            "schema": {
+              "description": "The client's stable device identifier",
+              "examples": [
+                "iphone-1"
+              ],
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Withdraw the calling device's enrollment. Withdrawing a device that is not enrolled succeeds.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-retry-safety": "natural_idempotent",
+        "x-silo-service-backed": true
+      },
+      "post": {
+        "description": "Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means another device holds the node key; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off.",
+        "operationId": "enrollDirectConnectionDevice",
+        "parameters": [
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The client's stable device identifier",
+            "in": "header",
+            "name": "X-Silo-Device-Id",
+            "required": true,
+            "schema": {
+              "description": "The client's stable device identifier",
+              "examples": [
+                "iphone-1"
+              ],
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectConnectionEnrollmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectConnectionEnrollment"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Enroll the calling device's engine, or renew its enrollment, and return the ticket for the coordination operations. Needs a login session; an API key or a View as user session is refused.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-retry-safety": "natural_idempotent",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/direct-connections/netmap": {
+      "get": {
+        "operationId": "getDirectConnectionNetmap",
+        "parameters": [
+          {
+            "description": "The enrollment ticket; a missing or invalid one is 401. Never log it",
+            "in": "header",
+            "name": "Silo-Signaling-Ticket",
+            "schema": {
+              "description": "The enrollment ticket; a missing or invalid one is 401. Never log it",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The version of the netmap the caller holds; an equal current version holds the call up to 25 seconds",
+            "explode": false,
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "description": "The version of the netmap the caller holds; an equal current version holds the call up to 25 seconds",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectConnectionNetmap"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Read the hosts this device can reach, holding the call while the netmap is unchanged. Authenticated by the enrollment ticket.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "public",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/direct-connections/registration": {
+      "post": {
+        "operationId": "registerDirectConnectionPeer",
+        "parameters": [
+          {
+            "description": "The enrollment ticket; a missing or invalid one is 401. Never log it",
+            "in": "header",
+            "name": "Silo-Signaling-Ticket",
+            "schema": {
+              "description": "The enrollment ticket; a missing or invalid one is 401. Never log it",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectConnectionRegistration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Publish the calling engine's discovery key, endpoints and confirmations. Authenticated by the enrollment ticket.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "public",
+        "x-silo-retry-safety": "natural_idempotent",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/direct-connections/signal": {
+      "get": {
+        "operationId": "connectDirectConnectionSignal",
+        "parameters": [
+          {
+            "description": "The enrollment ticket; a missing or invalid one is 401 before any upgrade. Never log it.",
+            "in": "header",
+            "name": "Silo-Signaling-Ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Offer derp.",
+            "in": "header",
+            "name": "Sec-WebSocket-Protocol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Signaling stream established.",
+            "headers": {
+              "Connection": {
+                "description": "WebSocket handshake header.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sec-WebSocket-Accept": {
+                "description": "WebSocket handshake header.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Sec-WebSocket-Protocol": {
+                "description": "The selected subprotocol, always derp.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Upgrade": {
+                "description": "WebSocket handshake header.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Handshake refused."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Handshake refused."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Handshake refused."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Handshake refused."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Handshake refused."
+          }
+        },
+        "summary": "Open the calling engine's signaling stream. Authenticated by the enrollment ticket; the stream carries DERP frames as binary messages.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "public",
+        "x-silo-raw-protocol": "websocket",
+        "x-silo-raw-reason": "Enrollment ticket and entry checks precede the upgrade; the stream closes at the ticket's expiry or when the entry is revoked.",
         "x-silo-service-backed": true
       }
     },
