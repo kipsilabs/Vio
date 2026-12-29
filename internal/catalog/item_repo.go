@@ -4207,3 +4207,180 @@ func (r *ItemRepository) PurgeVirtualPlaybackItems(ctx context.Context, opts Vir
 	}
 	return result, err
 }
+
+// CleanupRequestVirtualMedia removes only virtual sources for a canceled
+// request. Physical files and collection membership are never removed.
+func (r *ItemRepository) CleanupRequestVirtualMedia(ctx context.Context, mediaType string, tmdbID int, tvdbID, imdbID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("item repository is not configured")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin request virtual cleanup: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Match the request repository's per-title lock so a replacement request
+	// cannot race cancellation cleanup.
+	if lockKey, ok := requestlock.MediaKey(mediaType, tmdbID, tvdbID, imdbID); ok {
+		if err := requestlock.LockItem(ctx, tx, lockKey); err != nil {
+			return fmt.Errorf("lock request virtual media: %w", err)
+		}
+	}
+	var activeReplacement bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM media_requests
+			WHERE media_type=$1
+			  AND outcome='active'
+			  AND status<>'completed'
+			  AND (($2>0 AND tmdb_id=$2)
+			    OR ($3<>'' AND tvdb_id::text=$3)
+			    OR ($4<>'' AND imdb_id=$4))
+		)`,
+		mediaType, tmdbID, strings.TrimSpace(tvdbID), strings.TrimSpace(imdbID),
+	).Scan(&activeReplacement); err != nil {
+		return fmt.Errorf("check replacement request before virtual cleanup: %w", err)
+	}
+	if activeReplacement {
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit skipped request virtual cleanup: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE request_virtual_items ON COMMIT DROP AS
+		SELECT mi.content_id
+		FROM media_items mi
+		WHERE mi.type=$1
+		  AND (($2>0 AND mi.tmdb_id=$2::text)
+		    OR ($3<>'' AND mi.tvdb_id=$3)
+		    OR ($4<>'' AND mi.imdb_id=$4))`,
+		mediaType, tmdbID, strings.TrimSpace(tvdbID), strings.TrimSpace(imdbID)); err != nil {
+		return fmt.Errorf("identify request virtual media: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE request_virtual_files ON COMMIT DROP AS
+		SELECT plugin_installation_id,source_key,content_id,media_folder_id,file_path
+		FROM virtual_media_file_source_claims
+		WHERE (source_key='request' OR left(source_key,8)='request:')
+		  AND content_id IN (SELECT content_id FROM request_virtual_items)`); err != nil {
+		return fmt.Errorf("identify request virtual file claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_file_source_claims claim
+		USING request_virtual_files target
+		WHERE claim.plugin_installation_id=target.plugin_installation_id
+		  AND claim.source_key=target.source_key
+		  AND claim.content_id=target.content_id
+		  AND claim.media_folder_id=target.media_folder_id
+		  AND claim.file_path=target.file_path`); err != nil {
+		return fmt.Errorf("delete request virtual file claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM media_files mf
+		USING request_virtual_files target
+		WHERE mf.content_id=target.content_id
+		  AND mf.media_folder_id=target.media_folder_id
+		  AND mf.file_path=target.file_path
+		  AND mf.virtual_owner_installation_id=target.plugin_installation_id
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims remaining
+		      WHERE remaining.plugin_installation_id=target.plugin_installation_id
+		        AND remaining.content_id=target.content_id
+		        AND remaining.media_folder_id=target.media_folder_id
+		        AND remaining.file_path=target.file_path
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM library_collection_items membership
+		      WHERE membership.media_item_id=target.content_id
+		  )`+virtualFileRetentionGuard); err != nil {
+		return fmt.Errorf("delete unshared request virtual files: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_source_claims claim
+		WHERE (claim.source_key='request' OR left(claim.source_key,8)='request:')
+		  AND claim.content_id IN (SELECT content_id FROM request_virtual_items)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims file_claim
+		      WHERE file_claim.plugin_installation_id=claim.plugin_installation_id
+		        AND file_claim.source_key=claim.source_key
+		        AND file_claim.content_id=claim.content_id
+		        AND file_claim.media_folder_id=claim.media_folder_id
+		  )`); err != nil {
+		return fmt.Errorf("delete request virtual source claims: %w", err)
+	}
+	// New registrations are claim-scoped above. Retain a narrow scalar fallback
+	// for request rows created before source claims, while preserving anything
+	// still referenced by a collection.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM media_files mf
+		USING media_items mi
+		WHERE mf.content_id=mi.content_id
+		  AND mi.content_id IN (SELECT content_id FROM request_virtual_items)
+		  AND mi.virtual_source='request'
+		  AND (mf.container='virtual' OR mf.file_path LIKE 'virtual://%')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims claim
+		      WHERE claim.content_id=mf.content_id
+		        AND claim.media_folder_id=mf.media_folder_id
+		        AND claim.file_path=mf.file_path
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM library_collection_items lci
+		      WHERE lci.media_item_id=mi.content_id
+		  )`+virtualFileRetentionGuard); err != nil {
+		return fmt.Errorf("delete legacy request virtual files: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items mi
+		SET virtual_owner_installation_id=claim.plugin_installation_id,
+		    virtual_source=claim.source_key,
+		    virtual_last_seen_at=claim.last_seen_at,
+		    updated_at=NOW()
+		FROM (
+		    SELECT DISTINCT ON (content_id)
+		        content_id,plugin_installation_id,source_key,last_seen_at
+		    FROM virtual_media_source_claims
+		    WHERE owns_item_metadata
+		    ORDER BY content_id,last_seen_at DESC,plugin_installation_id,source_key
+		) claim
+		WHERE mi.content_id=claim.content_id
+		  AND mi.content_id IN (SELECT content_id FROM request_virtual_items)`); err != nil {
+		return fmt.Errorf("restore request media ownership: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items mi
+		SET virtual_owner_installation_id=NULL,
+		    virtual_source='',
+		    virtual_last_seen_at=NULL,
+		    updated_at=NOW()
+		WHERE mi.content_id IN (SELECT content_id FROM request_virtual_items)
+		  AND mi.virtual_source='request'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_source_claims claim
+		      WHERE claim.content_id=mi.content_id AND claim.owns_item_metadata
+		  )`); err != nil {
+		return fmt.Errorf("clear removed request media ownership: %w", err)
+	}
+	rows, err := tx.Query(ctx, `
+		DELETE FROM media_items mi
+		WHERE mi.content_id IN (SELECT content_id FROM request_virtual_items)
+		  AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.content_id = mi.content_id)
+		  AND NOT EXISTS (SELECT 1 FROM library_collection_items lci WHERE lci.media_item_id = mi.content_id)
+		  AND NOT EXISTS (SELECT 1 FROM virtual_media_source_claims claim WHERE claim.content_id=mi.content_id)`+virtualItemRetentionGuard+`
+		RETURNING mi.content_id`)
+	if err != nil {
+		return fmt.Errorf("delete request virtual media items: %w", err)
+	}
+	deletedIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("collect request virtual media IDs: %w", err)
+	}
+	if err := EnqueueSearchIndexDeletes(ctx, tx, deletedIDs); err != nil {
+		return fmt.Errorf("enqueue request virtual media search deletes: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit request virtual cleanup: %w", err)
+	}
+	return nil
+}

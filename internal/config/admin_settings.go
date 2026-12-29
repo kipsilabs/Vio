@@ -1698,6 +1698,23 @@ func normalizeAdminInt(key, value string, minValue, maxValue int) (string, error
 	return strconv.Itoa(parsed), nil
 }
 
+// VirtualCandidateStoreWindow parses the virtual_library.candidate_store_hours
+// setting into the duration the playback and scanner layers trust a persisted
+// virtual candidate for. An empty value uses the setting's default (a newly
+// added key has no stored row yet); a non-positive or unparseable value returns
+// zero, which disables the window and keeps the pre-window behavior.
+func VirtualCandidateStoreWindow(raw string) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = adminSettingDefaults["virtual_library.candidate_store_hours"]
+	}
+	hours, err := strconv.Atoi(raw)
+	if err != nil || hours <= 0 {
+		return 0
+	}
+	return time.Duration(hours) * time.Hour
+}
+
 func normalizeAdminInt64(key, value string, minValue, maxValue int64) (string, error) {
 	parsed, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || parsed < minValue || parsed > maxValue {
