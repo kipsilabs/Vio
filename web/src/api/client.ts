@@ -723,14 +723,37 @@ export function reportProfileUnverified(
   requestProfileId: string | null,
   requestProfileToken: string | null,
   snapshot?: ProfileRequestContextSnapshot,
+  pinPrompt?: AbortSignal,
 ): void {
   const stillActive = snapshot
     ? isCapturedProfileAuthorityActive(snapshot)
     : getProfileId() === requestProfileId && getProfileToken() === requestProfileToken;
-  if (stillActive) {
-    setProfileToken(null);
+  if (!stillActive) return;
+  setProfileToken(null);
+  if (!snapshot || !pinPrompt || pinPrompt.aborted) {
     profileUnverifiedListener?.();
+    return;
   }
+
+  // Only the mounted prompt keeps the profile. A reload or a new request
+  // must not restore the rejected selection before verification succeeds.
+  setProfileId(null);
+  storage.remove(storage.KEYS.PROFILE_ID);
+  const session = captureSessionIdentity();
+  const generation = getProfileTokenGeneration();
+  pinPrompt.addEventListener(
+    "abort",
+    () => {
+      if (
+        isSessionIdentityCurrent(session) &&
+        getProfileId() === null &&
+        getProfileTokenGeneration() === generation
+      ) {
+        profileUnverifiedListener?.();
+      }
+    },
+    { once: true },
+  );
 }
 
 function buildApiHeaders(options: RequestInit = {}): Record<string, string> {

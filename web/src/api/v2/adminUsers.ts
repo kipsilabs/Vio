@@ -1,4 +1,7 @@
 import type { ProfileRequestContextSnapshot } from "@/api/client";
+import type { AdminSignInLink as AdminSignInLinkType } from "@/api/types";
+
+export type AdminSignInLink = AdminSignInLinkType;
 import type {
   AdminPolicyDefaultLayer,
   AdminPolicyDefaults,

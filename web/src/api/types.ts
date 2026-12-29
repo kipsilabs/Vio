@@ -2513,6 +2513,12 @@ export interface AdminUserEffectivePolicy {
 // The built-in layer an ungrouped account resolves its unset policy fields to
 // (GET /api/v2/admin/users/policy-defaults).
 export type AdminPolicyDefaultLayer = Omit<AdminUserEffectivePolicy, "permissions">;
+export interface AdminSignInLink {
+  url: string;
+  expires_at: string;
+  delivery_status: "sent" | "failed_or_unknown" | "not_requested";
+}
+
 export interface AdminPolicyDefaults {
   admin: AdminPolicyDefaultLayer;
   ungrouped: AdminPolicyDefaultLayer;
