@@ -27,6 +27,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/libraryingest"
+	"github.com/Silo-Server/silo-server/internal/librarymonitor"
 	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/plugins"
@@ -644,18 +645,38 @@ func (h *LibraryHandler) HandleScan(w http.ResponseWriter, r *http.Request) {
 
 // StartLibraryScan resolves the existing scan target and preserves queue/local dispatch.
 func (h *LibraryHandler) StartLibraryScan(ctx context.Context, libraryID *int, path string) (ScanAdmission, error) {
-	target, err := scantrigger.NewResolver(h.folderRepo).Resolve(ctx, scantrigger.Request{
-		LibraryID: libraryID,
-		Path:      path,
-	})
+	return h.startLibraryScan(ctx, scantrigger.Request{LibraryID: libraryID, Path: path})
+}
+
+// StartWatchedLibraryScan handles a file event like the real-time monitor.
+// Even if a removed file is already back, it must respect the library's exclusions.
+func (h *LibraryHandler) StartWatchedLibraryScan(ctx context.Context, libraryID int, path string, vanished bool) (ScanAdmission, error) {
+	req := scantrigger.Request{LibraryID: &libraryID, Path: path, Trigger: librarymonitor.Trigger}
+	if !vanished {
+		return h.startLibraryScan(ctx, req)
+	}
+	target, err := scantrigger.NewResolver(h.folderRepo).ResolveVanishedPath(ctx, path, req.Trigger)
+	if reqErr, ok := errors.AsType[*scantrigger.RequestError](err); ok && reqErr.Reason == scantrigger.ReasonPathStillExists {
+		return h.startLibraryScan(ctx, req)
+	}
+	if err == nil && (target.Folder == nil || target.Folder.ID != libraryID) {
+		return ScanAdmission{}, &APIError{Status: http.StatusBadRequest, Code: scanControlBadRequestCode, Message: "Path is not within the requested library"}
+	}
+	return h.admitLibraryScan(ctx, target, err)
+}
+
+func (h *LibraryHandler) admitLibraryScan(ctx context.Context, target *scantrigger.Target, err error) (ScanAdmission, error) {
 	if err != nil {
 		if reqErr, ok := errors.AsType[*scantrigger.RequestError](err); ok {
-			return ScanAdmission{}, &APIError{Status: reqErr.Status, Code: reqErr.Code, Message: reqErr.Message}
+			return ScanAdmission{}, (&APIError{Status: reqErr.Status, Code: reqErr.Code, Message: reqErr.Message}).WithCause(reqErr)
 		}
 		slog.ErrorContext(ctx, "resolving scan target", "component", "api", "error", err)
 		return ScanAdmission{}, &APIError{Status: http.StatusInternalServerError, Code: scanControlInternalCode, Message: "Failed to resolve scan target"}
 	}
+	return h.dispatchLibraryScanTarget(ctx, target)
+}
 
+func (h *LibraryHandler) dispatchLibraryScanTarget(ctx context.Context, target *scantrigger.Target) (ScanAdmission, error) {
 	if h.ScanQueue != nil {
 		if _, err := h.ScanQueue.EnqueueScan(ctx, target.Folder.ID, target.Mode, target.Path, target.Trigger); err != nil {
 			slog.ErrorContext(ctx, "queueing library scan", "component", "api", "library_id", target.Folder.ID, "error", err)
