@@ -53,9 +53,11 @@ function NetworkBadge({ name, title }: { name: string; title: string }) {
 export function PlaybackRouteBadges({
   session,
   showLocation = true,
+  showNetwork = true,
 }: {
   session: AdminSession;
   showLocation?: boolean;
+  showNetwork?: boolean;
 }) {
   const t = useT();
   const provider = session.routing_network_provider;
@@ -74,7 +76,7 @@ export function PlaybackRouteBadges({
             : t("web.player.routeBadge.remote")}
         </span>
       )}
-      {provider ? (
+      {showNetwork && (provider ? (
         <OverlayNetworkBadge provider={provider} />
       ) : (
         <NetworkBadge
@@ -89,7 +91,7 @@ export function PlaybackRouteBadges({
               : t("web.player.routeBadge.unknownNetworkTitle")
           }
         />
-      )}
+      ))}
       {getSessionRouteNodes(session).map((node) => {
         const serves = session.routing_egress === "api" ? "yes" : "no";
         const title =

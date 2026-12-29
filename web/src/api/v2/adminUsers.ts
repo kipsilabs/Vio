@@ -254,6 +254,22 @@ export async function issueAdminPasswordReset(
   requireAdminUserAuthority(profileContext);
   return result;
 }
+export async function createAdminSignInLink(
+  id: number,
+  sendEmail: boolean,
+  profileContext = captureAdminUserAuthority(),
+): Promise<AdminSignInLink> {
+  requireAdminUserAuthority(profileContext);
+  const result = await v2("POST /api/v2/admin/users/{user_id}/sign-in-links", {
+    path: { user_id: String(id) },
+    body: { send_email: sendEmail },
+    profileContext,
+    retryAuthentication: false,
+  });
+  requireAdminUserAuthority(profileContext);
+  return result;
+}
+
 export async function getAdminUserCapabilities(profileContext = captureAdminUserAuthority()) {
   requireAdminUserAuthority(profileContext);
   const result = await v2("GET /api/v2/admin/users/capabilities", { profileContext });

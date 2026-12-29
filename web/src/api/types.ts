@@ -1907,7 +1907,7 @@ export interface RequestMediaCastMember {
 
 export interface RequestMediaDetail {
   media_type: RequestMediaType;
-  season_source?: string;
+  season_source?: "tvdb" | "tmdb";
   tmdb_id: number;
   imdb_id?: string;
   tvdb_id?: number;
@@ -2415,7 +2415,7 @@ export interface AutoscanEvent {
   changes_truncated: boolean;
 }
 
-export type AutoscanScanStatus = "accepted" | "running" | "completed" | "failed" | "cancelled";
+export type AutoscanScanStatus = "accepted" | "running" | "completed" | "failed" | "cancelled" | "canceled";
 
 export interface AutoscanScan {
   id: string;
