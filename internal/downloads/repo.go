@@ -125,46 +125,6 @@ const (
 	transferLease        = 5 * transferLeaseRenewal
 )
 
-// concurrentSlotPredicate matches the download rows that count toward an
-// account's concurrent limit: an entry whose file is being prepared, and an
-// account-level row that is queued or transferring, whose transitions the
-// server makes itself (a transferring row only while its transfer lease
-// holds; $3 is transferLease in seconds). A device entry is downloading
-// because its device said so, and nothing ends that report when the transfer
-// fails, is paused, or the app is removed, so it holds no slot.
-const concurrentSlotPredicate = `(status = 'preparing' OR (device_id IS NULL AND (status = 'queued'
-	OR (status = 'downloading' AND updated_at >= now() - make_interval(secs => $3)))))`
-
-// CountActiveByUser returns how many of a user's downloads hold a slot of the
-// concurrent limit, leaving out the downloads named in except.
-func (r *Repository) CountActiveByUser(ctx context.Context, userID int, except ...string) (int, error) {
-	var count int
-	err := r.pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM downloads WHERE user_id = $1 AND `+concurrentSlotPredicate+`
-		   AND id <> ALL($2::text[])`,
-		userID, append([]string{}, except...), // never nil: a NULL array would match no row
-		transferLease.Seconds(),
-	).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("counting active downloads: %w", err)
-	}
-	return count, nil
-}
-
-// CountByUserSince returns the number of successful downloads created since the given time.
-// Canceled and failed downloads are excluded so transient failures don't consume quota.
-func (r *Repository) CountByUserSince(ctx context.Context, userID int, since time.Time) (int, error) {
-	var count int
-	err := r.pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM downloads WHERE user_id = $1 AND created_at >= $2 AND status NOT IN ('cancelled', 'failed')`,
-		userID, since,
-	).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("counting downloads in period: %w", err)
-	}
-	return count, nil
-}
-
 // UpdateStatus sets the status and optionally the bytes_sent and completed_at fields.
 // concurrentSlotPredicate matches the download rows that count toward an
 // account's concurrent limit: an entry whose file is being prepared, and an
