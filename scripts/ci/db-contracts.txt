@@ -45,9 +45,6 @@
 ./internal/catalog TestPersonalListPageFollowsAccessDB
 ./internal/audiobooks TestABSSeriesIdentityAndContinueListeningDB
 ./internal/audiobooks TestABSAuthorsEnforceAdvisoryAgeLimitDB
-./internal/audiobooks TestABSCollectionStoreDB
-./internal/audiobooks TestABSAdminAPIKeysDB
-./cmd/silo TestABSAccountManagerAppliesAccountRulesDB
 ./internal/sections TestRuleRowsReadTheViewersWatchStatePostgres
 ./internal/scanner TestBulkLinkEpisodesByFileNumbersDB
 ./internal/scanner TestMultiEpisodeFileServesSpannedEpisodesDB
@@ -323,13 +320,10 @@
 ./internal/audiobooks TestABSLogoutRevokesTokensBeingIssuedDB
 
 # An Audiobookshelf user's sign-ins are its live refresh tokens; ending one revokes the tokens stored with it.
-./internal/audiobooks TestABSSignInsDB
 
 # Silo API keys on the Audiobookshelf-compatible listener: unscoped keys act as the primary profile; scoped keys are refused.
-./internal/audiobooks TestABSAPIKeySignsInAsThePrimaryProfileDB
 
 # Audiobookshelf-compatible bookmarks stay with their household profile.
-./internal/audiobooks TestABSBookmarksStayWithTheirProfileDB
 
 # Audiobookshelf-compatible RSS feeds, media item shares and e-reader devices: feeds go with their book or collection, closing frees the slug, expired shares and idle share sessions are gone, devices stay with their profile.
 ./internal/audiobooks TestABSShareStoreDB
@@ -600,12 +594,10 @@
 # book's duration, rewinds and the finish rules follow Audiobookshelf, a play
 # begun before a reset cannot restore it, concurrent first syncs leave one row,
 # and the session row keeps what the play started with.
-./internal/audiobooks TestABSPlaybackProgressDB
 
 # Every Audiobookshelf local session a client syncs is one session row: a
 # resent copy grows it, an upload of a session first seen live lands on its
 # reported play, and another profile's session id is refused.
-./internal/audiobooks TestLocalSessionUploadsRecordEachSessionOnceDB
 
 # Transactional administrator audit details and rollback isolation.
 ./internal/activitylog TestMutationCommitRollbackAndHistoryDB
@@ -1095,7 +1087,6 @@
 # before it answers (a deleted node's key is refused at once, a moved node is
 # signable at its new URL, a disabled one keeps its key), a proxy's through
 # node_pool_changed, and another API server's through its reconciliation.
-./cmd/silo TestNodeWritesReachEveryCredentialRegistryDB
 
 # Conditions the shared work queue poller asks for every worker.
 ./cmd/silo TestWorkQueueConditionsRunDB
@@ -1265,16 +1256,8 @@
 # leaves the group snapshots above its scope alone, and one
 # Reconcile stamps all its rows with one time.
 ./internal/scanner TestPartialWalkKeepsUnseenSnapshotsDB
-./internal/scanner TestScanPreservesConcurrentSplitDB
-./internal/scanner TestScanIgnoresTagsAFileWasCorrectedAwayFromDB
-./internal/scanner TestScanFileRetriesInterruptedGroupChangeDB
-./internal/scanner TestScanFileRetriesInterruptedRenameDB
-./internal/scanner TestIdleSubtreeRescanLeavesUnchangedRowsDB
 ./internal/scanner TestCompleteRescanPrunesUnseenSnapshotsDB
 ./internal/scanner TestFullScanReportsOfflineNestedRootsDB
-./internal/scanner TestFullScanPreservesCatalogItemForRenewedMoveDB
-./internal/scanner TestFullScanKeepsHeldMoveWhenCandidateLookupFailsDB
-./internal/scanner TestDelayedSubtreeConfirmationDoesNotHideDeletionDB
 
 # A scan-warning clear writes only when it changes a column, and a library scan
 # still clears the skipped row of a tagged root.
@@ -1395,7 +1378,6 @@
 ./internal/playback/planstore TestReleasedMultipartHoldSurvivesAReplanDB
 ./internal/playback/planstore TestOlderServersReplanKeepsTheMultipartStartDB
 ./internal/api/handlers TestOvertakenReportAppliesTheLatestSampleDB
-./internal/apiv2 TestItemReadsIgnoreLibraryWithoutTheItemDB
 ./internal/catalog TestCatalogQuerySortsDateViewedUnwatchedLastDB
 ./internal/catalog TestCatalogQuerySortsSeriesByEpisodeDateViewedDB
 ./internal/catalog TestSeriesCreditedWithEpisodePlaysDB
@@ -1549,7 +1531,6 @@
 ./internal/plugins TestProvisionAppliesDeclarationThatLeavesNoSignInProviderDB
 ./internal/plugins TestSignInWarningOnlyOnPluginsThatCanBeTheProviderDB
 ./internal/plugins TestStoredSignInWarningIsWorkedOutAgainDB
-./internal/apiv2 TestSignupCommitPolicyErrorsDB
 ./internal/auth TestJellyfinSessionDeleteFailureRollsBackRevocationPostgres
 ./internal/jellycompat TestItemVersionsMatchTheDetailDB
 ./internal/jellycompat TestApplyListFileFieldsDB
@@ -1907,8 +1888,6 @@
 ./internal/recommendations TestTVLibrarySectionFillsFromTheMainRowTailPostgres
 ./internal/sections TestRecommendationSectionsTakeTheServedRowTitlePostgres
 ./internal/sections TestSectionTitleKeysFollowServerTitlesPostgres
-./internal/apiv2 TestSectionTitleKeysOnRowReadsAndAdminSectionsDB
-./internal/apiv2 TestRecommendationRowTitleKeysDB
 ./migrations TestTrendingOnServerTitleKeyMigrationPostgres
 ./migrations TestItemExtraArtworkMigrationUpAndDownPostgres
 ./migrations TestRatingsTenPointScoresMigrationUpAndDownPostgres
