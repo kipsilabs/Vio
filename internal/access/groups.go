@@ -27,6 +27,7 @@ type GroupPolicy struct {
 	TranscodeAllowed           bool
 	AudioTranscodeAllowed      bool
 	MaxStreams                 int // 0 = no cap
+	ConditionalLiveStreams     int // -1 = unlimited, 0 = none
 	MaxTranscodes              int
 	MaxRemoteStreamBitrateKbps int      // 0 = unlimited
 	MaxLocalStreamBitrateKbps  int      // 0 = unlimited
