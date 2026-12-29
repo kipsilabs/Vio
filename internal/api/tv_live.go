@@ -346,7 +346,11 @@ var (
 // would hand one test's dependencies to the next.
 func liveTVFor(deps Dependencies, settings *tv.SettingsReader, events *tv.Events, viewers apimw.ViewerResolver) *liveTV {
 	if deps.AppContext == nil || deps.AppContext.Done() == nil {
-		return buildLiveTV(livetv.NewMemoryJobs(context.Background()), deps, settings, events, viewers)
+		core := buildLiveTV(livetv.NewMemoryJobs(context.Background()), deps, settings, events, viewers)
+		if deps.liveCore != nil {
+			deps.liveCore.Store(core)
+		}
+		return core
 	}
 	until := deps.AppContext.Done()
 	liveTVProcess.Lock()
@@ -355,6 +359,9 @@ func liveTVFor(deps Dependencies, settings *tv.SettingsReader, events *tv.Events
 		return liveTVOfProcess
 	}
 	core := buildLiveTV(livetv.NewMemoryJobs(deps.AppContext), deps, settings, events, viewers)
+	if deps.liveCore != nil {
+		deps.liveCore.Store(core)
+	}
 	done := startLiveTV(deps.AppContext, core)
 	if deps.RegisterShutdownWork != nil {
 		deps.RegisterShutdownWork(done)

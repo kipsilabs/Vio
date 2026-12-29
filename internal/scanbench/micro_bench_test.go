@@ -79,7 +79,7 @@ func BenchmarkNamingParse(b *testing.B) {
 	b.Run("infer_roots_200_movies", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			inference := naming.NewRootInference("movies", movieRoot)
+			inference := naming.NewRootInference("movies", 0, nil, movieRoot)
 			for _, path := range bulkPaths {
 				inference.Add(path)
 			}

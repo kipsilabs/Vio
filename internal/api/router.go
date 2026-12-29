@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -231,9 +232,12 @@ type Dependencies struct {
 	// process's bootstrap settings, so the admin UI can say so.
 	BootstrapEnvVars             map[string]string
 	BootstrapSensitiveConfigured map[string]bool
-	BootstrapSensitiveValues     map[string]string
-	RedisBootstrapAvailable      bool
-	AppContext                   context.Context
+	// liveCore is set by newChiRouter and filled in once the router has built
+	// the live TV core; useBaseMiddleware adopts verified live hops through it.
+	liveCore                 *atomic.Pointer[liveTV]
+	BootstrapSensitiveValues map[string]string
+	RedisBootstrapAvailable  bool
+	AppContext               context.Context
 	// RegisterShutdownWork retains asynchronous cleanup completion until main's
 	// graceful-shutdown deadline. Nil is valid in tests and embedded routers.
 	RegisterShutdownWork func(<-chan struct{})
@@ -663,6 +667,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 		deps.TMDB = tmdb.NewClient(tmdbAPIKey, tmdb.RequestsPerSecond)
 	}
 
+	if deps.liveCore == nil {
+		deps.liveCore = &atomic.Pointer[liveTV]{}
+	}
 	useBaseMiddleware(r, deps)
 	if overlay := deps.overlayOrigins(); overlay != nil {
 		handlers.SetWebSocketOverlayOrigins(overlay)
@@ -4628,6 +4635,9 @@ func useBaseMiddleware(r chi.Router, deps Dependencies) {
 	// Client IP resolution must run before request logging.
 	if deps.ClientIPResolver != nil {
 		r.Use(clientip.Middleware(deps.ClientIPResolver))
+	}
+	if deps.liveCore != nil {
+		r.Use(adoptLiveHop(deps.liveCore))
 	}
 
 	// Ingress token from network access provider plugins: validated and

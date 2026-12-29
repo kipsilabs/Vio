@@ -2,7 +2,6 @@ package apiv2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,13 +16,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/livetv/channellogo"
 	"github.com/Silo-Server/silo-server/internal/tv"
 )
-
-func decodeBody(t *testing.T, rec interface{ String() string }, into any) {
-	t.Helper()
-	if err := json.Unmarshal([]byte(rec.String()), into); err != nil {
-		t.Fatalf("decode: %v: %s", err, rec.String())
-	}
-}
 
 // fakeTV serves fixed TV settings. An update answers what it would store and
 // stores nothing, so the shared fixture handler stays the same for every case.

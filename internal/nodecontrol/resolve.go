@@ -125,7 +125,18 @@ func (s *Server) verifyToken(token string) (*streamtoken.Claims, *resolveRefusal
 	if strings.TrimSpace(secret) == "" {
 		return nil, refuseUnavailable
 	}
-	claims, err := streamtoken.Verify(token, secret)
+	var (
+		claims *streamtoken.Claims
+		err    error
+	)
+	switch {
+	case IsForwardToken(token):
+		claims, err = VerifyForwardToken(token, secret)
+	case s.opts.StreamTokens != nil:
+		claims, err = s.opts.StreamTokens.Verify(token)
+	default:
+		claims, err = streamtoken.Verify(token, secret)
+	}
 	if err != nil {
 		return nil, refuseInvalidToken
 	}

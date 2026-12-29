@@ -24,6 +24,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/opslog"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
+	"github.com/Silo-Server/silo-server/internal/streamtoken"
 )
 
 // NodeDirectory reads stream node rows. *nodepool.Repository implements it.
@@ -101,6 +102,13 @@ type Options struct {
 	// answers 503 to a request that needs a token verified while it is nil or
 	// returns "".
 	StreamSecret func() string
+	// StreamTokens verifies the stream tokens nodes pass through, in the
+	// shared-secret and the Ed25519 format. Nil verifies the shared-secret
+	// format alone, with StreamSecret.
+	StreamTokens streamtoken.Verifier
+	// StreamTokenKeys returns the public Ed25519 stream token keys a proxy's
+	// configuration document carries; nil, or an empty set, carries none.
+	StreamTokenKeys func() streamtoken.KeySet
 	// Recipes is the transport recipe store resolve reads; nil holds none.
 	Recipes RecipeSource
 	// Deny is the playback deny marker store resolve checks; nil denies

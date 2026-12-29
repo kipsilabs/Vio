@@ -97,6 +97,7 @@ type CreateUserInput struct {
 	LibraryIDs                 []int
 	MaxPlaybackQuality         *string
 	MaxStreams                 *int
+	ConditionalLiveStreams     *int
 	MaxTranscodes              *int
 	MaxRemoteStreamBitrateKbps *int
 	MaxLocalStreamBitrateKbps  *int
@@ -146,6 +147,7 @@ type UpdateUserInput struct {
 	LibraryIDs                 Optional[[]int]
 	MaxPlaybackQuality         Optional[string]
 	MaxStreams                 Optional[int]
+	ConditionalLiveStreams     Optional[int]
 	MaxTranscodes              Optional[int]
 	MaxRemoteStreamBitrateKbps Optional[int]
 	MaxLocalStreamBitrateKbps  Optional[int]
