@@ -331,6 +331,8 @@ type Dependencies struct {
 	// codes each account tries, shared with the Jellyfin-compatible API's
 	// Authorize route. Nil gets a process-local limiter.
 	QuickConnectCodeAttempts *ratelimit.AttemptLimiter
+	Issues                   *issues.Service  // reported issues (nil without a database)
+	IssueTrackers            *issues.Trackers // issue tracker connections (nil without a database)
 	// SignInAttempts bounds password sign-ins per sign-in name, shared with
 	// the Jellyfin and Audiobookshelf sign-ins so every surface counts against
 	// one budget. Nil gets a process-local limiter.
@@ -3848,16 +3850,21 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.OpsLogRepo != nil {
 		v2deps.AdminOperationalLogs = deps.OpsLogRepo
 	}
-	if deps.DB != nil && itemRepo != nil {
+	if deps.Issues != nil {
+		v2deps.Issues = deps.Issues
+	} else if deps.DB != nil && itemRepo != nil {
 		// Reported issues read through the catalog's access filter. Playback
 		// context needs a session snapshot the fork does not wire yet.
 		issuesStore := issues.NewStore(deps.DB)
 		v2deps.Issues = issues.NewService(issuesStore, itemRepo, nil)
-		if deps.PluginService != nil {
-			v2deps.IssueTrackers = issues.NewTrackers(issuesStore, deps.SecretCipher,
-				issueTrackerPlugins{svc: deps.PluginService},
-				issueRequestServers{repo: mediarequests.NewRepository(deps.DB, deps.SecretCipher), pool: deps.DB})
-		}
+	}
+	if deps.IssueTrackers != nil {
+		v2deps.IssueTrackers = deps.IssueTrackers
+	} else if deps.DB != nil && deps.PluginService != nil {
+		issuesStore := issues.NewStore(deps.DB)
+		v2deps.IssueTrackers = issues.NewTrackers(issuesStore, deps.SecretCipher,
+			issueTrackerPlugins{svc: deps.PluginService},
+			issueRequestServers{repo: mediarequests.NewRepository(deps.DB, deps.SecretCipher), pool: deps.DB})
 	}
 	if deps.ActivityLogRepo != nil {
 		v2deps.AdminAuditLogs = deps.ActivityLogRepo
