@@ -19,6 +19,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
+	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
 const setupMediaTypeJSON = "application/json"
@@ -32,6 +33,14 @@ type AuthHandler struct {
 	oauthRoutesAvailable bool
 	accessGroups         access.GroupPolicyProvider
 	checkPrimaryProfile  apimw.PrimaryProfileChecker
+	// appKeys signs devices in with app keys; nil until SetAppKeySignIn.
+	appKeys *auth.AppKeySignIn
+	// householdStores opens an account's profiles for the main-profile rule
+	// (ActsAsVerifiedMainProfile); nil refuses everyone.
+	householdStores userstore.UserStoreProvider
+	// profilesOutsidePostgres is set when those profiles are not Postgres
+	// rows (SetHouseholdStores).
+	profilesOutsidePostgres bool
 }
 
 // DirectRevoker withdraws the direct-connection enrollments that a sign-out, a

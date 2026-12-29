@@ -101,6 +101,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/serversettings"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/shuffle"
+	"github.com/Silo-Server/silo-server/internal/signinlinks"
 	"github.com/Silo-Server/silo-server/internal/storagetransition"
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
 	"github.com/Silo-Server/silo-server/internal/subtitles"
@@ -3932,6 +3933,27 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.Sessions = authHandler
 		v2deps.PluginLaunch = authHandler
 	}
+	if deps.DB != nil && authHandler != nil && authService != nil {
+		// Enrollment is a process opt-in. Keep the service wired for existing
+		// devices, recovery and revocation even when new setup is closed.
+		enrollment := auth.ExistingAppKeysOnly
+		if deps.Config != nil && deps.Config.SyncEnabled {
+			enrollment = auth.AllowAppKeyEnrollment
+		}
+		appKeySignIn := auth.NewAppKeySignIn(deps.DB, authService, enrollment)
+		if invitationService != nil {
+			appKeySignIn.SetJoinClaimer(invitationService)
+		}
+		authHandler.SetAppKeySignIn(appKeySignIn)
+		authHandler.SetHouseholdStores(deps.UserStoreProvider, profilesOutsidePostgres(deps.Config))
+		v2deps.AppKeys = authHandler
+		v2deps.AdminAppKeys = authHandler
+		if userRepo != nil && settingsRepo != nil {
+			signInLinks := signinlinks.NewService(appKeySignIn, userRepo, mail.NewSMTPSender(settingsRepo), settingsRepo, deps.EmailBrand)
+			signInLinks.OnSessionsRevoked(deps.OnUserSessionsRevoked)
+			v2deps.SignInLinks = handlers.NewSignInLinkHandler(signInLinks)
+		}
+	}
 	if oauthHandler != nil {
 		v2deps.OAuth = oauthHandler
 	}
@@ -5089,6 +5111,10 @@ func metadataAIConfigFromServer(cfg *config.Config) metadatatranslation.Config {
 // v2Dependencies assembles the gates the v2 listener composes onto its
 // operations from the same middleware values the v1 groups use, so the two
 // surfaces cannot drift in authorization strength.
+func profilesOutsidePostgres(cfg *config.Config) bool {
+	return cfg != nil && cfg.UserDB.Backend == "sqlite"
+}
+
 func v2Dependencies(
 	deps Dependencies,
 	auth *apimw.AuthMiddleware,

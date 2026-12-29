@@ -550,10 +550,15 @@ type Dependencies struct {
 	AdminSubtitleDelete     AdminSubtitleDeleteService
 	AdminAPIKeys            AdminAPIKeyService
 	PersonalAPIKeys         PersonalAPIKeyService
-	PolicyCapability        PolicyCapabilityService
-	Branding                BrandingService
-	OverlayImages           OverlayImageService
-	ArtworkStore            blobstore.Store
+	// AppKeys stores app keys; nil reports the capability not_configured.
+	AppKeys AppKeyService
+	// AdminAppKeys lists and revokes another account's app keys; nil leaves
+	// those operations not configured and the account capability app_keys false.
+	AdminAppKeys     AdminAppKeyService
+	PolicyCapability PolicyCapabilityService
+	Branding         BrandingService
+	OverlayImages    OverlayImageService
+	ArtworkStore     blobstore.Store
 	// ItemPosters mints and checks the admin poster URLs (admin session rows,
 	// request posters) the raw artwork routes serve.
 	ItemPosters      *artworkurl.ItemPosters
@@ -568,6 +573,7 @@ type Dependencies struct {
 	AdminInviteCodes                   AdminInviteCodeService
 	Invitations                        InvitationService
 	PasswordResets                     PasswordResetService
+	SignInLinks                        SignInLinkService
 	AdminSubtitleProviderConfiguration AdminSubtitleProviderConfigurationService
 	// PersonalCollections manages a profile's own collections and groups
 	// (*handlers.CollectionHandler).
