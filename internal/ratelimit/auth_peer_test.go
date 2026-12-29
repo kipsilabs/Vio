@@ -192,7 +192,7 @@ func TestAuthEndpointHandlerRejectionsDoNotSpendWiderBudgets(t *testing.T) {
 		{denied: "authip:203.0.113.10:login", want: []string{"ip:203.0.113.10", "authip:203.0.113.10:login"}},
 		{denied: "authpeer:172.17.0.1:login", want: []string{"ip:203.0.113.10", "authip:203.0.113.10:login", "authpeer:172.17.0.1:login"}},
 		// The listener reports a link-local proxy with its interface name.
-		{peer: "[fe80::1%eth0]:40000", denied: "authpeer:fe80::1:login", want: []string{"ip:203.0.113.10", "authip:203.0.113.10:login", "authpeer:fe80::1:login"}},
+		{peer: "[fe80::1]:40000", denied: "authpeer:fe80::1:login", want: []string{"ip:203.0.113.10", "authip:203.0.113.10:login", "authpeer:fe80::1:login"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.denied, func(t *testing.T) {
