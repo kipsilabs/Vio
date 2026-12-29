@@ -229,6 +229,12 @@ func newSharedAttemptLimiter(client *redis.Client, p AttemptPolicy) *AttemptLimi
 // IsLocked reports whether key is currently locked out without counting a new
 // attempt. Callers that only want to charge misses (such as public capability
 // slug lookups) check IsLocked before the lookup and call Reserve on misses.
+// Locked reports whether key is currently locked out, without counting an
+// attempt. It is IsLocked under the name the PIN reserve path uses.
+func (l *AttemptLimiter) Locked(ctx context.Context, key string) (retryAfter time.Duration, locked bool) {
+	return l.IsLocked(ctx, key)
+}
+
 func (l *AttemptLimiter) IsLocked(ctx context.Context, key string) (retryAfter time.Duration, locked bool) {
 	if l == nil {
 		return 0, false
