@@ -27,16 +27,32 @@ const (
 // account_required: the provider admitted the person, but the server has no
 // account for them and does not create one.
 var (
-	TypeNotPermitted            = ProblemType{"not_permitted", http.StatusForbidden, "Not permitted"}
-	TypeAccountRequired         = ProblemType{"account_required", http.StatusForbidden, "Account required"}
-	TypeLocalLoginDisabled      = ProblemType{"local_login_disabled", http.StatusForbidden, "Local password sign-in disabled"}
-	TypeProviderPasswordExpired = ProblemType{"password_expired", http.StatusForbidden, "Password expired"}
-	TypeEmailInUse              = ProblemType{"email_in_use", http.StatusConflict, "Email in use"}
-	TypeIdentityLinkedElsewhere = ProblemType{"identity_linked_elsewhere", http.StatusConflict, "Identity linked elsewhere"}
-	TypeProviderAlreadyEnabled  = ProblemType{"provider_already_enabled", http.StatusConflict, "Provider already enabled"}
-	TypeBreakGlassRequired      = ProblemType{"break_glass_required", http.StatusConflict, "Break-glass account required"}
-	TypeLastSignInMethod        = ProblemType{"last_sign_in_method", http.StatusConflict, "Last sign-in method"}
-	TypeProviderUnavailable     = ProblemType{"provider_unavailable", http.StatusServiceUnavailable, "Provider unavailable"}
+	TypeNotPermitted                 = ProblemType{"not_permitted", http.StatusForbidden, "Not permitted"}
+	TypeAccountRequired              = ProblemType{"account_required", http.StatusForbidden, "Account required"}
+	TypeLocalLoginDisabled           = ProblemType{"local_login_disabled", http.StatusForbidden, "Local password sign-in disabled"}
+	TypeProviderPasswordExpired      = ProblemType{"password_expired", http.StatusForbidden, "Password expired"}
+	TypeProviderSignInRequired       = ProblemType{"provider_sign_in_required", http.StatusConflict, "Provider sign-in required"}
+	TypeRecentSignInRequired         = ProblemType{"recent_sign_in_required", http.StatusForbidden, "Recent sign-in required"}
+	TypeChallengeInvalid             = ProblemType{"challenge_invalid", http.StatusUnauthorized, "Challenge invalid"}
+	TypeSignatureInvalid             = ProblemType{"signature_invalid", http.StatusUnauthorized, "Signature invalid"}
+	TypeOriginMismatch               = ProblemType{"origin_mismatch", http.StatusForbidden, "Origin mismatch"}
+	TypeKeyDenied                    = ProblemType{"key_denied", http.StatusForbidden, "Device key denied"}
+	TypeAppGrantInvalid              = ProblemType{"app_grant_invalid", http.StatusForbidden, "App grant invalid"}
+	TypeAppGrantExpired              = ProblemType{"app_grant_expired", http.StatusForbidden, "App grant expired"}
+	TypeProfileSetStale              = ProblemType{"profile_set_stale", http.StatusConflict, "Profile set stale"}
+	TypeMainProfileRequired          = ProblemType{"main_profile_required", http.StatusForbidden, "Main profile required"}
+	TypeAppCodeInvalid               = ProblemType{"app_code_invalid", http.StatusNotFound, "App code invalid"}
+	TypeDirectDeviceLimit            = ProblemType{"direct_device_limit", http.StatusConflict, "Direct device limit"}
+	TypeDirectNodeKeyConflict        = ProblemType{"direct_node_key_conflict", http.StatusConflict, "Direct node key conflict"}
+	TypeNodePairingClosed            = ProblemType{"node_pairing_closed", http.StatusGone, "Node pairing closed"}
+	TypePlaybackSessionPausedTimeout = ProblemType{"playback_session_paused_timeout", http.StatusGone, "Playback session paused too long"}
+	TypePlaybackTransportSuperseded  = ProblemType{"playback_transport_superseded", http.StatusNotFound, "Playback transport superseded"}
+	TypeEmailInUse                   = ProblemType{"email_in_use", http.StatusConflict, "Email in use"}
+	TypeIdentityLinkedElsewhere      = ProblemType{"identity_linked_elsewhere", http.StatusConflict, "Identity linked elsewhere"}
+	TypeProviderAlreadyEnabled       = ProblemType{"provider_already_enabled", http.StatusConflict, "Provider already enabled"}
+	TypeBreakGlassRequired           = ProblemType{"break_glass_required", http.StatusConflict, "Break-glass account required"}
+	TypeLastSignInMethod             = ProblemType{"last_sign_in_method", http.StatusConflict, "Last sign-in method"}
+	TypeProviderUnavailable          = ProblemType{"provider_unavailable", http.StatusServiceUnavailable, "Provider unavailable"}
 	// TypeSubtitleSourceUnavailable is a subtitle sidecar whose live source
 	// layout could not be verified before the response would commit. It is
 	// retryable: the client waits for Retry-After and asks again once the
@@ -165,7 +181,7 @@ var (
 	TypeFileUnavailable                         = ProblemType{"file_unavailable", http.StatusNotFound, "File unavailable"}
 	TypeFileAccessDenied                        = ProblemType{"file_access_denied", http.StatusForbidden, "File access denied"}
 	TypeFormatUnavailable                       = ProblemType{"format_unavailable", http.StatusNotAcceptable, "Format unavailable"}
-	catalog                                     = []ProblemType{TypeRangeNotSatisfiable, TypeDeviceLoginExpired, TypeUnsupportedSource, TypeMalformedRequest, TypeInvalidCursor, TypeAuthenticationRequired, TypeInvalidToken, TypeSessionExpired, TypePermissionDenied, TypeProfileVerificationRequired, TypePushInstallationKeyMismatch, TypeNotFound, TypeMethodNotAllowed, TypeNotAcceptable, TypeRequestTimeout, TypeConflict, TypeIdempotencyConflict, TypeJobNotCancelable, TypeCapabilityDisabled, TypeCapabilityNotConfigured, TypePreconditionFailed, TypePayloadTooLarge, TypeUnsupportedMediaType, TypeValidationFailed, TypePreconditionRequired, TypeRateLimited, TypeInternalError, TypeCapabilityUnsupported, TypeDependencyUnavailable, TypeClientUpgradeRequired, TypeSyncResetRequired, TypeSnapshotRequestConflict, TypeProgressSnapshotTooLarge, TypePlaybackInstallationChanged, TypePlaybackSessionEnded, TypePlaybackProgressConflict, TypePasswordChangeRequired, TypeNotPermitted, TypeAccountRequired, TypeLocalLoginDisabled, TypeProviderPasswordExpired, TypeEmailInUse, TypeIdentityLinkedElsewhere, TypeProviderAlreadyEnabled, TypeBreakGlassRequired, TypeLastSignInMethod, TypeProviderUnavailable, TypeSubtitleSourceUnavailable, TypeSubtitlePageUnavailable, TypeInvalidGrant, TypeAccountDisabled, TypeLocalPasswordRequired, TypeAlreadyLinked, TypeTokenRefreshRequired, TypeNetworkIdentityRequired, TypePreparedFileExpired, TypeDeviceBindingMismatch, TypeRestoreSetChanged, TypeBackupUnauthenticated, TypeNodeDeploymentManaged, TypeUploadLimitReached, TypeTVStreamLimitReached, TypeTVSessionEnded, TypeTVUnsupportedSource, TypeTVEpochRetired, TypeTVSourceRefused, TypeTVStreamStopped}
+	catalog                                     = []ProblemType{TypeRangeNotSatisfiable, TypeDeviceLoginExpired, TypeUnsupportedSource, TypeMalformedRequest, TypeInvalidCursor, TypeAuthenticationRequired, TypeInvalidToken, TypeSessionExpired, TypePermissionDenied, TypeProfileVerificationRequired, TypePushInstallationKeyMismatch, TypeNotFound, TypeMethodNotAllowed, TypeNotAcceptable, TypeRequestTimeout, TypeConflict, TypeIdempotencyConflict, TypeJobNotCancelable, TypeCapabilityDisabled, TypeCapabilityNotConfigured, TypePreconditionFailed, TypePayloadTooLarge, TypeUnsupportedMediaType, TypeValidationFailed, TypePreconditionRequired, TypeRateLimited, TypeInternalError, TypeCapabilityUnsupported, TypeDependencyUnavailable, TypeClientUpgradeRequired, TypeSyncResetRequired, TypeSnapshotRequestConflict, TypeProgressSnapshotTooLarge, TypePlaybackInstallationChanged, TypePlaybackSessionEnded, TypePlaybackProgressConflict, TypePasswordChangeRequired, TypeNotPermitted, TypeAccountRequired, TypeLocalLoginDisabled, TypeProviderPasswordExpired, TypeEmailInUse, TypeIdentityLinkedElsewhere, TypeProviderAlreadyEnabled, TypeBreakGlassRequired, TypeLastSignInMethod, TypeProviderUnavailable, TypeSubtitleSourceUnavailable, TypeSubtitlePageUnavailable, TypeInvalidGrant, TypeAccountDisabled, TypeLocalPasswordRequired, TypeAlreadyLinked, TypeTokenRefreshRequired, TypeNetworkIdentityRequired, TypePreparedFileExpired, TypeDeviceBindingMismatch, TypeRestoreSetChanged, TypeBackupUnauthenticated, TypeNodeDeploymentManaged, TypeUploadLimitReached, TypeTVStreamLimitReached, TypeTVSessionEnded, TypeTVUnsupportedSource, TypeTVEpochRetired, TypeTVSourceRefused, TypeTVStreamStopped, TypeProviderSignInRequired, TypeRecentSignInRequired, TypeChallengeInvalid, TypeSignatureInvalid, TypeOriginMismatch, TypeKeyDenied, TypeAppGrantInvalid, TypeAppGrantExpired, TypeProfileSetStale, TypeMainProfileRequired, TypeAppCodeInvalid, TypeDirectDeviceLimit, TypeDirectNodeKeyConflict, TypeNodePairingClosed, TypePlaybackSessionPausedTimeout, TypePlaybackTransportSuperseded}
 	defaultTypeByStatus                         = map[int]ProblemType{}
 	problemContentType                          = "application/problem+json"
 	_                         error             = (*Problem)(nil)
@@ -450,7 +466,18 @@ const (
 	codeMalformedJSON    = "malformed_json"
 	codeMalformedForm    = "malformed_form"
 	// codeManagedByEnvironment refuses a change owned by an environment declaration.
-	codeManagedByEnvironment = "managed_by_environment"
+	codeManagedByEnvironment   = "managed_by_environment"
+	codeDuplicate              = "duplicate"
+	codeKeyEnrolled            = "key_enrolled"
+	codeCollectionNotLive      = "collection_not_live"
+	codeNoLibraryAccess        = "no_library_access"
+	codeNoMaturityLimits       = "no_maturity_limits"
+	codeNotATitle              = "not_a_title"
+	codePasswordNeedsSpecial   = "password_needs_special"
+	codePasswordNeedsUppercase = "password_needs_uppercase"
+	codePasswordTooLong        = "password_too_long"
+	codePasswordTooShort       = "password_too_short"
+	codeReorderedSeries        = "reordered_series"
 
 	locationBody     = "body"
 	locationBodyFile = "body.file"
