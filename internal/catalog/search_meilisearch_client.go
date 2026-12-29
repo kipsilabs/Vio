@@ -25,6 +25,10 @@ type meilisearchClient struct {
 	// plainDocuments sends document batches uncompressed, after a gzipped one
 	// was refused and its plain retry accepted. See AddDocuments.
 	plainDocuments atomic.Bool
+	// fetchFailing records that the last document fetch failed, so the indexer
+	// logs the first failure and the first success after it, not every run. See
+	// CatalogSearchIndexer.fetchIndexedDigests.
+	fetchFailing atomic.Bool
 }
 
 type meilisearchHTTPError struct {
@@ -654,32 +658,29 @@ func (c *meilisearchClient) FetchDocumentDigests(ctx context.Context, uid string
 	return digests, nil
 }
 
-func (c *meilisearchClient) FetchDocumentDigests(ctx context.Context, uid string, ids []string) (map[string]meilisearchDocumentDigests, error) {
-	if len(ids) == 0 {
-		return map[string]meilisearchDocumentDigests{}, nil
+// meilisearchTaskFinishedError reports a task Meilisearch finished without
+// success: its status is failed or canceled.
+type meilisearchTaskFinishedError struct {
+	UID     int64
+	Status  string
+	Message string
+}
+
+func (e *meilisearchTaskFinishedError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("meilisearch task %d %s: %s", e.UID, e.Status, e.Message)
 	}
-	request := struct {
-		IDs    []string `json:"ids"`
-		Fields []string `json:"fields"`
-		Limit  int      `json:"limit"`
-	}{IDs: ids, Fields: []string{"content_id", "doc_digest", "vector_digest"}, Limit: len(ids)}
-	var out struct {
-		Results []struct {
-			ContentID    string `json:"content_id"`
-			DocDigest    string `json:"doc_digest"`
-			VectorDigest string `json:"vector_digest"`
-		} `json:"results"`
-		Total int `json:"total"`
-	}
-	if err := c.do(ctx, http.MethodPost, "/indexes/"+url.PathEscape(uid)+"/documents/fetch", request, &out); err != nil {
-		return nil, err
-	}
-	if len(out.Results) < out.Total {
-		return nil, fmt.Errorf("%w: %d of %d", errMeilisearchFetchIncomplete, len(out.Results), out.Total)
-	}
-	digests := make(map[string]meilisearchDocumentDigests, len(out.Results))
-	for _, result := range out.Results {
-		digests[result.ContentID] = meilisearchDocumentDigests{DocDigest: result.DocDigest, VectorDigest: result.VectorDigest}
-	}
-	return digests, nil
+	return fmt.Sprintf("meilisearch task %d %s", e.UID, e.Status)
+}
+
+// Meilisearch task statuses.
+const (
+	meilisearchTaskSucceeded = "succeeded"
+	meilisearchTaskFailed    = "failed"
+	meilisearchTaskCanceled  = "canceled"
+)
+
+// meilisearchTaskIsFinished reports whether status is one a task never leaves.
+func meilisearchTaskIsFinished(status string) bool {
+	return status == meilisearchTaskSucceeded || status == meilisearchTaskFailed || status == meilisearchTaskCanceled
 }
