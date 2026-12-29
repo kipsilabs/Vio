@@ -36,9 +36,14 @@ func newArtworkLockFixture(t *testing.T, name string) *artworkLockFixture {
 		episodes: NewEpisodeRepository(pool),
 		seriesID: fmt.Sprintf("%s-%d", name, time.Now().UnixNano()),
 	}
+	var folder int
+	if err := pool.QueryRow(ctx, `INSERT INTO media_folders(type,name) VALUES('series',$1) RETURNING id`, f.seriesID).Scan(&folder); err != nil {
+		t.Fatal(err)
+	}
 	f.details = NewDetailService(f.items, f.episodes, f.seasons, NewPersonRepository(pool), noFileVersions{})
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM media_items WHERE content_id = $1`, f.seriesID)
+		_, _ = pool.Exec(ctx, `DELETE FROM media_folders WHERE id = $1`, folder)
 		_, _ = pool.Exec(ctx, `DELETE FROM artwork_revision_gc_candidates WHERE original_path LIKE $1`, "test-lock/"+f.seriesID+"/%")
 	})
 
