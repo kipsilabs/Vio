@@ -870,6 +870,15 @@ const (
 	// SharedProgressStore and SessionExpiryCandidate.
 	NoProgressSessionGrace = 30 * time.Minute
 
+	// SharedProgressMargin covers progress a server has made but not saved
+	// yet: shared progress ends a play only once it is this much older than
+	// NoProgressSessionGrace.
+	SharedProgressMargin = time.Minute
+
+	// ResumeProgressGrace lets the web player use up to two minutes of
+	// buffered HLS at 0.5x, plus the time needed to save the next delivery.
+	ResumeProgressGrace = 4*time.Minute + SharedProgressMargin
+
 	// remoteTransportIdleGrace is the floor on the idle windows for a session
 	// whose media is served by another node. See remoteTransportGrace: it must
 	// outlast a heartbeat gap on an otherwise healthy proxy stream, while still

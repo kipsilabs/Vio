@@ -205,7 +205,8 @@ type CompatPlaybackStore interface {
 	Put(session PlaybackSession)
 	// PutNegotiated stores a PlaybackInfo negotiation and atomically replaces
 	// older, still-unstarted negotiations for the same client device and item.
-	PutNegotiated(session PlaybackSession)
+	PutNegotiated(session PlaybackSession) error
+	Lookup(id string) (*PlaybackSession, bool, error)
 	// Get returns a session when it exists and is not expired.
 	Get(id string) (*PlaybackSession, bool)
 	// Delete removes a session.
@@ -311,8 +312,15 @@ func (s *PlaybackSessionStore) Put(session PlaybackSession) {
 // and Stopped reports. Replacing only unstarted sessions keeps real concurrent
 // playback intact while preventing the abandoned negotiation from later
 // publishing a stale pause.
-func (s *PlaybackSessionStore) PutNegotiated(session PlaybackSession) {
-	s.putNegotiatedNormalized(session)
+func (s *PlaybackSessionStore) PutNegotiated(session PlaybackSession) error {
+	_, _ = s.putNegotiatedNormalized(session)
+	return nil
+}
+
+// Lookup implements CompatPlaybackStore. The in-memory store cannot fail.
+func (s *PlaybackSessionStore) Lookup(id string) (*PlaybackSession, bool, error) {
+	session, ok := s.Get(id)
+	return session, ok, nil
 }
 
 // putNormalized stores or replaces a compat playback session and returns the
@@ -329,12 +337,12 @@ func (s *PlaybackSessionStore) putNormalized(session PlaybackSession) PlaybackSe
 	return session
 }
 
-func (s *PlaybackSessionStore) putNegotiatedNormalized(session PlaybackSession) (PlaybackSession, []string) {
+func (s *PlaybackSessionStore) putNegotiatedNormalized(session PlaybackSession) (PlaybackSession, []PlaybackSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	session = s.normalizeSession(session)
-	removed := make([]string, 0, 1)
+	var removed []PlaybackSession
 	if session.CompatToken != "" && session.ClientDeviceID != "" && session.RouteItemID != "" {
 		for id, existing := range s.sessions {
 			if id == session.ID || existing.Terminal || existing.UpstreamSessionID != "" {
@@ -345,12 +353,24 @@ func (s *PlaybackSessionStore) putNegotiatedNormalized(session PlaybackSession) 
 				mediaSourceIDsEqual(existing.RouteItemID, session.RouteItemID) &&
 				existing.NegotiationVariant == session.NegotiationVariant {
 				delete(s.sessions, id)
-				removed = append(removed, id)
+				removed = append(removed, existing)
 			}
 		}
 	}
 	s.sessions[session.ID] = session
 	return session, removed
+}
+
+func (s *PlaybackSessionStore) undoNegotiated(id string, displaced []PlaybackSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.sessions, id)
+	for _, session := range displaced {
+		if _, ok := s.sessions[session.ID]; !ok {
+			s.sessions[session.ID] = session
+		}
+	}
 }
 
 func (s *PlaybackSessionStore) normalizeSession(session PlaybackSession) PlaybackSession {

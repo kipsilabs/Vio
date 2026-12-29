@@ -226,17 +226,16 @@ func (d *DurableCompatPlaybackStore) Put(session PlaybackSession) {
 // unstarted negotiations for the same compat token, client device, and item.
 // The advisory transaction lock makes the replacement atomic across Silo
 // processes; the in-memory mutation is likewise atomic for the local process.
-func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) {
+func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) error {
 	if d.pool == nil {
-		d.mem.PutNegotiated(session)
-		return
+		return d.mem.PutNegotiated(session)
 	}
 
 	scope := negotiatedPlaybackScope(session.CompatToken, session.ClientDeviceID, session.RouteItemID)
 	unlockSession := d.lockSessionMutation(scope)
 	defer unlockSession()
 	d.cacheMutationMu.RLock()
-	stored, locallyRemoved := d.mem.putNegotiatedNormalized(session)
+	stored, displaced := d.mem.putNegotiatedNormalized(session)
 	defer d.finishCacheMutation(stored.ID, stored.CompatToken)
 	d.markIDValidated(stored.ID)
 
@@ -244,19 +243,26 @@ func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) {
 	defer cancel()
 	durablyRemoved, err := d.replaceUnstartedNegotiation(ctx, stored)
 	if err != nil {
-		d.markUnpersisted(stored.ID)
 		slog.WarnContext(ctx, "persist negotiated compat playback session failed",
 			"component", "jellycompat",
 			"error", err,
 			"play_session_id", playSessionFingerprint(stored.ID),
 		)
-	} else {
-		d.clearUnpersisted(stored.ID)
+		// The transaction rolled back, so the displaced negotiations are still
+		// durable and the client may hold their URLs: put them back in the
+		// cache with their bookkeeping untouched.
+		d.mem.undoNegotiated(stored.ID, displaced)
+		for _, s := range displaced {
+			d.bumpCacheGenerations(s.ID, "")
+		}
+		d.invalidateValidation("", stored.CompatToken)
+		return err
 	}
+	d.clearUnpersisted(stored.ID)
 
-	removed := make(map[string]struct{}, len(locallyRemoved)+len(durablyRemoved))
-	for _, id := range locallyRemoved {
-		removed[id] = struct{}{}
+	removed := make(map[string]struct{}, len(displaced)+len(durablyRemoved))
+	for _, s := range displaced {
+		removed[s.ID] = struct{}{}
 	}
 	for _, id := range durablyRemoved {
 		removed[id] = struct{}{}
@@ -268,6 +274,33 @@ func (d *DurableCompatPlaybackStore) PutNegotiated(session PlaybackSession) {
 		d.bumpCacheGenerations(id, "")
 	}
 	d.invalidateValidation("", stored.CompatToken)
+	return nil
+}
+
+// Lookup is Get that reports a failed durable read when no cached copy can
+// stand in for the row, so a PlaySessionId grant can answer a retryable error
+// instead of treating an unreadable session as absent.
+func (d *DurableCompatPlaybackStore) Lookup(id string) (*PlaybackSession, bool, error) {
+	if d.pool == nil {
+		return d.mem.Lookup(id)
+	}
+	if cached, ok := d.mem.Get(id); ok && cached.UpstreamSessionID != "" && !d.shouldRevalidateID(id) {
+		return cached, true, nil
+	}
+	s, ok, err := d.load(id)
+	if err != nil {
+		if current, found := d.mem.Get(id); found {
+			return current, true, nil
+		}
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	d.mem.mu.Lock()
+	d.mem.sessions[s.ID] = *s
+	d.mem.mu.Unlock()
+	return s, true, nil
 }
 
 func (d *DurableCompatPlaybackStore) replaceUnstartedNegotiation(
