@@ -39,6 +39,9 @@ type ProfileHandler struct {
 	// ProfileSetAvailable reports whether a profile set can apply in one
 	// transaction (profiles live in the account database).
 	ProfileSetAvailable bool
+	// JellyfinCompatEnabled reports whether the Jellyfin-compatible surface
+	// is serving (its listener is configured).
+	JellyfinCompatEnabled bool
 	// AccessGroups resolves the profile limit an account inherits from its
 	// access group. Nil resolves every account as ungrouped.
 	AccessGroups   access.GroupPolicyProvider

@@ -33,7 +33,10 @@ type Profile struct {
 	// RequestsBlocked keeps the profile out of requests and request discovery
 	// even when its account may request. Stored as a block, not an allow, so
 	// the zero value of a profile built anywhere keeps today's behavior.
-	RequestsBlocked            bool
+	RequestsBlocked bool
+	// SyncID is the profile's shared ID: a lower-case UUID that is the same
+	// for this profile on every server its person uses; "" when it has none.
+	SyncID                     string
 	QualityPreference          string
 	Language                   string
 	PreferredMetadataLanguage  string // ISO 639-1; "" = inherit library metadata language
