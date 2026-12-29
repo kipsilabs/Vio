@@ -790,3 +790,156 @@ func CreateRestoredProfileInTx(ctx context.Context, tx pgx.Tx, userID int, p Res
 	}
 	return primary, replaceProfileAllowedLibraries(ctx, tx, userID, p.ID, p.AllowedLibraryIDs)
 }
+func deleteProfileRowsTx(ctx context.Context, tx pgx.Tx, userID int, id string) ([]string, deletedProfile, error) {
+	if err := LockSignInIdentities(ctx, tx, userID, false); err != nil {
+		return nil, deletedProfile{}, err
+	}
+	collectionIDs, err := deleteProfileDataTx(ctx, tx, userID, id)
+	if err != nil {
+		return nil, deletedProfile{}, err
+	}
+	var gone deletedProfile
+	err = tx.QueryRow(ctx, "DELETE FROM user_profiles WHERE user_id = $1 AND id = $2 RETURNING COALESCE(sync_id::text, ''), name",
+		userID, id).Scan(&gone.syncID, &gone.name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, deletedProfile{}, fmt.Errorf("profile %s not found", id)
+	}
+	if err != nil {
+		return nil, deletedProfile{}, fmt.Errorf("deleting profile %s: %w", id, err)
+	}
+	return collectionIDs, gone, nil
+}
+
+// deletedProfile is what a profile delete reports of the profile row.
+type deletedProfile struct{ syncID, name string }
+
+// deleteProfileDataTx deletes every row keyed by a profile, but not the
+// profile row, and returns the IDs of the personal collections it deleted.
+func deleteProfileDataTx(ctx context.Context, tx pgx.Tx, userID int, id string) ([]string, error) {
+	// Preferences belong to viewers, not creators, so remove every override
+	// for collections owned by the profile before those collections disappear.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM user_collection_sort_preferences
+		WHERE user_id = $1 AND collection_kind = 'user' AND collection_id IN (
+			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
+		)`, userID, id); err != nil {
+		return nil, fmt.Errorf("deleting collection sort preferences for profile %s: %w", id, err)
+	}
+
+	_, err := tx.Exec(ctx, `
+		DELETE FROM user_personal_collection_items
+		WHERE user_id = $1 AND collection_id IN (
+			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
+		)`, userID, id)
+	if err != nil {
+		return nil, fmt.Errorf("deleting collection items for profile %s: %w", id, err)
+	}
+
+	// Visibility rows of the profile's own collections go with them, as
+	// their items do.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM user_personal_collection_profiles
+		WHERE user_id = $1 AND collection_id IN (
+			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
+		)`, userID, id); err != nil {
+		return nil, fmt.Errorf("deleting collection visibility for profile %s: %w", id, err)
+	}
+
+	// Jellyfin display preferences carry the profile in their key.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM jellycompat_displayprefs WHERE user_id = $1 AND left(prefs_id, length($2)) = $2`,
+		userID, userstore.ProfileDisplayPrefsPrefix(id)); err != nil {
+		return nil, fmt.Errorf("deleting display preferences for profile %s: %w", id, err)
+	}
+	// Jellyfin-compatible sessions signed in as the profile end with it. Every
+	// lookup reads the stored row, so deleting it ends them on all replicas.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM jellycompat_sessions WHERE streamapp_user_id = $1 AND profile_id = $2`,
+		userID, id); err != nil {
+		return nil, fmt.Errorf("deleting Jellyfin sessions for profile %s: %w", id, err)
+	}
+	if err := deleteProfileSectionOverrides(ctx, tx, userID, id); err != nil {
+		return nil, err
+	}
+
+	// The profile's own collections, returned so the caller can remove their
+	// artwork once this commits.
+	rows, err := tx.Query(ctx, "DELETE FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2 RETURNING id", userID, id)
+	if err != nil {
+		return nil, fmt.Errorf("deleting collections for profile %s: %w", id, err)
+	}
+	collectionIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("deleting collections for profile %s: %w", id, err)
+	}
+
+	// Both ordinary deletes and profile-set removals come through here.
+	// A room holding the shared lock must commit before this purge.
+	if err := userstore.LockImportedHistory(ctx, tx, userID, id); err != nil {
+		return nil, err
+	}
+	for _, table := range profileCascadeTables {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE user_id = $1 AND profile_id = $2", table), userID, id); err != nil {
+			return nil, fmt.Errorf("deleting from %s for profile %s: %w", table, id, err)
+		}
+	}
+	return collectionIDs, nil
+}
+
+// deleteProfileSectionOverrides takes a profile's entries out of the account's
+// section-override settings, which hold every profile's overrides for one
+// scope and library in one JSON value (see SaveSectionOverrides). A value left
+// with no entries is deleted, as ResetSectionOverrides does.
+func deleteProfileSectionOverrides(ctx context.Context, tx pgx.Tx, userID int, profileID string) error {
+	err := rewriteSectionOverrides(ctx, tx, userID, func(overrides []userstore.SectionOverride) ([]userstore.SectionOverride, bool) {
+		kept := slices.DeleteFunc(overrides, func(o userstore.SectionOverride) bool { return o.ProfileID == profileID })
+		return kept, len(kept) != len(overrides)
+	})
+	if err != nil {
+		return fmt.Errorf("profile %s: %w", profileID, err)
+	}
+	return nil
+}
+
+// rewriteSectionOverrides passes each of the account's section-override
+// settings through rewrite under lockSectionOverrides, and writes back the
+// ones it reports changed. A value left with no entries is deleted.
+func rewriteSectionOverrides(ctx context.Context, tx pgx.Tx, userID int, rewrite func([]userstore.SectionOverride) ([]userstore.SectionOverride, bool)) error {
+	if err := lockSectionOverrides(ctx, tx, userID); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT key, value FROM user_settings WHERE user_id = $1 AND key LIKE 'section\_overrides:%' FOR UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("reading section overrides: %w", err)
+	}
+	type setting struct{ key, value string }
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
+		var s setting
+		err := row.Scan(&s.key, &s.value)
+		return s, err
+	})
+	if err != nil {
+		return fmt.Errorf("reading section overrides: %w", err)
+	}
+	for _, st := range settings {
+		var overrides []userstore.SectionOverride
+		if err := json.Unmarshal([]byte(st.value), &overrides); err != nil {
+			return fmt.Errorf("decoding section overrides %s: %w", st.key, err)
+		}
+		next, changed := rewrite(overrides)
+		if !changed {
+			continue
+		}
+		if len(next) == 0 {
+			_, err = tx.Exec(ctx, `DELETE FROM user_settings WHERE user_id = $1 AND key = $2`, userID, st.key)
+		} else {
+			data, _ := json.Marshal(next)
+			_, err = tx.Exec(ctx, `UPDATE user_settings SET value = $3 WHERE user_id = $1 AND key = $2`, userID, st.key, string(data))
+		}
+		if err != nil {
+			return fmt.Errorf("writing section overrides %s: %w", st.key, err)
+		}
+	}
+	return nil
+}

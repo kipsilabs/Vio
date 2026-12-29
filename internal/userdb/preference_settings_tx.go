@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -71,6 +72,12 @@ func (tx *preferenceSettingsTx) ListProfileNames(_ context.Context) ([]userstore
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func (tx *preferenceSettingsTx) NewProfileSubtitles(ctx context.Context) (string, error) {
+	var raw string
+	err := tx.exec.QueryRowContext(ctx, "SELECT COALESCE((SELECT value FROM server_settings WHERE key = ?), '')", settingscontract.NewProfileSubtitlesKey).Scan(&raw)
+	return raw, err
 }
 
 func (tx *preferenceSettingsTx) CreateProfile(_ context.Context, profile userstore.Profile) error {
