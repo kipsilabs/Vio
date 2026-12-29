@@ -2083,6 +2083,12 @@ type ItemDetailOptions struct {
 	// SkipFolderPaths leaves a series' FolderPaths empty, as
 	// ItemDetailBatchOptions.SkipFolderPaths does.
 	SkipFolderPaths bool
+	// SkipChapters leaves each version's Chapters empty, as
+	// ItemDetailBatchOptions.SkipChapters does.
+	SkipChapters bool
+	// SkipMarkers leaves playback markers unset, as
+	// ItemDetailBatchOptions.SkipMarkers does.
+	SkipMarkers bool
 }
 
 // GetItemDetailWithOptions is GetItemDetail without the parts opts skips.
@@ -2098,7 +2104,7 @@ func (s *DetailService) GetItemDetailWithOptions(ctx context.Context, contentID 
 	switch {
 	case target.item != nil:
 		// Nothing is prefetched for one item: pf only carries what opts skips.
-		pf := &itemDetailPrefetch{trickplay: trickplay, skipFolderPaths: opts.SkipFolderPaths, skipMarkerPreviews: opts.SkipPlaybackPreviews}
+		pf := &itemDetailPrefetch{trickplay: trickplay, skipFolderPaths: opts.SkipFolderPaths, skipMarkerPreviews: opts.SkipPlaybackPreviews, skipChapters: opts.SkipChapters, skipMarkers: opts.SkipMarkers}
 		detail, err := s.buildMediaItemDetail(ctx, target.item, contentID, filter, pf)
 		if err != nil {
 			return nil, err
@@ -2112,7 +2118,7 @@ func (s *DetailService) GetItemDetailWithOptions(ctx context.Context, contentID 
 		if err != nil {
 			return nil, err
 		}
-		seriesCtx.trickplay, seriesCtx.skipMarkerPreviews = trickplay, opts.SkipPlaybackPreviews
+		seriesCtx.trickplay, seriesCtx.skipMarkerPreviews, seriesCtx.skipChapters, seriesCtx.skipMarkers = trickplay, opts.SkipPlaybackPreviews, opts.SkipChapters, opts.SkipMarkers
 		return s.buildEpisodeDetail(ctx, target.episode, seriesCtx, filter)
 	default:
 		return s.buildExtraItemDetail(ctx, target.extra, filter, trickplay, !opts.SkipPlaybackPreviews)
@@ -2338,6 +2344,8 @@ func (s *DetailService) buildExtraItemDetail(ctx context.Context, extra *models.
 		s.newAudioPrefResolver(ctx, filter, extra.ContentID),
 		trickplay,
 		markerPreviews,
+		false,
+		false,
 	)
 	if parent, parentErr := s.itemRepo.GetByID(ctx, extra.ParentID); parentErr == nil {
 		if localized, locErr := s.LocalizeItemModel(ctx, parent, filter); locErr == nil {
@@ -2382,6 +2390,8 @@ type seriesDetailContext struct {
 	// skipMarkerPreviews leaves each version's MarkerPreviews unset for a
 	// caller that never reads them (see ItemDetailOptions).
 	skipMarkerPreviews bool
+	skipChapters       bool
+	skipMarkers        bool
 }
 
 // buildSeriesDetailContext loads the parent series row, localizes it, fetches
@@ -2561,10 +2571,74 @@ type ItemDetailBatchOptions struct {
 	// SkipSubtitleDefaults leaves a movie's effective subtitle defaults
 	// (EffectiveSubtitle*) unset. Resolving them costs two queries per movie.
 	SkipSubtitleDefaults bool
+	// SkipPlaybackPreviews leaves each version's Trickplay and MarkerPreviews
+	// unset, skipping the trickplay_sheets query and marker_thumbnails JSONB.
+	SkipPlaybackPreviews bool
+	// SkipChapters leaves each version's Chapters empty, omitting the
+	// chapters JSONB column from media_files.
+	SkipChapters bool
+	// SkipMarkers leaves playback markers (Intro, Credits, Recap, Preview,
+	// MarkerSegments) unset, omitting marker_segments JSONB and marker
+	// columns from media_files.
+	SkipMarkers bool
+	// SkipAudioPreferences leaves EffectiveAudioTrackIndex and
+	// EffectiveAudioLanguage unset, skipping batched user audio preference
+	// and settings lookups. It does not apply to a movie whose subtitle
+	// defaults are resolved (SkipSubtitleDefaults unset).
+	SkipAudioPreferences bool
+	// SkipRatingSources leaves RatingSources unset, skipping the
+	// item_rating_sources table.
+	SkipRatingSources bool
+}
+
+// DetailFileProjection narrows the media_files SELECT list for batched item
+// details so callers avoid transferring large JSONB blobs (chapters,
+// marker_segments, marker_thumbnails) and scanner-only metadata over the
+// Postgres wire when they are not requested.
+type DetailFileProjection struct {
+	SkipChapters         bool
+	SkipMarkers          bool
+	SkipMarkerThumbnails bool
+}
+
+// fileVersionDetailBatchFetcher is the optional narrowed-projection batch
+// form of FileVersionFetcher.
+type fileVersionDetailBatchFetcher interface {
+	ListDetailFilesByContentIDs(ctx context.Context, contentIDs []string, proj DetailFileProjection) (map[string][]*models.MediaFile, error)
+}
+
+func (o ItemDetailBatchOptions) fileProjection() DetailFileProjection {
+	return DetailFileProjection{
+		SkipChapters:         o.SkipChapters,
+		SkipMarkers:          o.SkipMarkers,
+		SkipMarkerThumbnails: o.SkipPlaybackPreviews || o.SkipMarkers,
+	}
 }
 
 // GetItemDetailsByIDsWithOptions is GetItemDetailsByIDs without the parts opts
 // skips.
+func (s *DetailService) loadBatchDetailFiles(
+	ctx context.Context,
+	nonSeriesIDs []string,
+	opts ItemDetailBatchOptions,
+) (map[string][]*models.MediaFile, bool, error) {
+	if detailFetcher, ok := s.fileFetcher.(fileVersionDetailBatchFetcher); ok {
+		if len(nonSeriesIDs) == 0 {
+			return nil, true, nil
+		}
+		filesByID, err := detailFetcher.ListDetailFilesByContentIDs(ctx, nonSeriesIDs, opts.fileProjection())
+		return filesByID, true, err
+	}
+	if batchFetcher, ok := s.fileFetcher.(fileVersionBatchFetcher); ok {
+		if len(nonSeriesIDs) == 0 {
+			return nil, true, nil
+		}
+		filesByID, err := batchFetcher.ListByContentIDs(ctx, nonSeriesIDs)
+		return filesByID, true, err
+	}
+	return nil, false, nil
+}
+
 func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, contentIDs []string, filter AccessFilter, opts ItemDetailBatchOptions) (map[string]*ItemDetail, error) { //nolint:funlen // GetItemDetailsByIDsWithOptions exceeds Vio's 100-line limit; refactor tracked separately
 	result := make(map[string]*ItemDetail, len(contentIDs))
 	visible, err := s.visibleDetailItems(ctx, contentIDs, filter)
@@ -2606,26 +2680,22 @@ func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, cont
 
 	// Media files (playable versions) for non-series items in one query, when the
 	// fetcher supports batching.
-	var filesByID map[string][]*models.MediaFile
-	batchFetcher, haveFileBatch := s.fileFetcher.(fileVersionBatchFetcher)
-	if haveFileBatch && len(nonSeriesIDs) > 0 {
-		filesByID, err = batchFetcher.ListByContentIDs(ctx, nonSeriesIDs)
-		if err != nil {
-			return nil, err
-		}
+	filesByID, haveFileBatch, err := s.loadBatchDetailFiles(ctx, nonSeriesIDs, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	trickplay := s.trickplay
-	if haveFileBatch {
+	if haveFileBatch && !opts.SkipPlaybackPreviews {
 		trickplay = s.prefetchTrickplay(ctx, filesByID)
 	}
 
-	sideTables, err := s.prefetchItemSideTables(ctx, visible)
+	sideTables, err := s.prefetchItemSideTables(ctx, visible, opts)
 	if err != nil {
 		return nil, err
 	}
 	var audioResolvers map[string]*audioPrefResolver
-	if haveFileBatch {
+	if haveFileBatch && !opts.SkipAudioPreferences {
 		audioResolvers = s.prefetchAudioResolvers(ctx, visible, filesByID, filter)
 	}
 
@@ -2658,6 +2728,9 @@ func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, cont
 			haveCredits:          s.personRepo != nil || opts.SkipCredits,
 			skipFolderPaths:      opts.SkipFolderPaths,
 			skipSubtitleDefaults: opts.SkipSubtitleDefaults,
+			skipMarkerPreviews:   opts.SkipPlaybackPreviews || opts.SkipMarkers,
+			skipChapters:         opts.SkipChapters,
+			skipMarkers:          opts.SkipMarkers,
 			audioResolver:        audioResolvers[id],
 			trickplay:            trickplay,
 		}
@@ -2734,10 +2807,10 @@ type itemSideTables struct {
 
 // prefetchItemSideTables loads the side tables for every movie and series on
 // the page, one query per table.
-func (s *DetailService) prefetchItemSideTables(ctx context.Context, items []*models.MediaItem) (itemSideTables, error) {
+func (s *DetailService) prefetchItemSideTables(ctx context.Context, items []*models.MediaItem, opts ItemDetailBatchOptions) (itemSideTables, error) {
 	tables := itemSideTables{
 		haveVideos:        s.videoRepo != nil,
-		haveRatingSources: s.ratingSourceRepo != nil,
+		haveRatingSources: s.ratingSourceRepo != nil || opts.SkipRatingSources,
 		haveExtras:        s.extraRepo != nil,
 	}
 	ids := make([]string, 0, len(items))
@@ -2755,7 +2828,7 @@ func (s *DetailService) prefetchItemSideTables(ctx context.Context, items []*mod
 			return tables, err
 		}
 	}
-	if tables.haveRatingSources {
+	if tables.haveRatingSources && !opts.SkipRatingSources {
 		if tables.ratingSources, err = s.ratingSourceRepo.ListByContentIDs(ctx, ids); err != nil {
 			return tables, err
 		}
@@ -2923,6 +2996,8 @@ type itemDetailPrefetch struct {
 	skipFolderPaths      bool
 	skipSubtitleDefaults bool
 	skipMarkerPreviews   bool
+	skipChapters         bool
+	skipMarkers          bool
 	// audioResolver, when set, carries the item's audio-preference lookups
 	// already resolved for the page (see prefetchAudioResolvers).
 	audioResolver *audioPrefResolver
@@ -3061,7 +3136,7 @@ func (s *DetailService) buildMediaItemDetail(ctx context.Context, item *models.M
 			}
 		}
 		detail.Versions, detail.PlaybackVariants, detail.Subtitles, detail.Intro, detail.Credits, detail.Recap, detail.Preview = s.buildPlaybackInfoWith(
-			ctx, files, filter, audioResolver, availability, pf == nil || !pf.skipMarkerPreviews,
+			ctx, files, filter, audioResolver, availability, pf == nil || !pf.skipMarkerPreviews, pf != nil && pf.skipChapters, pf != nil && pf.skipMarkers,
 		)
 		detail.OverlaySummary = overlays.BuildSummary(files)
 		if withSubtitleDefaults {
@@ -4127,6 +4202,8 @@ func (s *DetailService) buildEpisodeDetail(ctx context.Context, episode *models.
 		s.episodeAudioResolver(ctx, seriesCtx, filter, episode.SeriesID),
 		seriesCtx.trickplay,
 		!seriesCtx.skipMarkerPreviews,
+		seriesCtx.skipChapters,
+		seriesCtx.skipMarkers,
 	)
 	detail.OverlaySummary = overlays.BuildSummary(files)
 	s.episodeSubtitleDefaults(ctx, seriesCtx, filter, episode.SeriesID, files).applyToItemDetail(detail)
@@ -5375,7 +5452,7 @@ func (s *DetailService) buildPlaybackInfo(
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
 	// Resolve the request-invariant audio preferences once; a multi-track item
 	// would otherwise re-query the profile/preference rows for every file.
-	return s.buildPlaybackInfoWith(ctx, files, filter, s.newAudioPrefResolver(ctx, filter, audioPreferenceContentID), s.trickplay, true, candidateScores...)
+	return s.buildPlaybackInfoWith(ctx, files, filter, s.newAudioPrefResolver(ctx, filter, audioPreferenceContentID), s.trickplay, true, false, false, candidateScores...)
 }
 
 // buildPlaybackInfoWith is buildPlaybackInfo with a caller-owned audio
@@ -5389,6 +5466,8 @@ func (s *DetailService) buildPlaybackInfoWith(
 	audioResolver *audioPrefResolver,
 	availability TrickplayAvailability,
 	markerPreviews bool,
+	skipChapters bool,
+	skipMarkers bool,
 	candidateScores ...map[int]VirtualCandidateScore,
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
 	versions := make([]FileVersion, 0, len(files))
@@ -5416,21 +5495,24 @@ func (s *DetailService) buildPlaybackInfoWith(
 			continue
 		}
 		effectiveAudioSelection := s.effectiveAudioSelectionWith(ctx, audioResolver, f)
-		versionIntro := markerFromFile(f, markerKindIntro)
-		if versionIntro != nil && firstIntro == nil {
-			firstIntro = versionIntro
-		}
-		versionCredits := markerFromFile(f, markerKindCredits)
-		if versionCredits != nil && firstCredits == nil {
-			firstCredits = versionCredits
-		}
-		versionRecap := markerFromFile(f, markerKindRecap)
-		if versionRecap != nil && firstRecap == nil {
-			firstRecap = versionRecap
-		}
-		versionPreview := markerFromFile(f, markerKindPreview)
-		if versionPreview != nil && firstPreview == nil {
-			firstPreview = versionPreview
+		var versionIntro, versionCredits, versionRecap, versionPreview *Marker
+		if !skipMarkers {
+			versionIntro = markerFromFile(f, markerKindIntro)
+			if versionIntro != nil && firstIntro == nil {
+				firstIntro = versionIntro
+			}
+			versionCredits = markerFromFile(f, markerKindCredits)
+			if versionCredits != nil && firstCredits == nil {
+				firstCredits = versionCredits
+			}
+			versionRecap = markerFromFile(f, markerKindRecap)
+			if versionRecap != nil && firstRecap == nil {
+				firstRecap = versionRecap
+			}
+			versionPreview = markerFromFile(f, markerKindPreview)
+			if versionPreview != nil && firstPreview == nil {
+				firstPreview = versionPreview
+			}
 		}
 
 		fileDuration := f.Duration
@@ -5462,10 +5544,18 @@ func (s *DetailService) buildPlaybackInfoWith(
 		audioTracks := ensureTrackLanguages(append([]models.AudioTrack(nil), f.AudioTracks...))
 
 		var previews []VersionMarkerPreview
-		if markerPreviews {
+		if markerPreviews && !skipMarkers {
 			previews = BuildMarkerPreviews(ctx, f, func(ctx context.Context, paths []string) map[string]ResolvedImageURL {
 				return s.PresignURLsWithExpiry(ctx, paths, "card")
 			})
+		}
+		var versionChapters []VersionChapter
+		if !skipChapters {
+			versionChapters = s.buildVersionChapters(ctx, f)
+		}
+		var markerSegments []models.MarkerSegment
+		if !skipMarkers {
+			markerSegments = models.EffectiveMarkerSegments(f)
 		}
 		fileName := fspath.Display(filepath.Base(f.FilePath))
 		versions = append(versions, FileVersion{
@@ -5506,12 +5596,12 @@ func (s *DetailService) buildPlaybackInfoWith(
 			VideoTracks:    append([]models.VideoTrack(nil), f.VideoTracks...),
 			AudioTracks:    audioTracks,
 			SubtitleTracks: buildVersionSubtitleTracks(f),
-			Chapters:       s.buildVersionChapters(ctx, f),
+			Chapters:       versionChapters,
 			Intro:          versionIntro,
 			Credits:        versionCredits,
 			Recap:          versionRecap,
 			Preview:        versionPreview,
-			MarkerSegments: models.EffectiveMarkerSegments(f),
+			MarkerSegments: markerSegments,
 			MarkerPreviews: previews,
 			Unreadable:     f.ProbeRejected(),
 			ProbedAt:       f.ProbeUpdatedAt,
