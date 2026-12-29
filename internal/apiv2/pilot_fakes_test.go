@@ -1372,6 +1372,20 @@ func (f *fakeSessionService) liveSessions(userID int) []*models.AuthSession {
 // ListSessionsPage applies the keyset the way SessionRepository.ListByUserPage
 // does: rows strictly after (created_at, id) in descending order, limit rows,
 // and has_more when one more follows.
+func (f *fakeSessionService) ListSessionsPageByID(_ context.Context, userID int, afterID string, limit int) ([]*models.AuthSession, bool, error) {
+	var out []*models.AuthSession
+	for _, s := range f.liveSessions(userID) {
+		if afterID == "" || s.ID > afterID {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b *models.AuthSession) int { return strings.Compare(a.ID, b.ID) })
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+	return out, false, nil
+}
+
 func (f *fakeSessionService) ListSessionsPage(_ context.Context, userID int, after *auth.SessionKey, limit int) ([]*models.AuthSession, bool, error) {
 	f.pageCalls = append(f.pageCalls, sessionPageQuery{After: after, Limit: limit})
 	if f.err != nil {

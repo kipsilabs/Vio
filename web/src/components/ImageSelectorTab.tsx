@@ -78,6 +78,7 @@ export default function ImageSelectorTab({ item, enabled, inline = false, contro
   const [textlessOnly, setTextlessOnly] = useState(false);
   // null shows every provider's choices.
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
+  const [selectedImage, setSelectedImage] = useState<RemoteImage | null>(null);
   const [seenControlledTab, setSeenControlledTab] = useState(controlledTab);
   if (controlledTab !== seenControlledTab) {
     setSeenControlledTab(controlledTab);
@@ -89,7 +90,6 @@ export default function ImageSelectorTab({ item, enabled, inline = false, contro
   useEffect(() => {
     onDirtyChange?.(selectedImage !== null);
   }, [onDirtyChange, selectedImage]);
-  const [selectedImage, setSelectedImage] = useState<RemoteImage | null>(null);
   // Track which images were applied in this session (original_url per type).
   const [appliedImages, setAppliedImages] = useState<Record<string, string>>({});
 
