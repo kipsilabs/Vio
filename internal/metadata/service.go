@@ -6781,6 +6781,11 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 	seriesID := series.ContentID
 	seasonIDs := make(map[int]string, len(seasons))
 	isCanonicalWrite := strings.EqualFold(canonicalLanguage, language)
+	// Fork-shaped base-text locals: this persist path keeps the fork's
+	// canonical-write gating, so the base language is the canonical one.
+	baseLanguage := canonicalLanguage
+	writesBase := isCanonicalWrite
+	lendsBase := sync.OnceValue(func() bool { return s.lendsBaseText(ctx, seriesID, canonicalLanguage, language) })
 	// Seasons and episodes that two libraries share take their art from the
 	// selector, read under the series' lock, which this write holds until the
 	// children and their observations are stored. The lock comes before the
@@ -7036,12 +7041,6 @@ func (s *MetadataService) persistSeasonAndEpisodeRows(
 		}
 		providerSeason := season
 		providerSeason.PosterPath, providerSeason.PosterSourcePath = splitProviderImagePath(season.PosterPath)
-		// Fork-shaped base-text locals: this persist path keeps the fork's
-		// canonical-write gating, so the base language is the canonical one
-		// and a non-canonical write never lends its base text.
-		baseLanguage := canonicalLanguage
-		writesBase := isCanonicalWrite
-		lendsBase := sync.OnceValue(func() bool { return s.lendsBaseText(ctx, seriesID, canonicalLanguage, language) })
 		if existingSeason != nil && isCanonicalWrite {
 			mergedSeason := seasonResultFromModel(existingSeason)
 			MergeSeasonResult(&providerSeason, &mergedSeason, mergeMode)

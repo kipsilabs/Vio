@@ -191,6 +191,10 @@ func (r *PgRepository) ResetStaleJobs(ctx context.Context, before time.Time, mes
 	return tag.RowsAffected(), nil
 }
 
+// overviewLockedSQL holds when item mi locks its overview and tagline
+// under FieldOverviewLocked.
+const overviewLockedSQL = `COALESCE(1 = ANY(mi.locked_fields), FALSE)`
+
 func (r *PgRepository) ItemText(ctx context.Context, contentID string) (*ItemText, error) {
 	var item ItemText
 	err := r.pool.QueryRow(ctx,
