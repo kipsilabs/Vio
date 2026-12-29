@@ -258,6 +258,13 @@ type deviceLoginRecord struct {
 	// BindingHash is the session binding the device started with; nil for
 	// an unbound request. It never changes after start.
 	BindingHash *string
+	// PreapprovedAt is set on a request approved in advance
+	// (device_login_preapproval.go); nil for every other request.
+	PreapprovedAt *time.Time
+	// ApprovedByDemoSession reports that a demo session approved the
+	// request: the device collects a demo session, no more trusted than the
+	// one that let it in.
+	ApprovedByDemoSession bool
 }
 
 type DeviceLoginService struct {
@@ -275,6 +282,11 @@ type DeviceLoginService struct {
 	// collision.
 	newUserCode           func() (string, error)
 	newQuickConnectSecret func() (string, error)
+	// preapprovalAttempts counts wrong binding secrets per pre-approved
+	// request. Nil allows every attempt.
+	preapprovalAttempts AttemptCounter
+	// now is the clock pre-approval reads; tests move it.
+	now func() time.Time
 }
 
 const deviceLoginSelectColumns = `
@@ -307,6 +319,7 @@ func NewDeviceLoginService(
 		profiles:              profiles,
 		newUserCode:           randomUserCode,
 		newQuickConnectSecret: randomQuickConnectSecret,
+		now:                   time.Now,
 	}
 }
 
