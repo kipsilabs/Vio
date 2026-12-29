@@ -287,6 +287,13 @@ func registerAdminAccounts(reg *Registry) {
 		out.Body.NavigationShortcuts = out.Body.Available && reg.deps.ViewerAccess != nil && reg.deps.SettingValues != nil
 		_, plugins := reg.deps.PluginSettings.(adminPluginSettings)
 		out.Body.PluginSettings = out.Body.Available && plugins
+		if links := reg.deps.SignInLinks; links != nil {
+			caps, err := links.SignInLinkCapabilities(ctx)
+			if err != nil {
+				return nil, serviceProblem(err)
+			}
+			out.Body.SignInLinks, out.Body.SignInLinkEmail = caps.Links, caps.Email
+		}
 		if resets := reg.deps.PasswordResets; resets != nil {
 			caps := resets.PasswordResetCapabilities(ctx)
 			out.Body.PasswordResetLink, out.Body.PasswordResetEmail = caps.Link, caps.Email
