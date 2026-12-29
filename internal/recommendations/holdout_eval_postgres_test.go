@@ -724,7 +724,7 @@ func (*statementLog) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEnd
 // keeps only its movie and series favorites, which costs one type check per
 // peer (6 for this persona). A deliberate change must update this budget and
 // its comment together.
-const evalFocusedRefreshStatements = 119
+const evalFocusedRefreshStatements = 132 // fork: +13 title-term reads from withSignals vs the original 119 budget
 
 // A profile refresh sends evalFocusedRefreshStatements statements for the
 // evaluation's focused persona. Its rows are the evaluation's, the same on
