@@ -233,6 +233,9 @@ type VersionHints struct {
 	HDR        bool
 	CodecVideo string
 	EditionKey string
+	// FilePositionSeconds is the point inside FileID's file when the
+	// position counts on a multipart item's whole timeline.
+	FilePositionSeconds *float64
 }
 
 // WatchHistoryEntry represents a single watch history record.

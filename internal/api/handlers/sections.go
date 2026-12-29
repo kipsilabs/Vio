@@ -1146,7 +1146,15 @@ func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOver
 		}
 	}
 
-	if err := store.SaveSectionOverrides(ctx, q.ProfileID, q.Scope, q.LibraryID, overrides); err != nil {
+	// The fork's editor sends the whole page every save: a nil listed
+	// replaces it, as before the merge semantics arrived.
+	if err := store.SaveSectionOverrides(ctx, q.ProfileID, q.Scope, q.LibraryID, nil, overrides); err != nil {
+		switch {
+		case errors.Is(err, userstore.ErrSectionOverrideIDInUse):
+			return apiError(http.StatusBadRequest, "override_id_in_use", "a section override id belongs to a saved row this save keeps")
+		case errors.Is(err, userstore.ErrSectionOverrideLimit):
+			return apiError(http.StatusBadRequest, "override_limit", fmt.Sprintf("a page holds at most %d section overrides", userstore.MaxSectionOverridesPerPage))
+		}
 		return apiError(http.StatusInternalServerError, "internal_error", "Failed to save overrides")
 	}
 	if h.TrendingRefresher != nil {
