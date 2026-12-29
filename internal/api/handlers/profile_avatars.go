@@ -48,10 +48,6 @@ var supportedDiceBearAvatarStyles = map[string]struct{}{
 
 type profileAvatarStore interface{ blobstore.Store }
 
-// profileSetPicturePrefixHash names a profile-set picture that is an
-// uploaded avatar, by the SHA-256 of its stored original.
-const profileSetPicturePrefixHash = "sha256:"
-
 // profileAvatarSourceSHA256 is the SHA-256 of a profile's uploaded avatar
 // original, recording nothing: the fork store keeps no hash column writer
 // yet, so the hash is recomputed per read (upstream records it on the row).

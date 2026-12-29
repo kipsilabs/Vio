@@ -24,6 +24,7 @@ import (
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback/connectionstore"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
 	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -44,9 +45,13 @@ type ProfileHandler struct {
 	JellyfinCompatEnabled bool
 	// AccessGroups resolves the profile limit an account inherits from its
 	// access group. Nil resolves every account as ungrouped.
-	AccessGroups   access.GroupPolicyProvider
-	ProfileTokens  *access.ProfileTokenService
-	AvatarStore    profileAvatarStore
+	AccessGroups  access.GroupPolicyProvider
+	ProfileTokens *access.ProfileTokenService
+	AvatarStore   profileAvatarStore
+	// Avatars stores uploaded avatars, serves their links, and holds the
+	// account's avatar lock for every write. Nil, as in tests, or one without
+	// a store leaves uploads unavailable and takes no lock.
+	Avatars        *profileavatar.Avatars
 	AvatarResolver artworkurl.Resolver
 	AvatarTTL      time.Duration
 	// tvEvents is set through SetTVEvents; see profiles_tv.go.

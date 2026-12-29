@@ -85,6 +85,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback/planstore"
 	"github.com/Silo-Server/silo-server/internal/plugins"
 	"github.com/Silo-Server/silo-server/internal/policy"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/progresssync"
 	"github.com/Silo-Server/silo-server/internal/ratelimit"
@@ -1490,6 +1491,13 @@ func newChiRouter(deps Dependencies) chi.Router {
 		// Private S3 preserves existing avatar keys and presigned delivery. Local
 		// avatars use the signed artwork endpoint. Never use public S3 here.
 		profileHandler.AvatarStore = handlers.NewProfileAvatarStore(deps.Blobs)
+		profileHandler.Avatars = profileavatar.New(profileavatar.Config{
+			Store:     profileHandler.AvatarStore,
+			DB:        deps.DB,
+			Users:     deps.UserStoreProvider,
+			Resolver:  deps.ArtworkResolver,
+			LegacyTTL: 15 * time.Minute,
+		})
 		profileHandler.AvatarResolver = deps.ArtworkResolver
 		profileHandler.SessionsReader = playbackSessionsLoader
 		personalDataHandler = handlers.NewPersonalDataHandler(deps.UserStoreProvider, itemRepo)
