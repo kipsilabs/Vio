@@ -650,6 +650,17 @@ export interface QualityOption {
   isOriginal?: boolean;
 }
 
+/** What the host needs to open an issue report for the play in progress. */
+export interface PlayerProblemReportContext {
+  sessionId: string;
+  positionSeconds: number;
+  fileId?: number;
+  subtitleDelayMs?: number;
+  droppedFrames?: number;
+  /** `browser` when the browser decode engine plays the stream, otherwise `native`. */
+  decodeEngine?: string;
+}
+
 /** Context for series playback (episode navigation). */
 export interface SeriesContext {
   seriesId: string;

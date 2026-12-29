@@ -353,6 +353,10 @@ func (c *capturingMetadataService) Process(ctx context.Context, req metadata.Pro
 	return c.inner.Process(ctx, req)
 }
 
+func (c *capturingMetadataService) PrepareSeriesMatch(ctx context.Context, source *models.MediaItem, folderID int, folders []int, ids map[string]string) (*metadata.SeriesMatchTarget, error) {
+	return c.inner.PrepareSeriesMatch(ctx, source, folderID, folders, ids)
+}
+
 // A match can move the item to a new content ID. Cached home rails still list
 // the old ID, so both IDs must reach the other API nodes.
 func TestAdminMatchApply_PublishesOldAndNewContentIDs(t *testing.T) {

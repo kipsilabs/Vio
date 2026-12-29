@@ -15,6 +15,12 @@
 /** Protocol version carried by every v3 request and response. */
 export const PROTOCOL_V3 = 3;
 
+/** The server accepts 8-bit H.264 only (no 10-bit profile) on the wire. */
+export const FEATURE_H264_8BIT_ONLY_V3 = "h264_8bit_only_v1";
+
+/** `tv`: a play a client started from a TV channel after tuning it. */
+export type PlayOriginV3 = "library" | "tv";
+
 /** Maximum number of opaque plan keys a recovery request may carry. */
 export const MAX_ATTEMPTED_PLAN_KEYS_V3 = 16;
 

@@ -733,6 +733,9 @@ func (s *MemoryPlanStoreV3) SaveAttempt(_ context.Context, record AttemptRecordV
 		}
 	}
 	for _, existing := range s.attempts {
+		if partyPreparationConflict(existing, record) && existing.ExpiresAt.After(now) {
+			return ErrPartyPreparationExists
+		}
 		if existing.PlaybackAttemptID != record.PlaybackAttemptID && (record.SessionID == "" || existing.SessionID != record.SessionID) {
 			continue
 		}
@@ -884,6 +887,7 @@ func (s *MemoryPlanStoreV3) CompleteReplan(_ context.Context, sessionID, request
 	// same way.
 	now := time.Now()
 	record.RecoveryState, record.RecoveryRevision = existing.RecoveryState, existing.RecoveryRevision
+	record.PartyPreparationRevision = existing.PartyPreparationRevision
 	record.LastSequence, record.LastSample, record.StoppedAt, record.StopID = existing.LastSequence, existing.LastSample, existing.StoppedAt, existing.StopID
 	record.LastSampleAt = now
 	record.acceptedSampleAt = existing.acceptedSampleAt
@@ -1059,7 +1063,7 @@ func (s *MemoryPlanStoreV3) ApplyProgress(_ context.Context, sessionID string, s
 	if record.StoppedAt != nil {
 		return ProgressReceiptV3{}, ErrAttemptStoppedV3
 	}
-	if sample.Sequence <= record.LastSequence {
+	if record.PartyPreparationRevision != 0 || sample.Sequence <= record.LastSequence {
 		return ResolveUnappliedProgressV3(record.LastSequence, record.LastSample, sample, record.acceptedSampleAt)
 	}
 	now := time.Now()
@@ -1110,7 +1114,7 @@ func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID str
 	if receipt.PlayedAt.IsZero() {
 		receipt.PlayedAt = record.CreatedAt
 	}
-	if final != nil && final.Sequence > record.LastSequence {
+	if record.PartyPreparationRevision == 0 && final != nil && final.Sequence > record.LastSequence {
 		applied := *final
 		record.LastSequence, record.LastSample = final.Sequence, &applied
 		receipt.AcceptedSampleAt = now

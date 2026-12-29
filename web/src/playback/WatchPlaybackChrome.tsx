@@ -135,6 +135,8 @@ function buildPlaybackSubtitle(
     series_title?: string;
     season_number?: number;
     episode_number?: number;
+    episode_labels?: string;
+    air_date?: string | null;
   },
 ) {
   if (!item) {

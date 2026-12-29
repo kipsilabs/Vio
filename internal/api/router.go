@@ -4472,6 +4472,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		)
 		v2PluginHandler.SetAuthProvidersChanged(deps.OnAuthProvidersChanged)
 		if deps.AuthProviderRecheck != nil {
+			v2PluginHandler.SetGroupMappingRelease(deps.AuthProviderRecheck)
 			if mappings := deps.AuthProviderRecheck.GroupMappings(); mappings != nil {
 				v2deps.AdminAuthGroupMappings = mappings
 			}
