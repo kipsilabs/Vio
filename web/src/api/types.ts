@@ -874,6 +874,7 @@ export interface FileVersion {
   added_at?: string;
   edition_raw?: string;
   edition_key?: string;
+  release_name?: string;
   presentation_kind?: string;
   presentation_group_key?: string;
   presentation_part_index?: number;
@@ -902,8 +903,35 @@ export interface PlaybackVariantPart {
   versions: FileVersion[];
 }
 
+export interface WatchSortCriterion {
+  attribute: string;
+  direction: "asc" | "desc";
+}
+
+export interface WatchVirtualRanking {
+  criteria: WatchSortCriterion[];
+  profile_label?: string;
+  source: "profile" | "default";
+}
+
+export interface WatchIndexerRelease {
+  codec_audio?: string;
+  codec_video?: string;
+  download_state: "not_downloaded" | "queued" | "failed";
+  format_score?: number;
+  hdr?: boolean;
+  indexer?: string;
+  protocol?: string;
+  published_at?: string;
+  release_id: string;
+  resolution?: string;
+  size_bytes?: number;
+  title: string;
+}
+
 export interface PlaybackVariant {
   variant_id: string;
+  virtual_ranking?: WatchVirtualRanking;
   edition_raw?: string;
   edition_key?: string;
   presentation_kind?: string;
@@ -1261,6 +1289,8 @@ export interface ItemDetail {
 
 export interface WatchDetail {
   content_id: string;
+  virtual_ranking?: WatchVirtualRanking;
+  indexer_releases?: WatchIndexerRelease[];
   /** "air_date" when the episode's series labels episodes by date. */
   episode_labels?: string;
   /** The episode's air date, sent when episode_labels is air_date. */
@@ -1877,6 +1907,7 @@ export interface RequestMediaCastMember {
 
 export interface RequestMediaDetail {
   media_type: RequestMediaType;
+  season_source?: string;
   tmdb_id: number;
   imdb_id?: string;
   tvdb_id?: number;
@@ -1991,6 +2022,7 @@ export interface DiscoverBrowseResponse {
 
 export interface CreateMediaRequestInput {
   media_type: RequestMediaType;
+  season_source?: "tvdb" | "tmdb";
   tmdb_id: number;
   tvdb_id?: number;
   imdb_id?: string;

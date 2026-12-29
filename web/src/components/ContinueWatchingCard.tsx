@@ -6,7 +6,7 @@ import {
   episodeOwnTitle,
 } from "@/lib/episodeCardLabels";
 import { BookOpen, Play } from "lucide-react";
-import { Children, memo, useCallback, useRef } from "react";
+import { Children, memo, useCallback, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import type { ItemDetail, SectionItem } from "@/api/types";
 import { homeDismissalForCard } from "@/hooks/queries/homeDismissals";
