@@ -179,10 +179,10 @@ type MediaFile struct {
 	// it; the auto-pick skips failed candidates while the dropdown still
 	// shows them for a manual retry.
 	FailedAt *time.Time
-	FailedAt *time.Time
 	// LastDeliveredAt is the last time this virtual candidate delivered media
 	// bytes to a client. It is the durable known-good evidence the delivery
 	// grace and the optimistic start path read; nil means never delivered.
+	LastDeliveredAt     *time.Time
 	ProviderVideoHash   string `json:"-"`
 	ProviderGUID        string `json:"-"`
 	ProviderReleaseName string `json:"-"`
