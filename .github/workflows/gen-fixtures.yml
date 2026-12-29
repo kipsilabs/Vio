@@ -25,6 +25,9 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+      - name: Enumerate compile errors (temporary)
+        run: |
+          go build ./... 2>&1 | sort -u | head -250 || true
       - name: Regenerate contracts, types, bindings, timezones, and fixtures
         run: |
           go generate ./internal/settingscontract

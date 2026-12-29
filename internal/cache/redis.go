@@ -120,6 +120,15 @@ const EventAuthProvidersChanged = "auth_providers_changed"
 // in-memory Jellyfin-compatible sessions.
 const EventUserSessionsRevoked = "user_sessions_revoked"
 
+// EventLoginSessionsEnded is published on ChannelAdmin with a user ID, one or
+// more of whose login sessions ended while the account stays signed in
+// elsewhere: a sign-out, an administrator ending one session. Every API
+// server checks the login sessions behind that account's open media
+// responses again and ends the responses of those that are gone. It is not
+// EventUserSessionsRevoked, which also empties the account's cached
+// Jellyfin-compatible sessions and the cached Insights tabs.
+const EventLoginSessionsEnded = "login_sessions_ended"
+
 // EventTranscodeMoveRequested is published on ChannelTranscodeMove by a proxy
 // node that cannot reach the transcode node serving a transport whose recipe
 // lives in the shared node recipe store. The API server that owns the session moves

@@ -276,7 +276,7 @@ func runTranscodeNode() {
 	// and a node whose address changes is followed (nodepairing).
 	go reportNodeAddress(appCtx, client, cfg.Server.Listen, srv.SetPairingState)
 	go keepMacAwake(appCtx, srv.ActiveJobs)
-	startStandaloneServer(cfg.Server.Listen, srv.Handler(), appCancel, shutdown,
+	startNodeStandaloneServer(cfg.Server.Listen, srv.Handler(), appCancel, shutdown,
 		standaloneServerHooks{drain: newTranscodeNodeDrain(srv, remote.KeyRejected)})
 }
 

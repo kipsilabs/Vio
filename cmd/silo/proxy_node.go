@@ -311,7 +311,7 @@ func runProxyNode() {
 
 	tuning.LogAdjustments(appCtx, adjustments)
 	netadmin.LogState(appCtx)
-	startStandaloneServer(node.remote.Config().Server.Listen, node.Server.Handler(), appCancel, node.shutdown,
+	startNodeStandaloneServer(node.remote.Config().Server.Listen, node.Server.Handler(), appCancel, node.shutdown,
 		standaloneServerHooks{listener: node.listener})
 }
 
