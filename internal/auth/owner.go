@@ -65,6 +65,39 @@ type OwnerActor struct {
 // CheckOwnerTarget refuses actor acting on target when target is the Owner
 // and actor is not, or when target is another admin and actor is not the
 // Owner. Every account may act on itself.
+func lockAdminActorAndTarget(ctx context.Context, tx pgx.Tx, actorID, userID int) error {
+	rows, err := tx.Query(ctx, `SELECT id, role, enabled, is_owner FROM users
+		WHERE id = ANY($1) ORDER BY id FOR UPDATE`, append([]int{actorID, userID}, auditmutation.ActorIDs(ctx)...))
+	if err != nil {
+		return err
+	}
+	var actor, target *models.User
+	for rows.Next() {
+		var user models.User
+		if err := rows.Scan(&user.ID, &user.Role, &user.Enabled, &user.IsOwner); err != nil {
+			rows.Close()
+			return err
+		}
+		if user.ID == actorID {
+			actor = &user
+		}
+		if user.ID == userID {
+			target = &user
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if target == nil {
+		return ErrNotFound
+	}
+	if actor == nil || actor.Role != models.RoleAdmin || !actor.Enabled {
+		return ErrAdminProtected
+	}
+	return CheckOwnerTarget(OwnerActor{ID: actor.ID, IsOwner: actor.IsOwner}, target)
+}
+
 func CheckOwnerTarget(actor OwnerActor, target *models.User) error {
 	if target == nil || target.ID == actor.ID {
 		return nil
