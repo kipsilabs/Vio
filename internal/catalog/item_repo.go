@@ -4161,6 +4161,17 @@ type MaterializeResult struct {
 
 // VirtualPurgeOptions filters an administrative virtual-item purge. Zero
 // values mean "no filter".
+type VirtualPlaybackVariant struct {
+	VirtualURI          string
+	Label               string
+	Resolution          string
+	CodecVideo          string
+	CodecAudio          string
+	HDR                 string
+	OwnerInstallationID int
+	VirtualProvenance   models.VirtualProvenance
+}
+
 type VirtualPurgeOptions struct {
 	LibraryID      int
 	InstallationID int
