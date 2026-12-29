@@ -3387,9 +3387,6 @@ func originalPlaysAudioV3(file *models.MediaFile, source SourceDescriptorV3, aud
 		clientSelectsOriginalAudioTrackV3(request) && !webNativeOnlyVideoV3(source, request)
 }
 
-// playedAudioIndexV3 is the audio ordinal a plan selecting audioIndex plays:
-// that track when the file has it, otherwise the container default (the first
-// default-flagged track, else the first). It is -1 for a file without audio.
 func playedAudioIndexV3(file *models.MediaFile, audioIndex int) int {
 	if file == nil || len(file.AudioTracks) == 0 {
 		return -1
@@ -3399,14 +3396,10 @@ func playedAudioIndexV3(file *models.MediaFile, audioIndex int) int {
 	}
 	for index, track := range file.AudioTracks {
 		if track.Default {
-			defaultIndex = index
-			break
+			return index
 		}
 	}
-	if audioIndex < 0 || audioIndex >= len(file.AudioTracks) {
-		audioIndex = defaultIndex
-	}
-	return audioIndex == defaultIndex
+	return 0
 }
 
 // effectiveVirtualURIV3 exposes the substituted virtual candidate URI on the

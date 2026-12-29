@@ -540,17 +540,28 @@ func (v VideoTrack) MarshalJSON() ([]byte, error) {
 
 // AudioTrack represents a probed audio stream stored as JSONB.
 type AudioTrack struct {
-	Title         string `json:"title,omitempty"`
-	EmbeddedTitle string `json:"embedded_title,omitempty"`
-	Language      string `json:"language,omitempty" doc:"Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag"`
-	Codec         string `json:"codec,omitempty"`
-	Profile       string `json:"profile,omitempty"`
-	Layout        string `json:"layout,omitempty"`
-	Channels      int    `json:"channels,omitempty"`
-	Bitrate       int    `json:"bitrate,omitempty"`
-	SampleRate    int    `json:"sample_rate,omitempty"`
-	BitDepth      int    `json:"bit_depth,omitempty"`
-	Default       bool   `json:"default"`
+	// Index is the absolute container stream index recorded by the probe:
+	// ffprobe's stream index (video at stream 0, the first audio stream
+	// typically at 1, subtitles interleaved between audio streams). It is
+	// neither the audio-only ordinal ffmpeg's `0:a:N` expects nor this track's
+	// position in an AudioTracks array. Clients must select a track with the
+	// playback plan's audio inventory selection_index/track_id, never with this
+	// value. Preserved so the selected track maps to the real stream even when
+	// the track list order differs from the container order (MULTi releases,
+	// virtual sources). -1/0 when unknown (synthesized tracks).
+	Index         int      `json:"index,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	EmbeddedTitle string   `json:"embedded_title,omitempty"`
+	Language      string   `json:"language,omitempty" doc:"Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag"`
+	Languages     []string `json:"languages,omitempty" doc:"All track languages as BCP 47 tags, ISO 639-1 where one exists"`
+	Codec         string   `json:"codec,omitempty"`
+	Profile       string   `json:"profile,omitempty"`
+	Layout        string   `json:"layout,omitempty"`
+	Channels      int      `json:"channels,omitempty"`
+	Bitrate       int      `json:"bitrate,omitempty"`
+	SampleRate    int      `json:"sample_rate,omitempty"`
+	BitDepth      int      `json:"bit_depth,omitempty"`
+	Default       bool     `json:"default"`
 }
 
 // SubtitleTrack represents an embedded subtitle track stored as JSONB.

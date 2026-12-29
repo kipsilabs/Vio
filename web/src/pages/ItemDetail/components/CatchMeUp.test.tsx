@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-
 import type { FileVersion, ItemDetail } from "@/api/types";
 import { V2ProblemError } from "@/api/v2/request";
 import { invalidateMediaSurfaceQueries } from "@/hooks/queries/mediaSurfaceRefresh";
@@ -12,7 +11,6 @@ import {
   useWatchCompanionCapability,
   useWatchCompanionRead,
 } from "@/player/companion/useWatchCompanion";
-
 import { makeItemDetail } from "../itemDetail.test-support";
 import type { ActionBarProps } from "./ActionBar";
 import MediaUserActionBar from "./MediaUserActionBar";

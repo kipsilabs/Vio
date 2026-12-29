@@ -158,7 +158,10 @@ type Definition struct {
 	// built with settingsresolve's WithAdminDefaults read it, so every server
 	// path that resolves such a key must build its resolver that way.
 	AdminDefault bool `json:"admin_default,omitempty"`
-	Deprecated   bool `json:"deprecated,omitempty"`
+	// ServerLocal marks a value that names something on one server (a
+	// path, device, or local network name): it must never sync to clients.
+	ServerLocal bool `json:"server_local,omitempty"`
+	Deprecated  bool `json:"deprecated,omitempty"`
 	// Notes is maintainer commentary. It is stripped from the public manifest.
 	Notes string `json:"notes,omitempty"`
 }

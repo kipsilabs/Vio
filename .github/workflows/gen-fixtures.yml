@@ -1,0 +1,28 @@
+name: Generate fixtures (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Regenerate route inventory and playback fixtures
+        run: |
+          make route-inventory
+          make playback-fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-fixtures
+          path: |
+            contracts/api/v2/route-inventory.json
+            internal/playback/testdata/protocol_v3/
+            docs/design/schemas/playback-v3/v3/fixtures/valid/
+          if-no-files-found: error

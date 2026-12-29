@@ -763,6 +763,10 @@ func clientDeclaresRangePresentationV3(request StartRequestV3) bool {
 	return false
 }
 
+func webPlaybackV3(request StartRequestV3) bool {
+	return strings.EqualFold(strings.TrimSpace(request.ClientPlaybackContext.Device.Platform), "web")
+}
+
 // clientSelectsOriginalAudioTrackV3 is delivery-scoped because original HTTP
 // carries every source stream unchanged. A client that makes this claim maps
 // selected_tracks.audio.index onto its probed source inventory; other clients get
