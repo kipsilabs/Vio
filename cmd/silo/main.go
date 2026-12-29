@@ -2933,7 +2933,21 @@ func main() {
 				for i := range sessions {
 					ids[i] = sessions[i].ID
 				}
-				return nodesessions.RecentDeliveries(ctx, deliveryRedisClient, ids)
+				recent, err := nodesessions.RecentDeliveries(ctx, deliveryRedisClient, ids)
+				if err != nil {
+					return nil, err
+				}
+				activity := make(map[string]time.Time, len(recent))
+				for id, delivery := range recent {
+					at := delivery.Media
+					if at.IsZero() {
+						at = delivery.Contact
+					}
+					if !at.IsZero() {
+						activity[id] = at
+					}
+				}
+				return activity, nil
 			})
 		}
 	}
