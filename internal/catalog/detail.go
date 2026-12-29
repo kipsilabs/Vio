@@ -6626,3 +6626,43 @@ func OrderPlaybackVariants(variants []PlaybackVariant, selectedFileID int, effec
 		return 0
 	})
 }
+
+// EditionPreferenceRank returns the default cut preference class when a viewer
+// has no saved edition history: 0 for unnamed or standard cuts, 1 for
+// theatrical cuts, and 2 for any other cut (e.g. Director's Cut, Extended).
+func EditionPreferenceRank(editionKey, editionRaw string) int {
+	var values []string
+	for _, raw := range []string{editionKey, editionRaw} {
+		if trimmed := strings.ToLower(strings.TrimSpace(raw)); trimmed != "" {
+			values = append(values, trimmed)
+		}
+	}
+	if len(values) == 0 {
+		return 0
+	}
+	for _, v := range values {
+		if v == "standard" || v == "default" || strings.HasPrefix(v, "standard ") || strings.HasSuffix(v, " standard") {
+			return 0
+		}
+	}
+	for _, v := range values {
+		if strings.Contains(v, "theatrical") {
+			return 1
+		}
+	}
+	return 2
+}
+
+func variantContainsFileID(v PlaybackVariant, fileID int) bool {
+	if fileID <= 0 {
+		return false
+	}
+	for _, part := range v.Parts {
+		for _, version := range part.Versions {
+			if version.FileID == fileID {
+				return true
+			}
+		}
+	}
+	return false
+}
