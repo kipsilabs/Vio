@@ -646,6 +646,9 @@ type Dependencies struct {
 	// uploadPartReadTimeout overrides the backup upload part's read
 	// deadline, for the same reason.
 	uploadPartReadTimeout time.Duration
+	// Now is the server's clock for an operation that reports it; time.Now
+	// when nil. Tests fix it.
+	Now func() time.Time
 	// testRegister registers probe operations; tests only.
 	testRegister func(*Registry)
 	// probeSchemas lets testRegister run against the shared base schemas,
