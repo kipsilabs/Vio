@@ -158,6 +158,10 @@ var stricterFlags = func() []stricterFlag {
 		{table: tableUserProfiles, column: "requests_blocked", stricter: true, key: profileKey, scope: everyRow,
 			describe:   `format('profile %s kept its block from requests', t.name)`,
 			addMissing: "boolean NOT NULL DEFAULT false"},
+		// A host who revoked guest seeking keeps control after a restore.
+		{table: "watch_party_host_options", column: "guests_can_seek", stricter: false,
+			id: `t.user_id::text || ':' || t.profile_id`, key: noKey, scope: everyRow,
+			describe: `format('guest seeking for profile %s kept off', t.profile_id)`},
 		// A collection its owner stopped sharing stays private, and one
 		// deleted since comes back unshared.
 		{table: tablePersonalCollections, column: "is_shared", stricter: false, key: noKey, scope: everyRow,

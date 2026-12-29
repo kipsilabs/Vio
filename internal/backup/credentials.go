@@ -488,6 +488,8 @@ type CarriedCredentials struct {
 	// not have, which an older backup predates: it has no rows of them to
 	// replace, and the live server's are not carried.
 	Absent []string
+	// AppKeys is what appKeySettle did.
+	AppKeys SettledAppKeys
 }
 
 // carryCredentials replaces the restored database's credentials with the
@@ -531,89 +533,6 @@ func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL
 		_, _ = fmt.Fprintf(out, "Kept %s, stricter than the backup: %s\n", kept, strings.Join(carriedRows.Stricter, ", "))
 	}
 	return carriedRows.pluginProvisionRestricted, nil
-}
-
-// CarryCredentials replaces the carried secretTables rows of dbURL with
-// the rows of liveURL, or deletes them when liveURL is "", in one
-// transaction.
-func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (CarriedCredentials, error) {
-	tables := secretTablesHandled(secretCarried)
-	scrubbed := secretTablesHandled(secretScrubbed)
-	live := make([]string, len(tables))
-	for i := range live {
-		live[i] = "[]"
-	}
-	liveState := liveCredentials{plugins: "[]", scrubbed: slices.Repeat([]string{"[]"}, len(scrubbed))}
-	if liveURL != "" {
-		var err error
-		if liveState, err = readLiveCredentials(ctx, liveURL, tables, live); err != nil {
-			return CarriedCredentials{}, fmt.Errorf("reading the live server's credentials: %w", err)
-		}
-	}
-	conn, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		return CarriedCredentials{}, err
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	result := CarriedCredentials{Kept: map[string]int{}}
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := preparePluginCredentialCarry(ctx, tx, liveState); err != nil {
-			return err
-		}
-		// A backup of an older schema may predate a table.
-		present, presentErr := tablesPresent(ctx, tx, append(slices.Clone(tables), scrubbed...))
-		if presentErr != nil {
-			return presentErr
-		}
-		keep := func(t secretTable) bool {
-			if present[t.name] {
-				return true
-			}
-			result.Absent = append(result.Absent, t.name)
-			return false
-		}
-		tables, live = keepWhere(tables, live, keep)
-		scrubbed, liveState.scrubbed = keepWhere(scrubbed, liveState.scrubbed, keep)
-		if err := sameAccounts(ctx, tx, liveState.accounts); err != nil {
-			return err
-		}
-		// The stricter switches first, so the authority the carry compares
-		// is the restored server's as it will start: an account kept
-		// disabled, a library deleted since restored disabled.
-		if liveURL != "" {
-			if err := keepStricterFlags(ctx, tx, liveState.stricter, &result); err != nil {
-				return err
-			}
-		} else if err := turnOffDialogueProcessing(ctx, tx, &result); err != nil {
-			return err
-		}
-		if err := carriedOwners(ctx, tx, liveState.authority); err != nil {
-			return err
-		}
-		if err := carriedGrants(ctx, tx, tables, live, liveState.grants); err != nil {
-			return err
-		}
-		for i, table := range tables {
-			if table.name == "stream_nodes" {
-				if err := reconcileRestoredStreamNodeReferences(ctx, tx, live[i]); err != nil {
-					return fmt.Errorf("stream_nodes historical references: %w", err)
-				}
-			}
-			if err := table.carryInto(ctx, tx, live[i], &result); err != nil {
-				return fmt.Errorf("%s: %w", table.name, err)
-			}
-		}
-		for i, table := range scrubbed {
-			if err := table.scrubInto(ctx, tx, liveState.scrubbed[i], &result); err != nil {
-				return fmt.Errorf("%s: %w", table.name, err)
-			}
-		}
-		if err := pauseGroupMappings(ctx, tx, &result); err != nil {
-			return fmt.Errorf("access-group mappings: %w", err)
-		}
-		return advanceAccountIDs(ctx, tx, liveState.accounts)
-	})
-	return result, err
 }
 
 // tablesPresent says which of tables the database has.

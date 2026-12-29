@@ -423,6 +423,27 @@ func (r *SearchIndexEventRepository) ListPending(ctx context.Context, provider s
 	return events, nil
 }
 
+func (r *SearchIndexEventRepository) HasPending(ctx context.Context, provider string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, nil
+	}
+	var pending bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT (
+			SELECT id
+			FROM catalog_search_index_events
+			WHERE provider = $1
+			  AND processed_at IS NULL
+			ORDER BY available_at, id
+			LIMIT 1
+		) IS NOT NULL
+	`, provider).Scan(&pending)
+	if isSearchIndexSchemaUnavailable(err) {
+		return false, nil
+	}
+	return pending, err
+}
+
 func (r *SearchIndexEventRepository) PendingCount(ctx context.Context, provider string) (int, error) {
 	if r == nil || r.pool == nil {
 		return 0, nil
