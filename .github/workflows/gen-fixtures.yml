@@ -1,0 +1,50 @@
+name: Generate fixtures (temporary)
+
+on:
+  push:
+    branches:
+      - sync/upstream-d424ad9f
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - name: Install libvips
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-dev
+      - name: Install web dependencies
+        working-directory: web
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
+      - name: Regenerate contracts, types, bindings, timezones, and fixtures
+        run: |
+          go generate ./internal/settingscontract
+          make settings-bindings
+          make route-inventory
+          make apiv2-openapi
+          make playback-fixtures
+          make apiv2-web-types
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-fixtures
+          path: |
+            contracts/api/v2/route-inventory.json
+            contracts/api/v2/openapi.json
+            internal/settingskeys/keys.go
+            internal/settingscontract/timezones_gen.go
+            web/src/api/v2/schema.ts
+            web/src/api/v2/operations.ts
+            web/pnpm-lock.yaml
+            internal/playback/testdata/protocol_v3/
+            docs/design/schemas/playback-v3/v3/fixtures/valid/
+            web/src/lib/settingsConformance.json
+          if-no-files-found: error
