@@ -481,6 +481,12 @@ func (c *meilisearchClient) Stats(ctx context.Context, uid string) (int, error) 
 	return out.NumberOfDocuments, err
 }
 
+func (c *meilisearchClient) GetTask(ctx context.Context, uid int64) (meilisearchTask, error) {
+	var task meilisearchTask
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/tasks/%d", uid), nil, &task)
+	return task, err
+}
+
 func (c *meilisearchClient) WaitTask(ctx context.Context, ref meilisearchTaskRef) error {
 	if !ref.hasTask {
 		return nil
