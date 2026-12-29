@@ -344,3 +344,29 @@ export function useCatalogSeasonEpisodes(
     enabled: !!seriesId && seasonNum >= 0,
   });
 }
+/** Whether the server lists a season's episodes that have no file (getUnavailableEpisodesCapability). */
+export async function fetchUnavailableEpisodesAvailable(options?: ReadOptions): Promise<boolean> {
+  const capability = await v2("GET /api/v2/capabilities/unavailable-episodes", {
+    signal: signalOf(options),
+  });
+  return capability.state === "available";
+}
+
+/**
+ * Whether the server lists unavailable episodes and answers season request
+ * states. Reads the capability only while enabled, and answers no while the
+ * last read failed.
+ */
+export function useUnavailableEpisodesAvailable(enabled: boolean): boolean {
+  const capability = useQuery({
+    queryKey: catalogKeys.unavailableEpisodesCapability(),
+    queryFn: ({ signal }) => fetchUnavailableEpisodesAvailable({ signal }),
+    refetchOnWindowFocus: "always",
+    staleTime: 60 * 1000,
+    enabled,
+  });
+  // TanStack keeps the cached answer when a refresh fails; the server may
+  // have changed since, so a failed read counts as no.
+  return enabled && !capability.isError && capability.data === true;
+}
+
