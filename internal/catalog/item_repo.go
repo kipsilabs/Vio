@@ -4415,3 +4415,979 @@ func (r *ItemRepository) CleanupRequestVirtualMedia(ctx context.Context, mediaTy
 	}
 	return nil
 }
+
+// isPGTransient reports Postgres errors that are safe to retry: deadlocks
+// (40P01), serialization failures (40001), and lock timeouts (55P03). The
+// purge sweep touches media_files/media_items/claims under concurrent
+// virtual reconcile writers, so all three surface here.
+func isPGTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	return strings.Contains(msg, "40P01") || strings.Contains(lower, "deadlock detected") ||
+		strings.Contains(msg, "40001") || strings.Contains(lower, "could not serialize") ||
+		strings.Contains(msg, "55P03") || strings.Contains(lower, "lock timeout")
+}
+
+func (r *ItemRepository) purgeVirtualPlaybackItemsOnce(ctx context.Context, opts VirtualPurgeOptions) (VirtualPurgeResult, error) {
+	var result VirtualPurgeResult
+	if r == nil || r.pool == nil {
+		return result, errors.New("item repository is not configured")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return result, fmt.Errorf("begin virtual playback purge: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Exclusive purge barrier: writers hold this shared so concurrent
+	// upserts, registrations, and materializations proceed in parallel.
+	// The purge takes exclusive to block all of them while it deletes
+	// media_files (firing the episode_catalog_entries trigger).
+	if err := requestlock.LockPurgeBarrierExclusive(ctx, tx); err != nil {
+		return result, fmt.Errorf("lock purge barrier: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE purge_virtual_items ON COMMIT DROP AS
+		SELECT DISTINCT COALESCE(NULLIF(mf.content_id, ''), ep.series_id) AS content_id
+		FROM media_files mf
+		LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		LEFT JOIN media_items mi ON mi.content_id = COALESCE(NULLIF(mf.content_id, ''), ep.series_id)
+		WHERE (mf.container = 'virtual' OR mf.file_path LIKE 'virtual://%')
+		  AND ($1 = 0 OR mf.media_folder_id = $1)
+		  AND ($2 = 0 OR mf.virtual_owner_installation_id = $2 OR (mf.virtual_owner_installation_id = 0 AND mi.virtual_owner_installation_id = $2))
+		UNION
+		SELECT DISTINCT mi.content_id FROM media_items mi
+		WHERE mi.virtual_owner_installation_id IS NOT NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		      WHERE (mf.content_id = mi.content_id OR ep.series_id = mi.content_id)
+		        AND (mf.container = 'virtual' OR mf.file_path LIKE 'virtual://%')
+		  )
+		  AND ($1 = 0 OR EXISTS (
+		      SELECT 1 FROM media_item_libraries mil
+		      WHERE mil.content_id = mi.content_id AND mil.media_folder_id = $1
+		  ))
+		  AND ($2 = 0 OR mi.virtual_owner_installation_id = $2)
+		UNION
+		SELECT DISTINCT mi.content_id FROM media_items mi
+		WHERE ($2 = 0 OR mi.virtual_owner_installation_id = $2)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		      WHERE mf.content_id = mi.content_id OR ep.series_id = mi.content_id
+		  )
+		  AND ($1 = 0 OR EXISTS (
+		      SELECT 1 FROM media_item_libraries mil
+		      WHERE mil.content_id = mi.content_id AND mil.media_folder_id = $1
+		  ))
+		  -- A file-less item is only virtual-purge material when a plugin owns
+		  -- it. Items with no owner and no files are local catalog content
+		  -- (mid-rescan, metadata-only, or not-yet-scanned) and must survive.
+		  AND mi.virtual_owner_installation_id IS NOT NULL`, opts.LibraryID, opts.InstallationID); err != nil {
+		return result, fmt.Errorf("identify virtual media items: %w", err)
+	}
+	// Source claims are independent catalog ownership records, not foreign
+	// keys to media_files. Remove the exact claims for files selected by this
+	// purge first so retained local items do not keep ghost plugin ownership.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_file_source_claims claim
+		USING media_files mf
+		LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		LEFT JOIN media_items mi ON mi.content_id = COALESCE(NULLIF(mf.content_id, ''), ep.series_id)
+		WHERE claim.content_id = COALESCE(NULLIF(mf.content_id, ''), ep.series_id)
+		  AND claim.media_folder_id = mf.media_folder_id
+		  AND claim.file_path = mf.file_path
+		  AND (mf.container = 'virtual' OR mf.file_path LIKE 'virtual://%')
+		  AND claim.content_id IN (SELECT content_id FROM purge_virtual_items)
+		  AND ($1 = 0 OR mf.media_folder_id = $1)
+		  AND ($2 = 0 OR mf.virtual_owner_installation_id = $2
+		      OR (mf.virtual_owner_installation_id = 0 AND mi.virtual_owner_installation_id = $2))
+		  AND ($2 = 0 OR claim.plugin_installation_id = $2)`,
+		opts.LibraryID, opts.InstallationID); err != nil {
+		return result, fmt.Errorf("delete virtual file source claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_source_claims claim
+		WHERE claim.content_id IN (SELECT content_id FROM purge_virtual_items)
+		  AND ($1 = 0 OR claim.media_folder_id = $1)
+		  AND ($2 = 0 OR claim.plugin_installation_id = $2)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims file_claim
+		      WHERE file_claim.plugin_installation_id = claim.plugin_installation_id
+		        AND file_claim.source_key = claim.source_key
+		        AND file_claim.content_id = claim.content_id
+		        AND file_claim.media_folder_id = claim.media_folder_id
+		  )`, opts.LibraryID, opts.InstallationID); err != nil {
+		return result, fmt.Errorf("delete empty virtual source claims: %w", err)
+	}
+	// Acquire the candidate file rows in deterministic PK order first.
+	// Postgres DELETE has no ORDER BY, so concurrent deleters would
+	// otherwise lock rows in scan order and can deadlock against each
+	// other (and against reconcile writers). Locking via an ordered
+	// SELECT ... FOR UPDATE makes every deleter take row locks in the
+	// same sequence; the DELETE below then re-locks rows already held.
+	if _, err := tx.Exec(ctx, `
+		SELECT 1 FROM media_files mf
+		WHERE (mf.container = 'virtual' OR mf.file_path LIKE 'virtual://%')
+		  AND ($1 = 0 OR mf.media_folder_id = $1)
+		  AND ($2 = 0 OR mf.virtual_owner_installation_id = $2
+		      OR (mf.virtual_owner_installation_id = 0 AND EXISTS (
+		          SELECT 1 FROM media_items mi
+		          LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		          WHERE (mi.content_id = mf.content_id OR mi.content_id = ep.series_id)
+		            AND mi.virtual_owner_installation_id = $2
+		      )))
+		  AND ($2 = 0 OR NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims remaining
+		      WHERE remaining.content_id = COALESCE(NULLIF(mf.content_id, ''), (SELECT ep.series_id FROM episodes ep WHERE ep.content_id = mf.episode_id))
+		        AND remaining.media_folder_id = mf.media_folder_id
+		        AND remaining.file_path = mf.file_path
+		  ))
+		ORDER BY mf.id
+		FOR UPDATE`, opts.LibraryID, opts.InstallationID); err != nil {
+		return result, fmt.Errorf("lock virtual files: %w", err)
+	}
+	fileResult, err := tx.Exec(ctx, `
+		DELETE FROM media_files mf
+		WHERE (mf.container = 'virtual' OR mf.file_path LIKE 'virtual://%')
+		  AND ($1 = 0 OR mf.media_folder_id = $1)
+		  AND ($2 = 0 OR mf.virtual_owner_installation_id = $2
+		      OR (mf.virtual_owner_installation_id = 0 AND EXISTS (
+		          SELECT 1 FROM media_items mi
+		          LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		          WHERE (mi.content_id = mf.content_id OR mi.content_id = ep.series_id)
+		            AND mi.virtual_owner_installation_id = $2
+		      )))
+	  AND ($2 = 0 OR NOT EXISTS (
+	      SELECT 1 FROM virtual_media_file_source_claims remaining
+	      WHERE remaining.content_id = COALESCE(NULLIF(mf.content_id, ''), (SELECT ep.series_id FROM episodes ep WHERE ep.content_id = mf.episode_id))
+	        AND remaining.media_folder_id = mf.media_folder_id
+	        AND remaining.file_path = mf.file_path
+	  ))`, opts.LibraryID, opts.InstallationID)
+	if err != nil {
+		return result, fmt.Errorf("delete virtual files: %w", err)
+	}
+	result.FilesDeleted = fileResult.RowsAffected()
+
+	if _, err := tx.Exec(ctx, `
+		WITH chosen AS (
+			SELECT DISTINCT ON (claim.content_id)
+				claim.content_id,claim.plugin_installation_id,claim.source_key,
+				claim.media_folder_id
+			FROM virtual_media_source_claims claim
+			WHERE claim.content_id IN (SELECT content_id FROM purge_virtual_items)
+			  AND NOT EXISTS (
+			      SELECT 1 FROM media_files physical
+			      LEFT JOIN episodes ep ON ep.content_id = physical.episode_id
+			      WHERE (physical.content_id = claim.content_id OR ep.series_id = claim.content_id)
+			        AND (physical.container IS NULL OR physical.container <> 'virtual')
+			        AND physical.file_path NOT LIKE 'virtual://%'
+			      )
+			ORDER BY claim.content_id,claim.owns_item_metadata DESC,
+			         claim.last_seen_at DESC,claim.plugin_installation_id,
+			         claim.source_key,claim.media_folder_id
+		)
+		UPDATE virtual_media_source_claims claim
+		SET owns_item_metadata=(
+			chosen.plugin_installation_id IS NOT NULL
+			AND claim.plugin_installation_id=chosen.plugin_installation_id
+			AND claim.source_key=chosen.source_key
+			AND claim.media_folder_id=chosen.media_folder_id
+		),updated_at=NOW()
+		FROM purge_virtual_items affected
+		LEFT JOIN chosen ON chosen.content_id=affected.content_id
+		WHERE claim.content_id=affected.content_id`); err != nil {
+		return result, fmt.Errorf("reconcile remaining virtual ownership: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items mi
+		SET virtual_owner_installation_id=claim.plugin_installation_id,
+		    virtual_source=claim.source_key,
+		    virtual_last_seen_at=claim.last_seen_at,
+		    updated_at=NOW()
+		FROM (
+		    SELECT DISTINCT ON (content_id)
+		        content_id,plugin_installation_id,source_key,last_seen_at
+		    FROM virtual_media_source_claims
+		    WHERE owns_item_metadata
+		    ORDER BY content_id,last_seen_at DESC,plugin_installation_id,source_key
+		) claim
+		WHERE mi.content_id=claim.content_id
+		  AND mi.content_id IN (SELECT content_id FROM purge_virtual_items)`); err != nil {
+		return result, fmt.Errorf("restore remaining virtual ownership: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items mi
+		SET virtual_owner_installation_id=NULL,
+		    virtual_source='',
+		    virtual_last_seen_at=NULL,
+		    updated_at=NOW()
+		WHERE mi.content_id IN (SELECT content_id FROM purge_virtual_items)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_source_claims claim
+		      WHERE claim.content_id=mi.content_id AND claim.owns_item_metadata
+		  )`); err != nil {
+		return result, fmt.Errorf("clear purged virtual ownership: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, `
+		DELETE FROM media_items mi
+		WHERE EXISTS (SELECT 1 FROM purge_virtual_items pvi WHERE pvi.content_id = mi.content_id)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		      WHERE mf.content_id = mi.content_id OR ep.series_id = mi.content_id
+		  )
+		RETURNING mi.content_id`)
+	if err != nil {
+		return result, fmt.Errorf("delete orphaned virtual media items: %w", err)
+	}
+	deletedIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return result, fmt.Errorf("collect deleted virtual media IDs: %w", err)
+	}
+	result.ItemsDeleted = int64(len(deletedIDs))
+	if opts.DryRun {
+		// Dry-run previews catalog deletions only; the state and collection
+		// sweeps below are commit-time cleanup and are intentionally not
+		// counted here (they would require read-only COUNT queries to
+		// preview). See VirtualPurgeResult.
+		return result, nil
+	}
+	// Remove orphaned library memberships: items that have no files and no
+	// virtual owner should not appear in any library's browse results.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM media_item_libraries mil
+		WHERE mil.content_id IN (SELECT content_id FROM purge_virtual_items)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      LEFT JOIN episodes ep ON ep.content_id = mf.episode_id
+		      WHERE mf.content_id = mil.content_id OR ep.series_id = mil.content_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_items mi
+		      WHERE mi.content_id = mil.content_id
+		        AND mi.virtual_owner_installation_id IS NOT NULL
+		        AND mi.virtual_owner_installation_id != 0
+		  )`); err != nil {
+		return result, fmt.Errorf("clean orphaned library memberships: %w", err)
+	}
+	if err := EnqueueSearchIndexDeletes(ctx, tx, deletedIDs); err != nil {
+		return result, fmt.Errorf("enqueue virtual media search deletes: %w", err)
+	}
+
+	// Per-user consumption state references content by bare ID with no
+	// foreign key, so removing catalog entities strands Continue Watching,
+	// history, favorites, and rating rows pointing at items the server no
+	// longer has — exactly why purged titles kept showing up after an admin
+	// purge. An explicit purge is not an undo surface, so the dead references
+	// go with the content. Curated references (library collections above)
+	// deliberately survive. The sweep is orphan-based rather than scoped to
+	// this pass's IDs so it also heals residue from earlier partial removals.
+	for _, stmt := range []string{
+		`DELETE FROM user_watch_progress p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM user_watch_history p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM admin_playback_history p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM user_history_hidden_items p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM user_favorites p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM user_ratings p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM user_watchlist p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.media_item_id)`,
+		`DELETE FROM metadata_refresh_debt p WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = p.content_id)`,
+	} {
+		stateResult, err := tx.Exec(ctx, stmt)
+		if err != nil {
+			return result, fmt.Errorf("purge dangling playback state rows: %w", err)
+		}
+		result.StateRowsDeleted += stateResult.RowsAffected()
+	}
+
+	pruneResult, err := tx.Exec(ctx, `
+		DELETE FROM library_collection_items lci
+		WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = lci.media_item_id)`)
+	if err != nil {
+		return result, fmt.Errorf("clean virtual collection links: %w", err)
+	}
+	result.CollectionsPruned += pruneResult.RowsAffected()
+	// Links in personal (per-user) collections have no foreign key to
+	// media_items, so the orphan delete above cannot reach them. A purged
+	// title must not linger on a Home collection rail via a dangling
+	// personal-collection reference. Links to surviving (physical) items
+	// are intentionally kept.
+	pruneResult, err = tx.Exec(ctx, `
+		DELETE FROM user_personal_collection_items upci
+		WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = upci.media_item_id)`)
+	if err != nil {
+		return result, fmt.Errorf("clean virtual personal collection links: %w", err)
+	}
+	result.CollectionsPruned += pruneResult.RowsAffected()
+	// Recommendation rows cache item IDs as JSONB with no foreign key, and
+	// their cleanup is otherwise expiry-only. Drop cache rows whose source
+	// item is gone and prune purged IDs out of surviving rows so Home
+	// recommendation rails cannot serve ghosts.
+	recResult, err := tx.Exec(ctx, `
+		DELETE FROM recommendation_cache rc
+		WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = rc.source_item_id)`)
+	if err != nil {
+		return result, fmt.Errorf("clean virtual recommendation sources: %w", err)
+	}
+	result.CollectionsPruned += recResult.RowsAffected()
+	// Evict malformed cache rows (items not a JSON array — NULL, object,
+	// scalar) before pruning. jsonb_array_elements errors on non-arrays,
+	// which would abort the purge transaction; these derived rows are not
+	// worth keeping.
+	if len(deletedIDs) > 0 {
+		malformedResult, err := tx.Exec(ctx, `
+			DELETE FROM recommendation_cache rc
+			WHERE jsonb_typeof(rc.items) IS DISTINCT FROM 'array'`)
+		if err != nil {
+			return result, fmt.Errorf("evict malformed recommendation rows: %w", err)
+		}
+		result.CollectionsPruned += malformedResult.RowsAffected()
+		// Remove pre-existing empty rows first so the prune below only
+		// touches rows that reference a purged ID; every row the UPDATE
+		// touches is then attributable to this purge.
+		preEmptied, err := tx.Exec(ctx, `
+			DELETE FROM recommendation_cache rc
+			WHERE rc.items = '[]'::jsonb`)
+		if err != nil {
+			return result, fmt.Errorf("clean pre-existing empty recommendation rows: %w", err)
+		}
+		result.CollectionsPruned += preEmptied.RowsAffected()
+		// Both array expansions substitute an empty array for non-arrays via
+		// CASE, so each is intrinsically safe regardless of predicate
+		// evaluation order: a concurrent writer inserting a non-array row
+		// mid-purge can neither abort the transaction (jsonb_array_elements
+		// errors on non-arrays) nor be miscounted. Only rows the UPDATE
+		// touches are counted; rows it empties are removed below without an
+		// additional count.
+		prunedRows, err := tx.Exec(ctx, `
+			UPDATE recommendation_cache rc
+			SET items = (
+				SELECT COALESCE(jsonb_agg(elem), '[]'::jsonb)
+				FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rc.items) = 'array' THEN rc.items ELSE '[]'::jsonb END) AS elem
+				WHERE elem ->> 'media_item_id' <> ALL($1::text[])
+			)
+			WHERE EXISTS (
+				SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rc.items) = 'array' THEN rc.items ELSE '[]'::jsonb END) AS elem
+				WHERE elem ->> 'media_item_id' = ANY($1::text[])
+			)`,
+			deletedIDs)
+		if err != nil {
+			return result, fmt.Errorf("prune virtual recommendation items: %w", err)
+		}
+		result.CollectionsPruned += prunedRows.RowsAffected()
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM recommendation_cache rc
+			WHERE jsonb_typeof(rc.items) = 'array' AND rc.items = '[]'::jsonb`); err != nil {
+			return result, fmt.Errorf("clean emptied recommendation rows: %w", err)
+		}
+	}
+	// Defensive orphan sweep: episodes and seasons normally cascade when
+	// their series media_items row is deleted. This heals residue from
+	// earlier partial removals. Rows belonging to a retained series (mixed
+	// local+virtual, or a library-scoped purge) are never touched: file-less
+	// episode metadata can be legitimate.
+	for _, stmt := range []string{
+		`DELETE FROM episodes ep WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = ep.series_id)`,
+		`DELETE FROM seasons s WHERE NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.content_id = s.series_id)`,
+	} {
+		orphanResult, err := tx.Exec(ctx, stmt)
+		if err != nil {
+			return result, fmt.Errorf("purge orphaned virtual episode rows: %w", err)
+		}
+		result.StateRowsDeleted += orphanResult.RowsAffected()
+	}
+	// Persist the purge revision transactionally with the deletion so other
+	// API replicas can reconcile via the shared revision even if the
+	// pub/sub event is lost. The revision is bumped once per committed purge.
+	// The new value is returned so callers can carry it on the event payload.
+	var newRevision int64
+	if err := tx.QueryRow(ctx, `
+		UPDATE catalog_purge_revision SET revision = revision + 1, updated_at = NOW() WHERE id = 1 RETURNING revision`).Scan(&newRevision); err != nil {
+		return result, fmt.Errorf("bump purge revision: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return result, fmt.Errorf("commit virtual playback purge: %w", err)
+	}
+	result.PurgeRevision = newRevision
+	return result, nil
+}
+
+// MaterializeVirtualPlaybackEpisodes attaches released episode rows to every
+// configured provider/profile placeholder for a collection-created series.
+// It performs no provider lookup; stream URLs remain strictly just-in-time.
+func (r *ItemRepository) MaterializeVirtualPlaybackEpisodes(ctx context.Context, seriesID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("item repository is not configured")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin virtual episode materialization: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := materializeVirtualPlaybackEpisodesTx(ctx, tx, seriesID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit virtual episode materialization: %w", err)
+	}
+	return nil
+}
+
+// TouchVirtualItemAttempt records collection-repair progress independently of
+// virtual ownership freshness, so claim updates cannot reset retry fairness.
+// This is used by reconciliation to record durable failure progress that survives
+// collection membership replacements and avoids batch starvation.
+func (r *ItemRepository) TouchVirtualItemAttempt(ctx context.Context, contentID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("item repository is not configured")
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE media_items
+		SET virtual_reconciliation_attempted_at = NOW()
+		WHERE content_id = $1`, contentID)
+	if err != nil {
+		return fmt.Errorf("touch virtual item attempt: %w", err)
+	}
+	return nil
+}
+
+// TouchVirtualEpisodeAttempt records scheduled-episode-reconciliation progress
+// on its own cursor so episode work and collection repair never postpone each
+// other.
+func (r *ItemRepository) TouchVirtualEpisodeAttempt(ctx context.Context, contentID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("item repository is not configured")
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE media_items
+		SET virtual_episode_reconciliation_attempted_at = NOW()
+		WHERE content_id = $1`, contentID)
+	if err != nil {
+		return fmt.Errorf("touch virtual episode attempt: %w", err)
+	}
+	return nil
+}
+
+func materializeVirtualPlaybackEpisodesTx(ctx context.Context, tx pgx.Tx, seriesID string) error {
+	_, _, _, err := materializeVirtualPlaybackEpisodesDetailedTx(ctx, tx, seriesID, "", true)
+	return err
+}
+
+func materializeVirtualPlaybackEpisodesDetailedTx(ctx context.Context, tx pgx.Tx, seriesID, collectionID string, linkLibraries bool) (filesCreated, filesExisting, distinctEpisodes int, err error) {
+	rows, err := tx.Query(ctx, `
+		SELECT mf.media_folder_id, mf.virtual_owner_installation_id, mf.file_path,
+		       COALESCE(mf.resolution,''), COALESCE(mf.codec_video,''),
+		       COALESCE(mf.codec_audio,''), COALESCE(mf.hdr,false), COALESCE(mf.edition_raw,''),
+		       COALESCE(mf.probe_source,'virtual_collection')
+		FROM media_files mf
+		WHERE mf.content_id=$1
+		  AND mf.episode_id IS NULL
+		  AND mf.container='virtual'
+		  AND mf.probe_source IN ('virtual_collection', 'virtual')
+		  AND mf.file_path LIKE 'virtual://series/%'
+		  AND mf.virtual_owner_installation_id IS NOT NULL
+		  AND (
+		      mf.probe_source <> 'virtual_collection'
+		      OR mf.missing_since IS NULL
+		      OR EXISTS (
+		          SELECT 1
+		          FROM virtual_media_file_source_claims staged_claim
+		          JOIN library_collection_items staged_member
+		            ON staged_member.media_item_id = mf.content_id
+		          WHERE staged_claim.plugin_installation_id = mf.virtual_owner_installation_id
+		            AND staged_claim.content_id = mf.content_id
+		            AND staged_claim.media_folder_id = mf.media_folder_id
+		            AND staged_claim.file_path = mf.file_path
+		            AND staged_claim.source_key = ('collection:' || staged_member.collection_id)
+		      )
+		      OR ($2 <> '' AND EXISTS (
+		          SELECT 1
+		          FROM virtual_media_file_source_claims staged_own_claim
+		          WHERE staged_own_claim.plugin_installation_id = mf.virtual_owner_installation_id
+		            AND staged_own_claim.content_id = mf.content_id
+		            AND staged_own_claim.media_folder_id = mf.media_folder_id
+		            AND staged_own_claim.file_path = mf.file_path
+		            AND staged_own_claim.source_key = ('collection:' || $2)
+		      ))
+		  )
+		  AND (
+		      $2 = ''
+		      OR EXISTS (
+		          SELECT 1 FROM virtual_media_file_source_claims sc
+		          WHERE sc.content_id = mf.content_id
+		            AND sc.media_folder_id = mf.media_folder_id
+		            AND sc.file_path = mf.file_path
+		            AND sc.plugin_installation_id = mf.virtual_owner_installation_id
+		            AND sc.source_key = ('collection:' || $2)
+		      )
+		  )
+		ORDER BY mf.id`, seriesID, collectionID)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("list virtual series profiles: %w", err)
+	}
+	var bases []collectionVirtualSeriesBase
+	for rows.Next() {
+		var base collectionVirtualSeriesBase
+		if err := rows.Scan(
+			&base.folderID, &base.ownerID, &base.filePath, &base.resolution,
+			&base.codecVideo, &base.codecAudio, &base.hdr, &base.editionRaw, &base.probeSource,
+		); err != nil {
+			rows.Close()
+			return 0, 0, 0, fmt.Errorf("scan virtual series profile: %w", err)
+		}
+		parsed, parseErr := url.Parse(base.filePath)
+		if parseErr != nil || parsed.Scheme != "virtual" || parsed.Host != "series" ||
+			strings.TrimSpace(parsed.Query().Get("result")) != "" {
+			continue
+		}
+		bases = append(bases, base)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, 0, 0, fmt.Errorf("iterate virtual series profiles: %w", err)
+	}
+	rows.Close()
+	if len(bases) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	// Content lock first (see lockReleaseContentTx): alias writers take it
+	// exclusively, so the candidate set below cannot gain aliases under us.
+	if err := lockReleaseContentTx(ctx, tx, seriesID, false); err != nil {
+		return 0, 0, 0, err
+	}
+	type episodeCoordinate struct {
+		id      string
+		season  int
+		episode int
+	}
+	// Enumerate the stable candidate set with no release filter, lock every
+	// candidate's identities, then evaluate. Later reads can only shrink
+	// this set: newly eligible episodes wait for their own run instead of
+	// entering under unlocked identities.
+	var candidates []episodeCoordinate
+	candidateRows, err := tx.Query(ctx, `
+		SELECT content_id, season_number, episode_number
+		FROM episodes
+		WHERE series_id=$1 AND season_number > 0 AND episode_number > 0
+		ORDER BY season_number, episode_number`, seriesID)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("list virtual episode candidates: %w", err)
+	}
+	for candidateRows.Next() {
+		var candidate episodeCoordinate
+		if err := candidateRows.Scan(&candidate.id, &candidate.season, &candidate.episode); err != nil {
+			candidateRows.Close()
+			return 0, 0, 0, fmt.Errorf("scan virtual episode candidate: %w", err)
+		}
+		candidates = append(candidates, candidate)
+	}
+	if err := candidateRows.Err(); err != nil {
+		candidateRows.Close()
+		return 0, 0, 0, fmt.Errorf("iterate virtual episode candidates: %w", err)
+	}
+	candidateRows.Close()
+	// Bound the per-pass work: episodes beyond the budget wait for the
+	// next reconciliation cycle rather than inflating lock and batch sizes.
+	if len(candidates) > maxVirtualEpisodeReconciliationBatch {
+		candidates = candidates[:maxVirtualEpisodeReconciliationBatch]
+	}
+	template, err := releaseIdentitiesForContent(ctx, tx, "episode", seriesID, "series", "", "", "", 1, 1)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	byCoordinate := make(map[episodeCoordinate][]ReleaseIdentity, len(candidates))
+	lockIDs := make([]ReleaseIdentity, 0, len(candidates)*len(template))
+	for _, candidate := range candidates {
+		ids := make([]ReleaseIdentity, 0, len(template))
+		for _, t := range template {
+			t.SeasonNumber = candidate.season
+			t.EpisodeNumber = candidate.episode
+			ids = append(ids, t)
+			lockIDs = append(lockIDs, t)
+		}
+		byCoordinate[candidate] = ids
+	}
+	if err := lockReleaseIdentitiesTx(ctx, tx, lockIDs); err != nil {
+		return 0, 0, 0, fmt.Errorf("lock release identities: %w", err)
+	}
+	if materializeVirtualEpisodesEvalHook != nil {
+		materializeVirtualEpisodesEvalHook()
+	}
+	// Deduplicate lock identities before the override capture batch so
+	// each unique identity is queried once rather than once per candidate.
+	dedupedLockIDs := dedupeReleaseIdentities(lockIDs)
+	// One captured decision per locked identity at a single evaluation
+	// time; provider/air-date evidence and local fallback apply only where
+	// no active override decides.
+	captured, err := captureReleaseOverridesTx(ctx, tx, dedupedLockIDs)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	byIdentity := make(map[ReleaseIdentity]ReleaseOverride, len(captured))
+	for _, o := range captured {
+		byIdentity[o.ReleaseIdentity] = o
+	}
+	now := time.Now().UTC()
+	verdict := make(map[episodeCoordinate]bool, len(candidates))
+	decided := make(map[episodeCoordinate]bool, len(candidates))
+	for candidate, ids := range byCoordinate {
+		entries := make([]ReleaseOverride, 0, len(ids))
+		for _, id := range ids {
+			if o, ok := byIdentity[id]; ok {
+				entries = append(entries, o)
+			}
+		}
+		if allowed, active := decideReleaseOverrides(now, entries); active {
+			verdict[candidate] = allowed
+			decided[candidate] = true
+		}
+	}
+	byID := make(map[string]episodeCoordinate, len(candidates))
+	for _, candidate := range candidates {
+		byID[candidate.id] = candidate
+	}
+	evalRows, err := tx.Query(ctx, `
+		SELECT ep.content_id,
+			COALESCE(verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') <= statement_timestamp(),false),
+			COALESCE(ep.metadata_source='local'
+				OR EXISTS(
+					SELECT 1 FROM media_files mf
+					WHERE mf.episode_id=ep.content_id
+					  AND mf.container<>'virtual'
+					  AND mf.file_path NOT LIKE 'virtual://%'
+				),false)
+		FROM episodes ep
+		WHERE ep.series_id=$1 AND ep.season_number > 0 AND ep.episode_number > 0`, seriesID)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("evaluate virtual episode releases: %w", err)
+	}
+	var episodes []episodeCoordinate
+	for evalRows.Next() {
+		var id string
+		var dateReleased, locallyProven bool
+		if err := evalRows.Scan(&id, &dateReleased, &locallyProven); err != nil {
+			evalRows.Close()
+			return 0, 0, 0, fmt.Errorf("scan virtual episode release: %w", err)
+		}
+		candidate, ok := byID[id]
+		if !ok {
+			// Not in the locked candidate set (inserted concurrently):
+			// leave it for its own run.
+			continue
+		}
+		if decided[candidate] {
+			if verdict[candidate] {
+				episodes = append(episodes, candidate)
+			}
+			continue
+		}
+		if dateReleased || locallyProven {
+			episodes = append(episodes, candidate)
+		}
+	}
+	if err := evalRows.Err(); err != nil {
+		evalRows.Close()
+		return 0, 0, 0, fmt.Errorf("iterate virtual episode releases: %w", err)
+	}
+	evalRows.Close()
+	sort.Slice(episodes, func(i, j int) bool {
+		if episodes[i].season != episodes[j].season {
+			return episodes[i].season < episodes[j].season
+		}
+		return episodes[i].episode < episodes[j].episode
+	})
+
+	if len(candidates) == 0 {
+		if err := cleanupStaleVirtualEpisodesTx(ctx, tx, seriesID, collectionID, nil, nil, nil); err != nil {
+			return 0, 0, 0, err
+		}
+		return 0, 0, 0, nil
+	}
+
+	// The expected set is the released subset: an episode whose release gate
+	// closed (a future override) must lose the virtual file and claims a prior
+	// pass created, or a delayed release keeps advertising a placeholder the
+	// provider cannot serve yet. The batch bound only limits how many episodes
+	// this pass evaluates, not which of them may exist.
+	expectedPaths := make([]string, 0, len(bases)*len(episodes))
+	expectedOwners := make([]int64, 0, len(bases)*len(episodes))
+	expectedFolders := make([]int, 0, len(bases)*len(episodes))
+
+	type episodeFileKey struct {
+		path     string
+		ownerID  int64
+		folderID int
+	}
+	seenEpisodes := make(map[episodeFileKey]struct{}, len(bases)*len(candidates))
+
+	for _, base := range bases {
+		parsed, _ := url.Parse(base.filePath)
+		identifier := strings.TrimPrefix(parsed.EscapedPath(), "/")
+		for _, candidate := range episodes {
+			episodeURI := &url.URL{
+				Scheme:   "virtual",
+				Host:     "series",
+				Path:     fmt.Sprintf("/%s/%d/%d", identifier, candidate.season, candidate.episode),
+				RawQuery: parsed.RawQuery,
+			}
+			path := episodeURI.String()
+			key := episodeFileKey{path: path, ownerID: int64(base.ownerID), folderID: base.folderID}
+			if _, seen := seenEpisodes[key]; seen {
+				continue
+			}
+			seenEpisodes[key] = struct{}{}
+			expectedPaths = append(expectedPaths, path)
+			expectedOwners = append(expectedOwners, int64(base.ownerID))
+			expectedFolders = append(expectedFolders, base.folderID)
+		}
+	}
+
+	if len(episodes) == 0 {
+		if err := cleanupStaleVirtualEpisodesTx(ctx, tx, seriesID, collectionID, expectedOwners, expectedPaths, expectedFolders); err != nil {
+			return 0, 0, 0, err
+		}
+		return 0, 0, 0, nil
+	}
+
+	distinctEpisodes = len(episodes)
+	seenMaterialized := make(map[episodeFileKey]struct{}, len(bases)*len(episodes))
+
+	for _, base := range bases {
+		parsed, _ := url.Parse(base.filePath)
+		identifier := strings.TrimPrefix(parsed.EscapedPath(), "/")
+		for _, episode := range episodes {
+			episodeURI := &url.URL{
+				Scheme:   "virtual",
+				Host:     "series",
+				Path:     fmt.Sprintf("/%s/%d/%d", identifier, episode.season, episode.episode),
+				RawQuery: parsed.RawQuery,
+			}
+			path := episodeURI.String()
+			key := episodeFileKey{path: path, ownerID: int64(base.ownerID), folderID: base.folderID}
+			if _, seen := seenMaterialized[key]; seen {
+				continue
+			}
+			seenMaterialized[key] = struct{}{}
+			ps := base.probeSource
+			if ps == "" {
+				ps = "virtual_collection"
+			}
+
+			var exists bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM media_files
+					WHERE file_path=$1 AND virtual_owner_installation_id=$2 AND media_folder_id=$3
+				)`, path, base.ownerID, base.folderID).Scan(&exists); err != nil {
+				return 0, 0, 0, fmt.Errorf("check episode file existence: %w", err)
+			}
+			if exists {
+				filesExisting++
+			} else {
+				filesCreated++
+			}
+
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO media_files(
+					content_id,episode_id,media_folder_id,file_path,file_size,
+					resolution,codec_video,codec_audio,hdr,container,edition_raw,
+					season_number,episode_number,probe_source,
+					virtual_owner_installation_id,missing_since
+				) VALUES(
+					$1,$2,$3,$4,0,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),
+					$8,'virtual',$9,$10,$11,$12,$13,
+					CASE WHEN $14 THEN NULL ELSE NOW() END
+				)
+				ON CONFLICT(file_path,virtual_owner_installation_id,media_folder_id)
+					WHERE virtual_owner_installation_id IS NOT NULL
+				DO UPDATE SET
+					content_id=EXCLUDED.content_id,
+					episode_id=EXCLUDED.episode_id,
+					media_folder_id=EXCLUDED.media_folder_id,
+					resolution=EXCLUDED.resolution,
+					codec_video=EXCLUDED.codec_video,
+					codec_audio=EXCLUDED.codec_audio,
+					hdr=EXCLUDED.hdr,
+					edition_raw=EXCLUDED.edition_raw,
+					season_number=EXCLUDED.season_number,
+					episode_number=EXCLUDED.episode_number,
+					probe_source=EXCLUDED.probe_source,
+					missing_since=CASE WHEN $14 THEN NULL ELSE media_files.missing_since END,
+					updated_at=NOW()`,
+				seriesID, episode.id, base.folderID, path, base.resolution,
+				base.codecVideo, base.codecAudio, base.hdr, base.editionRaw,
+				episode.season, episode.episode, ps, base.ownerID, linkLibraries,
+			); err != nil {
+				return 0, 0, 0, fmt.Errorf("upsert released virtual episode: %w", err)
+			}
+			if linkLibraries {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO episode_libraries(episode_id, media_folder_id)
+					VALUES($1, $2)
+					ON CONFLICT DO NOTHING`,
+					episode.id, base.folderID,
+				); err != nil {
+					return 0, 0, 0, fmt.Errorf("link released virtual episode library: %w", err)
+				}
+			}
+
+			// Inherit actual base file claims
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO virtual_media_file_source_claims(
+					plugin_installation_id, source_key, content_id, media_folder_id,
+					file_path, last_seen_at, staged_until, updated_at
+				)
+				SELECT claim.plugin_installation_id, claim.source_key, claim.content_id, claim.media_folder_id,
+				       $1, NOW(), claim.staged_until, NOW()
+				FROM virtual_media_file_source_claims claim
+				WHERE claim.plugin_installation_id = $2
+				  AND claim.content_id = $3
+				  AND claim.media_folder_id = $4
+				  AND claim.file_path = $5
+				ON CONFLICT (plugin_installation_id, source_key, content_id, media_folder_id, file_path)
+				DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at, staged_until = EXCLUDED.staged_until, updated_at = NOW()`,
+				path, base.ownerID, seriesID, base.folderID, base.filePath,
+			); err != nil {
+				return 0, 0, 0, fmt.Errorf("claim released virtual episode: %w", err)
+			}
+		}
+	}
+
+	if err := cleanupStaleVirtualEpisodesTx(ctx, tx, seriesID, collectionID, expectedOwners, expectedPaths, expectedFolders); err != nil {
+		return 0, 0, 0, err
+	}
+	return filesCreated, filesExisting, distinctEpisodes, nil
+}
+
+func cleanupStaleVirtualEpisodesTx(ctx context.Context, tx pgx.Tx, seriesID, collectionID string, expectedOwners []int64, expectedPaths []string, expectedFolders []int) error {
+	if expectedPaths == nil {
+		expectedPaths = []string{}
+	}
+	if expectedOwners == nil {
+		expectedOwners = []int64{}
+	}
+	if expectedFolders == nil {
+		expectedFolders = []int{}
+	}
+
+	if collectionID != "" {
+		sourceKey := "collection:" + collectionID
+		if _, err := tx.Exec(ctx, `
+			WITH expected(owner_id, file_path, folder_id) AS (
+				SELECT * FROM unnest($2::bigint[], $3::text[], $4::int[])
+			), stale AS (
+				SELECT mf.content_id, mf.media_folder_id, mf.file_path, mf.virtual_owner_installation_id
+				FROM media_files mf
+				JOIN episodes ep ON ep.content_id = mf.episode_id
+				WHERE ep.series_id = $1
+				  AND mf.container = 'virtual'
+				  AND mf.probe_source = 'virtual_collection'
+				  AND mf.virtual_owner_installation_id IS NOT NULL
+				  AND NOT EXISTS (
+				      SELECT 1 FROM expected
+				      WHERE expected.owner_id = mf.virtual_owner_installation_id
+				        AND expected.file_path = mf.file_path
+				        AND expected.folder_id = mf.media_folder_id
+				  )
+			)
+			DELETE FROM virtual_media_file_source_claims claim
+			USING stale
+			WHERE claim.plugin_installation_id = stale.virtual_owner_installation_id
+			  AND claim.content_id = stale.content_id
+			  AND claim.media_folder_id = stale.media_folder_id
+			  AND claim.file_path = stale.file_path
+			  AND claim.source_key = $5`,
+			seriesID, expectedOwners, expectedPaths, expectedFolders, sourceKey); err != nil {
+			return fmt.Errorf("remove stale collection episode claims: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+			WITH expected(owner_id, file_path, folder_id) AS (
+				SELECT * FROM unnest($2::bigint[], $3::text[], $4::int[])
+			), stale AS (
+				SELECT mf.content_id, mf.media_folder_id, mf.file_path, mf.virtual_owner_installation_id
+				FROM media_files mf
+				JOIN episodes ep ON ep.content_id = mf.episode_id
+				WHERE ep.series_id = $1
+				  AND mf.container = 'virtual'
+				  AND mf.probe_source = 'virtual_collection'
+				  AND mf.virtual_owner_installation_id IS NOT NULL
+				  AND NOT EXISTS (
+				      SELECT 1 FROM expected
+				      WHERE expected.owner_id = mf.virtual_owner_installation_id
+				        AND expected.file_path = mf.file_path
+				        AND expected.folder_id = mf.media_folder_id
+				  )
+			)
+			DELETE FROM virtual_media_file_source_claims claim
+			USING stale
+			WHERE claim.plugin_installation_id = stale.virtual_owner_installation_id
+			  AND claim.content_id = stale.content_id
+			  AND claim.media_folder_id = stale.media_folder_id
+			  AND claim.file_path = stale.file_path
+			  AND (claim.source_key = 'collection' OR claim.source_key LIKE 'collection:%')`,
+			seriesID, expectedOwners, expectedPaths, expectedFolders); err != nil {
+			return fmt.Errorf("remove stale virtual episode claims: %w", err)
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		WITH expected(owner_id, file_path, folder_id) AS (
+			SELECT * FROM unnest($2::bigint[], $3::text[], $4::int[])
+		)
+		DELETE FROM media_files mf
+		USING episodes ep
+		WHERE mf.episode_id = ep.content_id
+		  AND ep.series_id = $1
+		  AND mf.container = 'virtual'
+		  AND mf.probe_source = 'virtual_collection'
+		  AND mf.virtual_owner_installation_id IS NOT NULL
+		  AND (
+		      $5 = ''
+		      OR mf.media_folder_id IN (
+		          SELECT library_id FROM library_collection_libraries WHERE collection_id = $5
+		          UNION
+		          SELECT library_id FROM library_collections WHERE id = $5
+		      )
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM expected
+		      WHERE expected.owner_id = mf.virtual_owner_installation_id
+		        AND expected.file_path = mf.file_path
+		        AND expected.folder_id = mf.media_folder_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims claim
+		      WHERE claim.plugin_installation_id = mf.virtual_owner_installation_id
+		        AND claim.content_id = mf.content_id
+		        AND claim.media_folder_id = mf.media_folder_id
+		        AND claim.file_path = mf.file_path
+		  )`+virtualFileRetentionGuard,
+		seriesID, expectedOwners, expectedPaths, expectedFolders, collectionID); err != nil {
+		return fmt.Errorf("remove stale virtual episodes: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM episode_libraries el
+		WHERE el.episode_id IN (SELECT content_id FROM episodes WHERE series_id = $1)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.episode_id = el.episode_id
+		        AND mf.media_folder_id = el.media_folder_id
+		  )`, seriesID); err != nil {
+		return fmt.Errorf("clean unreferenced episode libraries: %w", err)
+	}
+
+	return nil
+}
+
+// production; tests use it to interleave concurrent override writes or
+// catalog changes deterministically.
+var materializeVirtualEpisodesEvalHook func()

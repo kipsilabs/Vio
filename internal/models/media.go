@@ -60,6 +60,14 @@ type MediaFolder struct {
 	EpisodeOrderProvider string
 }
 
+type VirtualProvenance string
+
+const (
+	VirtualProvenanceLocal  VirtualProvenance = "local"
+	VirtualProvenanceCore   VirtualProvenance = "core"
+	VirtualProvenancePlugin VirtualProvenance = "plugin"
+)
+
 // MediaFile represents a row in the media_files table.
 type MediaFile struct {
 	ID                           int
