@@ -13,7 +13,7 @@ import type {
 import { generationTokenFromSegmentUrl } from "./fencedPlaylist";
 
 /** hls.js types the callbacks' network details exactly; derived so no extra export is assumed. */
-type NullableNetworkDetails = Parameters<NonNullable<LoaderCallbacks["onSuccess"]>>[3];
+type NullableNetworkDetails = Parameters<NonNullable<LoaderCallbacks<LoaderContext>["onSuccess"]>>[3];
 
 import { STALE_GENERATION_STATUS } from "./startupGuard";
 

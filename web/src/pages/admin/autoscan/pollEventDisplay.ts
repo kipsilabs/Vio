@@ -2,7 +2,6 @@ import type {
   AutoscanChangeOutcome,
   AutoscanEvent,
   AutoscanEventChange,
-  AutoscanEventScanRun,
   AutoscanEventStatus,
   AutoscanScan,
   AutoscanScanResult,
@@ -97,9 +96,7 @@ export function eventStatusTone(status: AutoscanEventStatus): {
   }
 }
 
-export function scanStatusClass(
-  status: AutoscanEventScanRun["status"] | ScanRun["status"],
-): string {
+export function scanStatusClass(status: AutoscanScanStatus | ScanRun["status"]): string {
   switch (status) {
     case "completed":
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-500";

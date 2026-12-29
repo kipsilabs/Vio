@@ -97,7 +97,7 @@ vi.mock("../hooks/usePlaybackRealtime", () => ({
   }),
 }));
 vi.mock("../hooks/useWatchProgress", () => ({
-  useWatchProgress: () => vi.fn().mockResolvedValue(undefined),
+  useWatchProgress: () => ({ flushProgress: vi.fn().mockResolvedValue(undefined), reportCurrentProgress: vi.fn() }),
 }));
 // Opted into per test: plans whose original the browser engine plays.
 const engineRoute = vi.hoisted(() => ({ chosen: false, refused: false }));

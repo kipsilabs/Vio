@@ -585,12 +585,12 @@ export function useDeleteAllAdminUserDeviceSettingsForDevice() {
   });
 }
 
-export function useAdminDevices() {
+export function useAdminDevices(enabled = true) {
   const context = captureProfileRequestContext();
   return useQuery({
     queryKey: [...adminKeys.devices(), adminUserScope(context)],
     queryFn: () => listAdminDevices(context ?? captureAdminUserAuthority()),
-    enabled: context !== null,
+    enabled: enabled && context !== null,
     staleTime: ADMIN_STALE_TIME,
   });
 }

@@ -117,6 +117,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/taskmanager/tasks"
 	"github.com/Silo-Server/silo-server/internal/themedelivery"
 	"github.com/Silo-Server/silo-server/internal/themesongs"
+	"github.com/Silo-Server/silo-server/internal/transferlog"
 	"github.com/Silo-Server/silo-server/internal/trickplay"
 	"github.com/Silo-Server/silo-server/internal/usercollections"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -4139,6 +4140,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 			v2deps.AdminWatchSummary = adminHandler
 		}
 		v2deps.AdminPlaybackSessions = adminHandler
+		// Proxy and transcode processes build no view cache, and one built over
+		// a disabled registry never has a view; neither is wired, so the
+		// interface never holds a typed nil and a wired one means telemetry
+		// is enabled.
+		if deps.StreamTelemetry.Enabled() && deps.StreamTelemetryViewCache != nil {
+			if deps.DB != nil {
+				v2deps.AdminMediaTransfers = transferlog.NewStore(deps.DB)
+			}
+		}
 		if playbackHandler != nil && deps.DB != nil {
 			playbackHandler.LifecycleViews = adminHandler
 			v2deps.PlaybackLifecycleEvents = deps.EventsHub != nil
@@ -4156,6 +4166,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 			v2deps.AdminNodeSessions = &handlers.AdminNodeSessionsService{Redis: deps.RedisClient, Nodes: deps.NodeRepo}
 		}
 		v2deps.AdminSettingRead = adminHandler
+		if deps.DB != nil {
+			v2deps.ProfileMetadataLanguages = func(ctx context.Context) ([]string, error) {
+				return pgstore.ListMetadataLanguages(ctx, deps.DB)
+			}
+		}
 
 		v2deps.AdminJellyfinCompatStatus = adminHandler
 		v2deps.AdminJellyfinCompatSettings = adminHandler

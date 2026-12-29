@@ -110,18 +110,19 @@ export function useWatchProgress(
   }, [getProgressSnapshot, sessionId, videoRef]);
 
   const reportProgress = useCallback(
-    async (options?: { keepalive?: boolean; isPaused?: boolean }) => {
-      if (!sessionId) return;
+    async (options?: { keepalive?: boolean; isPaused?: boolean }): Promise<AcceptedProgressReport | null> => {
+      if (!sessionId) return null;
 
       const snapshot = getProgressSnapshot();
-      if (!snapshot) return;
+      if (!snapshot) return null;
 
+      const isPaused = options?.isPaused ?? snapshot.isPaused;
       await sendSessionProgress(
         configRef.current,
         sessionId,
         {
           position: snapshot.position,
-          is_paused: options?.isPaused ?? snapshot.isPaused,
+          is_paused: isPaused,
         },
         options?.keepalive,
         // A forced pause (flush before stop, final keepalive) is the caller's
@@ -129,6 +130,7 @@ export function useWatchProgress(
         // with the live sample when its turn arrives.
         { pinned: options?.isPaused !== undefined },
       );
+      return { sessionId, position: snapshot.position, isPaused, pauseId: 0 };
     },
     [getProgressSnapshot, sessionId],
   );
@@ -139,6 +141,12 @@ export function useWatchProgress(
     await reportProgress({ isPaused: true });
     skipCleanupReportRef.current = true;
   }, [reportProgress, sessionId]);
+
+  const reportCurrentProgress = useCallback(async () => {
+    const report = await reportProgress();
+    if (!report) throw new PlaybackPositionError("There is no playback position to report.");
+    return report;
+  }, [reportProgress]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -207,5 +215,5 @@ export function useWatchProgress(
     startPollingRef.current();
   }, [recoveryRevision, sessionId]);
 
-  return flushProgress;
+  return { flushProgress, reportCurrentProgress };
 }

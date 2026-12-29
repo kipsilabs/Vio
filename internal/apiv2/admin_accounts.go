@@ -77,6 +77,8 @@ type AdminAccountCapabilitiesOutputBody struct {
 	SettingsBatch        bool `json:"settings_batch" doc:"Whether updateAdminUserSettingValues can store and clear several setting values on an account in one transaction"`
 	NavigationShortcuts  bool `json:"navigation_shortcuts" doc:"Whether updateAdminUserProfileNavigationShortcut can add or remove one profile's navigation shortcut"`
 	PluginSettings       bool `json:"plugin_settings" doc:"Whether the admin plugin-settings operations can read and replace an account's plugin values"`
+	SignInLinks          bool `json:"sign_in_links" doc:"Whether createAdminUserSignInLink can make sign-in links: the server's public URL is set. For one account, read its local_password_allowed, which says whether the account passes the local-password rule a link needs; this member says whether the server has what every link needs besides"`
+	SignInLinkEmail      bool `json:"sign_in_link_email" doc:"Whether createAdminUserSignInLink can also email the link: sign_in_links, and a mail server is configured"`
 }
 
 type AdminAccountPolicyInput struct {

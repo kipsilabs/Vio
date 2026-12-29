@@ -15,6 +15,7 @@ import (
 // listAdminPlaybackHistory uses.
 type AdminPlaybackHistoryService interface {
 	ListAdminPlaybackHistoryPage(context.Context, handlers.AdminPlaybackHistoryFilter, *handlers.AdminPlaybackHistoryPageKey, int) (handlers.AdminPlaybackHistoryPage, error)
+	ReadAdminPlaybackHistoryEntry(context.Context, string) (*handlers.AdminPlaybackHistoryRow, error)
 }
 
 // AdminPlaybackHistoryListInput is the listAdminPlaybackHistory query: the v1
@@ -28,6 +29,15 @@ type AdminPlaybackHistoryListInput struct {
 	Completed   string `query:"completed" enum:"all,true,false" default:"all" doc:"Completion filter; all returns every finalized attempt"`
 	EndedAfter  string `query:"ended_after" format:"date-time" doc:"Only attempts that ended at or after this instant (inclusive)"`
 	EndedBefore string `query:"ended_before" format:"date-time" doc:"Only attempts that ended strictly before this instant (exclusive), so windows that share a bound never list an attempt twice"`
+}
+
+type AdminPlaybackHistoryEntryInput struct {
+	SessionID string `path:"session_id" maxLength:"256" doc:"Playback session identifier"`
+}
+
+// AdminPlaybackHistoryEntryOutput wraps one finalized playback attempt.
+type AdminPlaybackHistoryEntryOutput struct {
+	Body AdminPlaybackHistoryEntry
 }
 
 // AdminPlaybackHistoryEntry is one finalized playback attempt as an
@@ -134,6 +144,24 @@ func registerAdminPlaybackHistory(reg *Registry) {
 			out.Body.EndReasonValues[i] = string(reason)
 		}
 		return out, nil
+	})
+	detailOp := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/playback-history/{session_id}", opGetAdminPlaybackHistoryEntry, "admin", "Read one finalized playback attempt with its delivered route facts and source file specs."), Class: ClassActingAdmin, ServiceBacked: true}
+	Register(reg, detailOp, func(ctx context.Context, in *AdminPlaybackHistoryEntryInput) (*AdminPlaybackHistoryEntryOutput, error) {
+		if reg.deps.AdminPlaybackHistory == nil {
+			return nil, unavailable("administration")
+		}
+		sessionID := strings.TrimSpace(in.SessionID)
+		if sessionID == "" {
+			return nil, NewProblem(TypeValidationFailed, "Session ID is required.")
+		}
+		row, err := reg.deps.AdminPlaybackHistory.ReadAdminPlaybackHistoryEntry(ctx, sessionID)
+		if err != nil {
+			return nil, NewProblem(TypeInternalError, "Unable to read playback history entry.")
+		}
+		if row == nil {
+			return nil, NewProblem(TypeNotFound, "Playback history entry not found.")
+		}
+		return &AdminPlaybackHistoryEntryOutput{Body: adminPlaybackHistoryEntryOf(*row)}, nil
 	})
 	op := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/playback-history", opListAdminPlaybackHistory, "admin", "List finalized playback attempts across every account and profile, newest ended first. Each page is one consistent read; later pages read the live log."), Class: ClassActingAdmin, ServiceBacked: true}
 	Register(reg, op, func(ctx context.Context, in *AdminPlaybackHistoryListInput) (*AdminPlaybackHistoryCollectionOutput, error) {

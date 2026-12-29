@@ -613,6 +613,7 @@ func registerAll(reg *Registry) {
 	registerAdminAppKeys(reg)
 	registerAdminUsers(reg)
 	registerAdminPlaybackHistory(reg)
+	registerAdminMediaTransfers(reg)
 	registerAdminAccounts(reg)
 	registerAdminPolicyDefaults(reg)
 	registerExternalSignIn(reg)

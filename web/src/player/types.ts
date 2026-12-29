@@ -526,11 +526,15 @@ export interface PlayerBackdrop {
 /** Props for the top-level WatchPage component. */
 export interface WatchPageProps {
   contentId: string;
+  /** What "Report an issue" in the player reports: set for a movie or episode. */
+  reportKind?: "movie" | "episode";
   title: string;
   year?: number;
   /** Shown dimmed behind the loading spinner. */
   backdrop?: PlayerBackdrop;
   fileId?: number;
+  /** The file the page's watch-detail read is keyed by. It can differ from the file to start. */
+  detailFileId?: number;
   /** The viewer chose fileId, so Auto must not swap in another version. */
   versionPicked?: boolean;
   libraryId?: number;
@@ -565,6 +569,14 @@ export interface WatchPageProps {
   subtitles: PlayerSubtitleInfo[];
   initialPosition?: number;
   forceInitialPosition?: boolean;
+  /** The line a jump was started for; the recap or intro holding it is not auto-skipped. */
+  lineSeconds?: number;
+  /** Set while this play came from a cited line: the player offers the way back. */
+  returnTarget?: PlayerReturnTarget;
+  /** Forgets `returnTarget`: the viewer dismissed the way back. */
+  onDropReturnTarget?: () => void;
+  /** Starts another file from the player, as the viewer's own start. */
+  onStartPlayback?: (start: import("@/pages/watchRouteHelpers").WatchPlaybackStartInput) => void;
   qualityPreference?: string | null;
   /** Bandwidth cap in kbps from playback.max_bitrate_kbps; null/undefined is uncapped. */
   maxBitrateKbps?: number | null;
@@ -622,7 +634,7 @@ export interface WatchPageProps {
    * entry reports the row it is playing as no longer pinned.
    */
   onRequestedVersionChange?: (fileId: number | null, explicit: boolean) => void;
-  onExit: (state?: PlaybackExitState) => void | Promise<void>;
+  onExit: (state?: PlaybackExitState, roomAction?: "changeTitle") => void | Promise<void>;
   onMinimize?: (state?: PlaybackExitState) => void | Promise<void>;
   resumeHints?: ResumeHints;
   playbackRequestKey?: string;

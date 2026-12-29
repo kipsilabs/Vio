@@ -227,6 +227,10 @@ export function StartPartySheet({
       ? decodeThumbhash(item.poster_thumbhash)
       : "";
   const posterUrl = target?.poster_url ?? item.poster_url;
+  const seasonLabel =
+    item.type === "season" && item.season_number != null
+      ? seasonDisplayName(item.is_specials ? 0 : item.season_number)
+      : undefined;
 
   const create = useCallback(async () => {
     const draft = captureRoomCreationDraft(mode);

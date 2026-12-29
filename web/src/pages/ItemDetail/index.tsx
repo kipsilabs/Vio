@@ -293,7 +293,7 @@ export default function ItemDetail() {
       content = (
         <SeriesContent
           key={`${series.content_id}:${libraryId ?? ""}`}
-          item={series}
+          item={series as ItemDetail & { type: "series" }}
           pendingEpisodeId={switchingEpisode ? id : undefined}
           selection={
             switchingEpisode && !child && typeof state?.episodeSeasonNumber === "number"

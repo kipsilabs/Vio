@@ -23,6 +23,10 @@ type fakeAdminPlaybackHistory struct {
 	episode bool
 }
 
+func (f *fakeAdminPlaybackHistory) ReadAdminPlaybackHistoryEntry(_ context.Context, _ string) (*handlers.AdminPlaybackHistoryRow, error) {
+	return nil, f.err
+}
+
 func (f *fakeAdminPlaybackHistory) ListAdminPlaybackHistoryPage(_ context.Context, filter handlers.AdminPlaybackHistoryFilter, after *handlers.AdminPlaybackHistoryPageKey, limit int) (handlers.AdminPlaybackHistoryPage, error) {
 	f.calls++
 	f.filter, f.after, f.limit = filter, after, limit

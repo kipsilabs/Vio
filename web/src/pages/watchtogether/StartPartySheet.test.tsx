@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     room_access_token: "proof",
   })),
   stage: vi.fn(async () => ({})),
+  setPolicy: vi.fn(),
   policyFetching: false,
   resolveEpisodes: null as ((value: { episodes: EpisodeListItem[] }) => void) | null,
 }));
@@ -56,6 +57,7 @@ vi.mock("@/api/v2/watchTogetherCreate", () => ({
 }));
 vi.mock("@/lib/watchTogether", () => ({ createWatchTogetherRoom: mocks.createRoom }));
 vi.mock("@/api/v2/watchTogetherStage", () => ({ stageRoomItem: mocks.stage }));
+vi.mock("@/api/v2/watchTogetherPolicy", () => ({ updateRoomPolicy: mocks.setPolicy }));
 vi.mock("@/lib/watchTogetherActions", () => ({ copyWatchTogetherInvite: vi.fn(async () => {}) }));
 
 beforeEach(() => {

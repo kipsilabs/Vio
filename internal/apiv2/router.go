@@ -393,6 +393,9 @@ type Dependencies struct {
 	AdminAccessGroups    AdminAccessGroupService
 	// AdminPlaybackHistory pages the finalized playback log for administrators (*handlers.AdminHandler).
 	AdminPlaybackHistory AdminPlaybackHistoryService
+	// AdminMediaTransfers is set only while stream telemetry, which feeds the
+	// transfer log, is enabled.
+	AdminMediaTransfers AdminMediaTransferService
 	// AdminAccountDevices lists one account's devices (*handlers.AdminHandler).
 	AdminAccountDevices AdminAccountDeviceService
 	// AdminWatchSummary totals one account's finalized plays (*handlers.AdminHandler).
@@ -1066,6 +1069,7 @@ type AccountService interface {
 	AccountPasswordCapability(context.Context, *auth.Claims, string) (handlers.AccountPasswordCapabilityView, error)
 	AuthorizePasswordChange(context.Context, *auth.Claims, string) error
 	ChangePassword(ctx context.Context, claims *auth.Claims, currentPassword, newPassword string, signOutOtherSessions bool) error
+	AddPassword(ctx context.Context, claims *auth.Claims, acting auth.ActingProfile, newPassword string) error
 	NeedsSetup(ctx context.Context) (bool, error)
 	SetupWizardCompleted(ctx context.Context) (bool, error)
 	CurrentUser(ctx context.Context, claims *auth.Claims) (handlers.UserView, error)
