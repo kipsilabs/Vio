@@ -122,6 +122,10 @@ type observation struct {
 	playbackSessionID string
 	// untimed keeps the request out of requestDuration (metaUntimed).
 	untimed bool
+	// clientNamedByGate marks a request whose client name the origin gate set
+	// (a session another app's key opened); only then is the reserved name
+	// logged.
+	clientNamedByGate bool
 	// operationError is the application error a handler returned, captured
 	// before Huma converts it to a problem envelope. It is what the request log
 	// reports, so a 500 names its underlying cause under the same request_id
