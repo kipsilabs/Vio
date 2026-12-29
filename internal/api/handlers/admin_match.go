@@ -385,6 +385,28 @@ func (h *AdminMatchHandler) resolveMatchFolderID(ctx context.Context, contentID 
 // It searches metadata providers for candidate matches based on the given
 // query parameters (title, year, external IDs) and returns normalized,
 // deduplicated candidates.
+// HandleApplyItemMatch handles POST /admin/items/{id}/match/apply.
+func (h *AdminMatchHandler) HandleApplyItemMatch(w http.ResponseWriter, r *http.Request) {
+	contentID := chi.URLParam(r, "id")
+	if contentID == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "Item ID is required")
+		return
+	}
+
+	var req matchApplyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
+		return
+	}
+
+	out, err := h.ApplyAdminItemMatch(r.Context(), contentID, req)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (h *AdminMatchHandler) HandleSearchItemMatchCandidates(w http.ResponseWriter, r *http.Request) {
 	contentID := chi.URLParam(r, "id")
 	if contentID == "" {
