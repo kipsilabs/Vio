@@ -238,6 +238,13 @@ type Report struct {
 	Truncated bool                          `json:"truncated,omitzero"`
 	Sessions  []nodesessions.SessionInfo    `json:"sessions"`
 	Telemetry *streamtelemetry.NodeSnapshot `json:"telemetry,omitempty"`
+	// Deliveries are a proxy's playback delivery records
+	// (nodesessions.Tracker.RecordDelivery): which sessions' clients it
+	// served, and how long ago. The core writes each with its remaining
+	// lifetime, so readers of RecentDeliveries see the time of the delivery.
+	// Unlike the sessions they are not a complete set: a session the report
+	// leaves out keeps its records.
+	Deliveries []nodesessions.DeliveryRecord `json:"deliveries,omitempty"`
 }
 
 // LogBatch is one batch of a node's operational log entries.

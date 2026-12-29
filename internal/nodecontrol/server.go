@@ -146,6 +146,14 @@ type Server struct {
 	registrationLimiter *nodeLimiter
 	// logBytes is the byte budget of log batches.
 	logBytes *nodeLimiter
+	// authorizeLimiter is the per-proxy budget of self/proxy/authorize.
+	authorizeLimiter *nodeLimiter
+	// syncLimiter is the per-proxy budget of self/proxy/sync.
+	syncLimiter *nodeLimiter
+	// budgetLimiter is the per-proxy budget of self/proxy/download-budget.
+	budgetLimiter *nodeLimiter
+	// deliveryKeys is the budget of delivery keys proxies' reports create.
+	deliveryKeys *nodeLimiter
 	// warnings throttles the per-node report warnings: a node reports every
 	// second, and during a Redis outage each report would log, and this
 	// server's warnings are captured into the operational log.
@@ -173,8 +181,12 @@ func NewServer(opts Options) *Server {
 	s := &Server{opts: opts, now: time.Now,
 		limiter:             newNodeLimiter(nodeWriteRate, nodeWriteBurst),
 		playbackLimiter:     newNodeLimiter(nodePlaybackRate, nodePlaybackBurst),
+		authorizeLimiter:    newNodeLimiter(proxyAuthorizeRate, proxyAuthorizeBurst),
+		syncLimiter:         newNodeLimiter(proxySyncRate, proxySyncBurst),
+		budgetLimiter:       newNodeLimiter(proxyDownloadBudgetRate, proxyDownloadBudgetBurst),
 		registrationLimiter: newNodeLimiter(nodeRegistrationRate, nodeRegistrationBurst),
 		logBytes:            newNodeLimiter(nodeLogBytesRate, nodeLogBytesBurst),
+		deliveryKeys:        newNodeLimiter(nodeDeliveryKeyRate, nodeDeliveryKeyBurst),
 		warnings:            logthrottle.New[reportWarning](reportWarnInterval),
 		sourceStreamLimit:   maxSourceStreamsPerNode}
 	s.warnings.SetClock(func() time.Time { return s.now() })
@@ -182,6 +194,10 @@ func NewServer(opts Options) *Server {
 	s.playbackLimiter.now = func() time.Time { return s.now() }
 	s.registrationLimiter.now = func() time.Time { return s.now() }
 	s.logBytes.now = func() time.Time { return s.now() }
+	s.authorizeLimiter.now = func() time.Time { return s.now() }
+	s.syncLimiter.now = func() time.Time { return s.now() }
+	s.budgetLimiter.now = func() time.Time { return s.now() }
+	s.deliveryKeys.now = func() time.Time { return s.now() }
 	return s
 }
 

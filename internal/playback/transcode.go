@@ -43,7 +43,14 @@ func init() {
 
 // TranscodeOpts holds configuration for an HLS transcode session.
 type TranscodeOpts struct {
-	AudioOnly bool
+	// AudiobookFiles, when set, makes the run an audio-only HLS stream of a
+	// book: FFmpeg reads these files in order as one timeline instead of
+	// InputPath, and writes AAC in MPEG-TS segments (buildAudiobookHLSArgs).
+	// Audiobookshelf-compatible transcoded playback sets it. Its recipe card
+	// carries the files under PlayAudiobookHLSV1, so a transcode node that
+	// lost the run rebuilds it from the card.
+	AudiobookFiles []AudiobookFile
+	AudioOnly      bool
 	// InputPath is the concrete source opened by FFmpeg for this process.
 	InputPath string
 	// MediaFileID identifies the catalog row behind InputPath. It is runtime
