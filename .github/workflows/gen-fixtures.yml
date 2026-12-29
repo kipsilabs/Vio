@@ -1,6 +1,9 @@
 name: Generate fixtures (temporary)
 
 on:
+  push:
+    branches:
+      - sync/upstream-d424ad9f
   workflow_dispatch:
 
 permissions:
