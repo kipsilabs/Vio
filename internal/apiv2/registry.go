@@ -147,6 +147,13 @@ type Operation struct {
 	// DemoRestricted marks a mutation that demo mode refuses to non-admins.
 	// It is refused on reads and on ClassPublic, where no gate runs.
 	DemoRestricted bool
+	// Origins is what a login session opened a given way may do with the
+	// operation (origin_decisions.go). Every operation of class
+	// authenticated, profile scoped or permission gated states a decision
+	// for a session another app's key opened, reads included; the origin
+	// gate enforces a refusal right after authentication. It is refused on
+	// ClassPublic and ClassActingAdmin.
+	Origins OriginDecisions
 	// ProfileOptional, on a ClassProfileScoped operation, accepts an absent
 	// X-Profile-Id: viewer access still resolves and judges a present header,
 	// but the profile-required gate is not run, as on the v1 routes whose
@@ -320,6 +327,7 @@ func (reg *Registry) Declared() []Declared {
 // not a request failure.
 func Register[I, O any](reg *Registry, op Operation, handler func(context.Context, *I) (*O, error)) {
 	handler = prepareCapabilityOperation(&op, handler)
+	reg.recordOrigins(op.OperationID, op.Origins)
 	if op.Audited {
 		audited := handler
 		handler = func(ctx context.Context, in *I) (*O, error) {
