@@ -472,7 +472,7 @@ func rateFillerLow(t *testing.T, f *relevanceFixture, userID int, profileID stri
 // with maxContentRating as the highest rating among the titles it took to.
 func seedPeerTaste(t *testing.T, f *relevanceFixture, userID int, profileID, maxContentRating string) {
 	t.Helper()
-	if err := f.repo.UpsertTasteProfile(t.Context(), userID, profileID, axisVector(similarUsersTestAxis, nil), map[string]int{"rated_5": 1}, maxContentRating, time.Now()); err != nil {
+	if err := f.repo.UpsertTasteProfile(t.Context(), userID, profileID, axisVector(similarUsersTestAxis, nil), EmptyTasteTerms(), map[string]int{"rated_5": 1}, maxContentRating, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -617,7 +617,7 @@ func TestRefreshCountsPositiveTitlesForTheLevelPostgres(t *testing.T) { //nolint
 			if got := coldStartLevelOf(meta); got != tc.wantLevel {
 				t.Fatalf("level = %d, want %d", got, tc.wantLevel)
 			}
-			summary, err := engine.GetTasteProfileSummary(ctx, userID, profile)
+			summary, err := engine.GetTasteProfileSummary(ctx, userID, profile, catalog.AccessFilter{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -686,7 +686,7 @@ func TestTasteProfileSummaryGenresComeFromTheClustersPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	summary, err := newTasteTestEngine(pool).GetTasteProfileSummary(ctx, userID, profile)
+	summary, err := newTasteTestEngine(pool).GetTasteProfileSummary(ctx, userID, profile, catalog.AccessFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}

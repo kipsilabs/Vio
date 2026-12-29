@@ -165,6 +165,21 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 		}
 	})
 
+	t.Run("an edit saves image slot locks", func(t *testing.T) {
+		f := newArtworkLockFixture(t, "locks-artwork")
+		seasonLocks, episodeLocks := []int{fieldPosterLocked, fieldBackdropLocked}, []int{fieldStillLocked}
+		if err := f.seasons.UpdateMetadata(ctx, f.season.ContentID, &MetadataUpdate{LockedFields: &seasonLocks}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.episodes.UpdateMetadata(ctx, f.episode.ContentID, &MetadataUpdate{LockedFields: &episodeLocks}); err != nil {
+			t.Fatal(err)
+		}
+		_, season, episode := f.read(t)
+		if !slices.Equal(season.LockedFields, seasonLocks) || !slices.Equal(episode.LockedFields, episodeLocks) {
+			t.Errorf("locks = %v, %v, want %v, %v", season.LockedFields, episode.LockedFields, seasonLocks, episodeLocks)
+		}
+	})
+
 	t.Run("details report the row's own locks", func(t *testing.T) {
 		f := newArtworkLockFixture(t, "locks-detail")
 		f.edit(t, []int{fieldNameLocked})
@@ -178,18 +193,6 @@ func TestSeasonEpisodeLockedFieldsSurviveUpsertsDB(t *testing.T) {
 			}
 		}
 	})
-}
-
-// Artwork locks on the series, and a season has no runtime, so either lock on
-// these rows would count without guarding anything.
-func TestLockableFieldsKeepOnlyWhatARowCanHonor(t *testing.T) {
-	requested := []int{fieldNameLocked, fieldRuntimeLocked, fieldImagesLocked}
-	if got := lockableFields(requested, seasonLockedColumns); !slices.Equal(got, []int{fieldNameLocked}) {
-		t.Errorf("season keeps %v, want only the name lock", got)
-	}
-	if got := lockableFields(requested, episodeLockedColumns); !slices.Equal(got, []int{fieldNameLocked, fieldRuntimeLocked}) {
-		t.Errorf("episode keeps %v, want the name and runtime locks", got)
-	}
 }
 
 // A season or episode stores the title details an admin edits, and the item
@@ -238,15 +241,15 @@ func TestSeasonEpisodeEditsKeepTitleDetailsDB(t *testing.T) {
 func TestLockChangesKeepConcurrentLocksDB(t *testing.T) {
 	ctx := context.Background()
 	f := newArtworkLockFixture(t, "lock-changes")
-	const stored = fieldReleaseDatesLocked // held before both edits
+	const stored = fieldOverviewLocked // held before both edits
 	for _, tc := range []struct {
 		name, table, id string
 		update          func(context.Context, string, *MetadataUpdate) error
 		first, second   int // each editor's added lock
 	}{
-		{"series", "media_items", f.seriesID, f.details.UpdateMediaItemMetadata, fieldNameLocked, fieldOverviewLocked},
-		{"season", "seasons", f.season.ContentID, f.details.UpdateSeasonMetadata, fieldNameLocked, fieldOverviewLocked},
-		{"episode", "episodes", f.episode.ContentID, f.details.UpdateEpisodeMetadata, fieldNameLocked, fieldRuntimeLocked},
+		{"series", "media_items", f.seriesID, f.details.UpdateMediaItemMetadata, fieldPosterLocked, fieldBackdropLocked},
+		{"season", "seasons", f.season.ContentID, f.details.UpdateSeasonMetadata, fieldPosterLocked, fieldBackdropLocked},
+		{"episode", "episodes", f.episode.ContentID, f.details.UpdateEpisodeMetadata, fieldNameLocked, fieldStillLocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.update(ctx, tc.id, &MetadataUpdate{LockedFields: &[]int{stored}}); err != nil {

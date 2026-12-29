@@ -38,8 +38,13 @@ func TestApplyQualityPriorIsBoundedAndNeutralWithoutARating(t *testing.T) {
 	pool := qualityPool("m", "movie", 20, func(i int) float64 { return 5 + float64(i%5) }, ratings, types)
 	ratings["m00"] = 100 // far outside the pool: clamped to z = 1
 	delete(ratings, "m01")
+	details := make(map[string]CandidateDetails, len(ratings))
+	for id, r := range ratings {
+		v := r
+		details[id] = CandidateDetails{Quality: &v}
+	}
 
-	got := applyQualityPrior(pool, ratings, types)
+	got := withQualityPrior(pool, details, 0)
 
 	if !slices.Equal(mmrItemIDs(got), mmrItemIDs(pool)) {
 		t.Fatalf("order = %v, want unchanged", mmrItemIDs(got))

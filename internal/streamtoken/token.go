@@ -17,6 +17,9 @@ const (
 	// PlayMethodDownload identifies a token minted only after the API has
 	// authorized a file download. Proxy download routes reject playback tokens.
 	PlayMethodDownload = "download"
+	// PlayMethodHeldDownload makes a download under the account's download
+	// limits in progress.
+	PlayMethodHeldDownload = "download_held_v1"
 	// PlayMethodToneMapDownload makes attested prepared downloads fail closed on
 	// older proxies that do not validate the receipt fields.
 	PlayMethodToneMapDownload = "download_tonemap_v1"
@@ -297,6 +300,18 @@ func (c *Claims) AuthorizesPlaybackMedia() bool {
 		return false
 	}
 	return true
+}
+
+// AuthorizesDownload reports whether the token is for a file download.
+func (c *Claims) AuthorizesDownload() bool {
+	if c == nil {
+		return false
+	}
+	switch c.PlayMethod {
+	case PlayMethodDownload, PlayMethodToneMapDownload, PlayMethodHeldDownload:
+		return true
+	}
+	return false
 }
 
 // Verify parses and validates a stream token JWT string.

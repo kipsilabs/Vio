@@ -220,6 +220,10 @@ func (s *toyStore) GetTasteProfile(context.Context, int, string) ([]float32, err
 	return s.taste, nil
 }
 
+func (s *toyStore) readTitleTerms(_ context.Context, _ []string) (map[string]titleTerms, error) {
+	return map[string]titleTerms{}, nil
+}
+
 func (s *toyStore) GetTasteClusters(context.Context, int, string) ([]TasteCluster, error) {
 	return s.clusters, nil
 }

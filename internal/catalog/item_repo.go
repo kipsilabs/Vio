@@ -6209,3 +6209,278 @@ func (r *ItemRepository) FindCollectionItemsMissingVirtualBase(ctx context.Conte
 	}
 	return items, rows.Err()
 }
+
+// MaterializeVirtualPlaybackItemWithVariants creates the base virtual source
+// and any configured profile variants without contacting a streaming provider.
+func (r *ItemRepository) MaterializeVirtualPlaybackItemWithVariants(ctx context.Context, item *models.MediaItem, libraryIDs []int, variants []VirtualPlaybackVariant) (bool, error) {
+	if item == nil || strings.TrimSpace(item.ContentID) == "" {
+		return false, errors.New("virtual playback item requires a content ID")
+	}
+	virtualPath, err := virtualPlaybackItemURI(item)
+	if err != nil {
+		return false, err
+	}
+	if len(libraryIDs) == 0 {
+		return false, fmt.Errorf("virtual playback item requires at least one library")
+	}
+	mediaType := strings.TrimSpace(item.Type)
+	if mediaType == "" {
+		mediaType = "movie"
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin virtual item transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := requestlock.LockItem(ctx, tx, item.ContentID); err != nil {
+		return false, fmt.Errorf("lock canonical virtual item: %w", err)
+	}
+	// Mixed collections can target both libraries. A virtual file still has a
+	// single owning folder, so select it from the item's type instead of using
+	// the first collection target.
+	wantedFolderType := "movies"
+	if mediaType == "series" {
+		wantedFolderType = "series"
+	}
+	var folderID int
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM media_folders
+		WHERE id = ANY($1::int[]) AND enabled IS NOT FALSE AND type IN ($2, 'mixed')
+		ORDER BY CASE WHEN type = $2 THEN 0 ELSE 1 END,
+		         array_position($1::int[], id)
+		LIMIT 1`, libraryIDs, wantedFolderType).Scan(&folderID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Synced collections (TMDB trending, MDBList lists) mix movies and
+			// series while often targeting a single library, so an explicit
+			// target that cannot host this media type must fall back to any
+			// compatible folder — refusing here aborted the whole collection
+			// sync on the first mismatched entry. Only when no compatible
+			// folder exists anywhere is this genuinely unplaceable.
+			if fbErr := tx.QueryRow(ctx, `
+				SELECT id FROM media_folders
+				WHERE enabled IS NOT FALSE AND type IN ($1, 'mixed')
+				ORDER BY sort_order, id
+				LIMIT 1`, wantedFolderType).Scan(&folderID); fbErr != nil {
+				return false, fmt.Errorf("virtual playback item has no compatible %s library", mediaType)
+			}
+		} else {
+			return false, fmt.Errorf("selecting virtual playback library: %w", err)
+		}
+	}
+	created := false
+	var existingType string
+	err = tx.QueryRow(ctx, `
+		SELECT type FROM media_items WHERE content_id=$1 FOR UPDATE`,
+		item.ContentID,
+	).Scan(&existingType)
+	switch {
+	case err == nil:
+		if existingType != mediaType {
+			return false, fmt.Errorf("canonical virtual content ID belongs to media type %q", existingType)
+		}
+	case errors.Is(err, pgx.ErrNoRows):
+		if err := r.UpsertTx(ctx, tx, item); err != nil {
+			return false, err
+		}
+		created = true
+	default:
+		return false, fmt.Errorf("checking canonical virtual item: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at)
+		VALUES ($1, $2, NOW()) ON CONFLICT DO NOTHING`, item.ContentID, folderID); err != nil {
+		return false, fmt.Errorf("linking virtual item to library: %w", err)
+	}
+	ownerInstallationID := 0
+	ownerIDs := make([]int64, 0, len(variants))
+	seenOwners := make(map[int]struct{}, len(variants))
+	for _, variant := range variants {
+		if variant.OwnerInstallationID > 0 {
+			if ownerInstallationID == 0 {
+				ownerInstallationID = variant.OwnerInstallationID
+			}
+			if _, exists := seenOwners[variant.OwnerInstallationID]; !exists {
+				seenOwners[variant.OwnerInstallationID] = struct{}{}
+				ownerIDs = append(ownerIDs, int64(variant.OwnerInstallationID))
+			}
+		}
+	}
+	if len(variants) == 0 {
+		return false, errors.New("virtual playback item requires an owning provider installation")
+	}
+	if ownerInstallationID == 0 {
+		// Core-owned variants carry OwnerInstallationID 0: the virtual-library
+		// plugin is retired, so persist under the core owner identity. Owner 0
+		// is covered by the partial unique index like any plugin owner, and
+		// playback dispatches owner<=0 to the core virtual library.
+		ownerIDs = append(ownerIDs, 0)
+	}
+	desiredPaths := make([]string, 0, len(variants)+len(ownerIDs))
+	desiredOwners := make([]int64, 0, len(variants)+len(ownerIDs))
+	for _, ownerID := range ownerIDs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO media_files (
+				content_id, media_folder_id, file_path, file_size, container,
+				probe_source, virtual_owner_installation_id
+			)
+			VALUES ($1, $2, $3, 0, 'virtual', 'virtual_collection', $4)
+			ON CONFLICT (file_path, virtual_owner_installation_id, media_folder_id)
+				WHERE virtual_owner_installation_id IS NOT NULL
+			DO UPDATE SET
+				content_id=EXCLUDED.content_id,
+				probe_source='virtual_collection',
+				missing_since=NULL,
+				updated_at=NOW()`,
+			item.ContentID, folderID, virtualPath, ownerID); err != nil {
+			return false, fmt.Errorf("creating virtual playback file: %w", err)
+		}
+		desiredPaths = append(desiredPaths, virtualPath)
+		desiredOwners = append(desiredOwners, ownerID)
+	}
+	for _, variant := range variants {
+		path := strings.TrimSpace(variant.VirtualURI)
+		if path == "" || path == virtualPath || !strings.HasPrefix(path, "virtual://") {
+			continue
+		}
+		variantOwnerID := variant.OwnerInstallationID
+		if variantOwnerID <= 0 {
+			variantOwnerID = ownerInstallationID
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO media_files (
+				content_id, media_folder_id, file_path, file_size, resolution,
+				codec_video, codec_audio, hdr, container, probe_source,
+				virtual_owner_installation_id
+			) VALUES (
+				$1, $2, $3, 0, NULLIF($4,''), NULLIF($5,''), NULLIF($6,''),
+				CASE WHEN NULLIF($7,'') IS NULL THEN false ELSE true END,
+				'virtual', 'virtual_collection', $8
+			)
+			ON CONFLICT (file_path, virtual_owner_installation_id, media_folder_id)
+				WHERE virtual_owner_installation_id IS NOT NULL
+			DO UPDATE SET
+				content_id=EXCLUDED.content_id,
+				media_folder_id=EXCLUDED.media_folder_id,
+				resolution=EXCLUDED.resolution,
+				codec_video=EXCLUDED.codec_video,
+				codec_audio=EXCLUDED.codec_audio,
+				hdr=EXCLUDED.hdr,
+				probe_source='virtual_collection',
+				missing_since=NULL,
+				updated_at=NOW()`,
+			item.ContentID, folderID, path, variant.Resolution, variant.CodecVideo,
+			variant.CodecAudio, variant.HDR, variantOwnerID); err != nil {
+			return false, fmt.Errorf("creating virtual playback variant: %w", err)
+		}
+		desiredPaths = append(desiredPaths, path)
+		desiredOwners = append(desiredOwners, int64(variantOwnerID))
+	}
+	if _, err := tx.Exec(ctx, `
+		WITH desired(owner_id,file_path) AS (
+			SELECT * FROM unnest($3::bigint[],$4::text[])
+		), stale AS (
+			SELECT mf.content_id,mf.media_folder_id,mf.file_path,mf.virtual_owner_installation_id
+			FROM media_files mf
+			WHERE mf.content_id=$1
+			  AND mf.media_folder_id=$2
+			  AND mf.container='virtual'
+			  AND mf.probe_source='virtual_collection'
+			  AND mf.virtual_owner_installation_id IS NOT NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM desired
+			      WHERE desired.owner_id=mf.virtual_owner_installation_id
+			        AND desired.file_path=mf.file_path
+			  )
+			)
+		DELETE FROM virtual_media_file_source_claims claim
+		USING stale
+		WHERE claim.content_id=stale.content_id
+		  AND claim.media_folder_id=stale.media_folder_id
+		  AND claim.file_path=stale.file_path
+		  AND claim.plugin_installation_id=stale.virtual_owner_installation_id
+		  AND (claim.source_key='collection' OR left(claim.source_key,11)='collection:')`,
+		item.ContentID, folderID, desiredOwners, desiredPaths); err != nil {
+		return false, fmt.Errorf("releasing stale collection virtual file claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		WITH desired(owner_id,file_path) AS (
+			SELECT * FROM unnest($3::bigint[],$4::text[])
+		)
+		DELETE FROM media_files mf
+		WHERE mf.content_id=$1
+		  AND mf.media_folder_id=$2
+		  AND mf.container='virtual'
+		  AND mf.probe_source='virtual_collection'
+		  AND mf.virtual_owner_installation_id IS NOT NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM desired
+		      WHERE desired.owner_id=mf.virtual_owner_installation_id
+		        AND desired.file_path=mf.file_path
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims claim
+		      WHERE claim.content_id=mf.content_id
+		        AND claim.media_folder_id=mf.media_folder_id
+		        AND claim.file_path=mf.file_path
+		        AND claim.plugin_installation_id=mf.virtual_owner_installation_id
+		  )`+virtualFileRetentionGuard, item.ContentID, folderID, desiredOwners, desiredPaths); err != nil {
+		return false, fmt.Errorf("removing stale collection virtual files: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_source_claims claim
+		WHERE claim.content_id=$1
+		  AND claim.media_folder_id=$2
+		  AND (claim.source_key='collection' OR left(claim.source_key,11)='collection:')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims file_claim
+		      WHERE file_claim.plugin_installation_id=claim.plugin_installation_id
+		        AND file_claim.source_key=claim.source_key
+		        AND file_claim.content_id=claim.content_id
+		        AND file_claim.media_folder_id=claim.media_folder_id
+		  )`, item.ContentID, folderID); err != nil {
+		return false, fmt.Errorf("removing empty collection virtual source claims: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items
+		SET virtual_source = 'collection', virtual_last_seen_at = NOW(), virtual_reconciliation_attempted_at = NOW(), updated_at = NOW()
+		WHERE content_id = $1
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.content_id=media_items.content_id
+		        AND mf.container<>'virtual'
+		        AND mf.file_path NOT LIKE 'virtual://%'
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_source_claims claim
+		      WHERE claim.content_id=media_items.content_id
+		  )`, item.ContentID); err != nil {
+		return false, fmt.Errorf("marking collection virtual item ownership: %w", err)
+	}
+	// Episode release locks precede the debt write below (see
+	// lockReleaseContentTx): override mutation takes identity locks before
+	// its own debt write, so every path orders locks before debt rows.
+	if mediaType == "series" {
+		if err := materializeVirtualPlaybackEpisodesTx(ctx, tx, item.ContentID); err != nil {
+			return false, err
+		}
+	}
+	// Virtual items are database-only and therefore never pass through the
+	// scanner's normal metadata-refresh enqueue path.  Queue core metadata
+	// enrichment in the same transaction so a newly materialized item gets
+	// artwork, synopsis, ratings, and any missing provider IDs automatically.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO metadata_refresh_debt (
+			target_type, content_id, priority, reason_mask, next_refresh_at, updated_at
+		) VALUES ('item', $1, 150, 8, NOW(), NOW())
+		ON CONFLICT (target_type, content_id) DO UPDATE SET
+			priority = GREATEST(metadata_refresh_debt.priority, EXCLUDED.priority),
+			reason_mask = metadata_refresh_debt.reason_mask | EXCLUDED.reason_mask,
+			next_refresh_at = LEAST(metadata_refresh_debt.next_refresh_at, EXCLUDED.next_refresh_at),
+			updated_at = NOW()`, item.ContentID); err != nil {
+		return false, fmt.Errorf("queueing virtual item metadata refresh: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit virtual item transaction: %w", err)
+	}
+	return created, nil
+}

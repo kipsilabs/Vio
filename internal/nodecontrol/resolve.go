@@ -267,6 +267,36 @@ func (s *Server) storedHLSRecipe(ctx context.Context, transportID string) (*play
 // started, so the node's session record keeps it across the rebuild: the
 // original start the token or the stored recipe carries, else the token's
 // issue time. A tokenless rebuild of a card with no original start has none.
+// transportDenied reports whether a deny marker of deny revokes the transport
+// or, when it differs, the playback session it serves: the marker names the
+// playback session, while the URL a node serves names the transport. A nil
+// deny denies nothing. Resolve and relay-permits both ask it.
+func transportDenied(ctx context.Context, deny DenySource, transportID, playbackSessionID string) bool {
+	if deny == nil {
+		return false
+	}
+	if deny.Denied(ctx, transportID) {
+		return true
+	}
+	return playbackSessionID != "" && playbackSessionID != transportID && deny.Denied(ctx, playbackSessionID)
+}
+
+// storedTransportRecipe returns the stored recipe for transportID when it
+// serves that transport, else (nil, nil).
+func storedTransportRecipe(ctx context.Context, recipes RecipeSource, transportID string) (*playback.RecipeCard, error) {
+	if recipes == nil {
+		return nil, nil
+	}
+	stored, ok, err := recipes.Lookup(ctx, transportID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // The caller answers it as unavailable.
+	}
+	if !ok || stored == nil || !recipeServesTransport(*stored, transportID) {
+		return nil, nil
+	}
+	return stored, nil
+}
+
 func sessionStart(card playback.RecipeCard, claims *streamtoken.Claims) (time.Time, streamtoken.StartedAtSource) {
 	if claims != nil && claims.OriginalStartedAtUnixNano != 0 {
 		return claims.StartedAt()
