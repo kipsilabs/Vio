@@ -334,6 +334,9 @@ type Session struct {
 	UpdatedAt                  time.Time
 	LastActivityAt             time.Time
 	PlanCommittedAt            time.Time
+	sharedStartupUntil         time.Time
+	reconstructionClaim        *SharedClaim
+	replacement                *replacementReservation
 	activeTransportCount       int
 	replacementPlayMethod      PlayMethod
 	streamRevision             uint64
@@ -693,6 +696,10 @@ type SessionManager struct {
 	// channels); see SetOtherStreams.
 	otherStreams   OtherStreams
 	acquireAccount AccountAcquirer
+	// sharedAdmission reserves capacity on other replicas at start and
+	// replacement; nil admits locally only. See shared_admission.go.
+	sharedAdmission SharedAdmission
+	sharedRelease   func(context.Context, *Session)
 }
 
 // OtherStreams counts an account's streams of another kind, and how many of
