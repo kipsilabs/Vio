@@ -8,6 +8,7 @@ import {
   type IssueVersion,
 } from "@/api/v2/issues";
 import { t, type MessageKey } from "@/i18n";
+export type { IssueTarget, IssueTargetKind } from "@/api/v2/issues";
 import { seasonDisplayName } from "@/lib/seasonLabels";
 import { episodeOwnTitle, formatEpisodeCode } from "@/lib/episodeCardLabels";
 import { formatTime } from "@/player/utils/formatTime";
