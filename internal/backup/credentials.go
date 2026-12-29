@@ -19,6 +19,8 @@ const (
 	tablePluginProvisionOwnership = "plugin_provision_ownership"
 	tablePluginAuthBindings       = "plugin_auth_bindings"
 	tablePluginAuthIdentities     = "plugin_auth_identities"
+	tableAuthPersonKeys           = "auth_person_keys"
+	tableAuthDeviceKeys           = "auth_device_keys"
 )
 
 const (
@@ -81,6 +83,12 @@ type scrubSpec struct {
 	off string
 	// describe names a row, over t, without any key material.
 	describe string
+	// restoredStay keeps the restored rows on a full restore: a live row
+	// replaces the one with its key, and every other restored row stays, so
+	// a full restore with no live server to carry from keeps them all.
+	// Without it, or in a separate restore, a restored row that is not the
+	// same as a carried live one is deleted.
+	restoredStay bool
 }
 
 // carrySpec is how carryCredentials replaces a carried table's rows.
@@ -205,6 +213,11 @@ const (
 var secretTables = []secretTable{
 	{name: "auth_sessions", handling: secretLeftOut, why: "web and native sign-ins and their refresh tokens"},
 	{name: "device_login_requests", handling: secretLeftOut, why: "device-code sign-ins, which name auth_sessions"},
+	{name: "auth_key_challenges", handling: secretLeftOut, why: "one-use app key sign-in challenges, which live two minutes"},
+	{name: "auth_grant_uses", handling: secretLeftOut, why: "IDs of grants another app redeemed, kept until each grant expires"},
+	{name: "auth_app_codes", handling: secretLeftOut, why: "one-time app codes, which live ten minutes"},
+	{name: "auth_sign_in_links", handling: secretLeftOut, why: "one-time sign-in links, which live a day; a link used after the backup would work again"},
+	{name: "node_pairings", handling: secretLeftOut, why: "Mac transcode node pairings in progress, whose secret creates a node and its key"},
 	{name: "jellycompat_sessions", handling: secretLeftOut, why: "Jellyfin-protocol access tokens"},
 	{name: "jellycompat_device_profiles", handling: secretLeftOut, why: "keyed by Jellyfin-protocol access tokens"},
 	{name: "jellycompat_playback_sessions", handling: secretLeftOut, why: "Jellyfin-protocol playback sessions"},
@@ -299,6 +312,22 @@ var secretTables = []secretTable{
 	// since the backup would receive them again. A browser subscription bound to
 	// a login session names one the restore does not have, so it stops until the
 	// web app registers it at the next sign-in.
+	// App keys (docs/architecture/app-keys.md), after the sign-in links,
+	// and person keys before the device keys that name them. The live
+	// server's row wins wherever it has one for the same account
+	// (keyOwnerRestored, a follow-up: upstream settles these keys around
+	// the carry in credentials_app_keys.go, not yet ported).
+	{name: tableAuthPersonKeys, handling: secretCarried, why: "app person keys", carry: &carrySpec{
+		key: "id", same: []string{"id", columnUserID, "public_key"}, credential: everyRow,
+		owners: []string{columnUserID}, owned: ownerCarried(columnUserID), restoredStay: true,
+		describe: `format('app person key %s (account %s)', r.id, r.user_id)`,
+	}},
+	{name: tableAuthDeviceKeys, handling: secretCarried, why: "app device keys", carry: &carrySpec{
+		key: "id", same: []string{"id", columnUserID, "public_key"}, credential: everyRow,
+		owners: []string{columnUserID}, owned: ownerCarried(columnUserID), restoredStay: true,
+		describe: `format('app device key %s %L (account %s)', r.id, r.name, r.user_id)`,
+	}},
+
 	{name: "web_push_subscriptions", handling: secretCarried, why: "browser push subscriptions", carry: &carrySpec{
 		key: "id", same: []string{"id", columnUserID, "endpoint"}, credential: everyRow,
 		owners: []string{columnUserID}, owned: ownerCarried(columnUserID) + ` AND ` + profileExists,
