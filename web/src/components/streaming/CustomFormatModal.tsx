@@ -204,7 +204,7 @@ function CustomFormatModalBody({ isOpen, onClose, onSave, editingFormat }: Custo
             {patternError ? (
               <p className="text-destructive text-xs">{patternError}</p>
             ) : (
-              <p className="text-muted-foreground text-[11px]">
+              <p className="text-muted-foreground text-[0.6875rem]">
                 {formData.patternType === "regex"
                   ? "Standard case-insensitive Go/RE2 regular expression."
                   : "Matches word-boundary tokens without regex syntax."}
@@ -251,7 +251,7 @@ function CustomFormatModalBody({ isOpen, onClose, onSave, editingFormat }: Custo
               <Label htmlFor="cf-discard" className="text-xs font-semibold">
                 Discard Title on Match
               </Label>
-              <p className="text-muted-foreground text-[11px]">
+              <p className="text-muted-foreground text-[0.6875rem]">
                 Instantly disqualify any candidate release matching this pattern.
               </p>
             </div>
@@ -273,7 +273,7 @@ function CustomFormatModalBody({ isOpen, onClose, onSave, editingFormat }: Custo
               <Label htmlFor="cf-invert" className="text-xs font-semibold">
                 Invert Match Condition
               </Label>
-              <p className="text-muted-foreground text-[11px]">
+              <p className="text-muted-foreground text-[0.6875rem]">
                 Score applies when pattern does NOT match the release name.
               </p>
             </div>

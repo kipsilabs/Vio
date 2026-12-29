@@ -44,7 +44,7 @@ export function SkipIcon({
   return (
     <span className="relative flex h-7 w-7 items-center justify-center">
       <Arrow className="h-7 w-7" strokeWidth={1.6} />
-      <span className="absolute inset-0 flex items-center justify-center pb-[1px] text-[8.5px] font-semibold tracking-tight tabular-nums">
+      <span className="absolute inset-0 flex items-center justify-center pb-[1px] text-[0.53125rem] font-semibold tracking-tight tabular-nums">
         {seconds}
       </span>
     </span>

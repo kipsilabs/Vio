@@ -393,11 +393,11 @@ function QualityProfileModalBody({
           <div className="space-y-2 rounded-lg border p-3">
             <div className="flex items-center justify-between">
               <Label className="text-xs font-semibold">Sort criteria</Label>
-              <span className="text-muted-foreground font-mono text-[11px]">
+              <span className="text-muted-foreground font-mono text-[0.6875rem]">
                 {criteria.length}/{MAX_SORT_CRITERIA}
               </span>
             </div>
-            <p className="text-muted-foreground text-[11px]">
+            <p className="text-muted-foreground text-[0.6875rem]">
               Evaluated top to bottom: the first criterion is the primary sort and later ones break
               ties. Leave empty to use the server's default order.
             </p>
