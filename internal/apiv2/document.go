@@ -822,6 +822,7 @@ func registerAll(reg *Registry) {
 	registerInvitations(reg)
 	registerPasswordResets(reg)
 	registerSignInLinks(reg)
+	registerProfileSet(reg)
 	registerWebhookSync(reg)
 	registerWebhookReceiver(reg)
 	registerOnboarding(reg)

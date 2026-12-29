@@ -194,7 +194,7 @@ func runChain(ctx huma.Context, next func(huma.Context), chain []func(http.Handl
 func demoGate(settings apimw.DemoSettingsReader) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !demoRestricted(r.Context(), settings) {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !demoAllows(r.Context(), settings) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -222,16 +222,23 @@ func demoMode(ctx context.Context, settings apimw.DemoSettingsReader) (bool, err
 	return enabled == "true", nil
 }
 
-func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) bool {
-	if settings == nil {
-		return false
+// demoAllows is a capability's answer to "may the caller do this restricted
+// thing": false while demo mode restricts the caller, and false when the
+// setting can't be read, so a client hides an action the server would refuse.
+func demoAllows(ctx context.Context, settings apimw.DemoSettingsReader) bool {
+	restricted, err := demoRestricted(ctx, settings)
+	return err == nil && !restricted
+}
+
+func demoRestricted(ctx context.Context, settings apimw.DemoSettingsReader) (bool, error) {
+	if claims := claimsFrom(ctx); claims != nil && claims.Role == models.RoleAdmin {
+		return false, nil
 	}
-	enabled, _ := settings.Get(ctx, "demo.enabled")
-	if enabled != "true" { //nolint:goconst // settings literal, not a shared constant
-		return false
+	demo, err := demoMode(ctx, settings)
+	if err != nil {
+		return true, err
 	}
-	claims := claimsFrom(ctx)
-	return claims == nil || claims.Role != models.RoleAdmin
+	return demo, nil
 }
 
 // denialWriter buffers what a gate writes on denial. Nothing reaches the

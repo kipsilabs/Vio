@@ -574,14 +574,16 @@ type Dependencies struct {
 	RemotePosters    RemotePosterFetcher
 	// DirectConnections backs the direct-connection document and its probe
 	// management.
-	DirectConnections                  DirectConnectionsService
-	ArtworkBackend                     string
-	ArtworkSigner                      *artworkurl.Signer
-	ArtworkRepair                      ArtworkRepairService
-	AdminInviteCodes                   AdminInviteCodeService
-	Invitations                        InvitationService
-	PasswordResets                     PasswordResetService
-	SignInLinks                        SignInLinkService
+	DirectConnections DirectConnectionsService
+	ArtworkBackend    string
+	ArtworkSigner     *artworkurl.Signer
+	ArtworkRepair     ArtworkRepairService
+	AdminInviteCodes  AdminInviteCodeService
+	Invitations       InvitationService
+	PasswordResets    PasswordResetService
+	SignInLinks       SignInLinkService
+	// ProfileSet applies and reads profile sets; nil reports the capability not_configured.
+	ProfileSet                         ProfileSetService
 	AdminSubtitleProviderConfiguration AdminSubtitleProviderConfigurationService
 	// PersonalCollections manages a profile's own collections and groups
 	// (*handlers.CollectionHandler).
