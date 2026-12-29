@@ -586,7 +586,9 @@ func updateUser(ctx context.Context, db interface {
 		}
 	}
 	if promoting {
-		return revokeCredentialsIssuedToNonAdmin(ctx, db, id)
+		if _, err := revokeCredentialsIssuedToNonAdmin(ctx, db, id); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -638,22 +640,6 @@ func endImpersonationsInvolving(ctx context.Context, db interface {
 		WHERE (impersonator_user_id = $1 OR (user_id = $1 AND impersonator_user_id IS NOT NULL))
 		  AND revoked_at IS NULL`, id); err != nil {
 		return fmt.Errorf("ending impersonation sessions after a role change: %w", err)
-	}
-	return nil
-}
-
-// revokeCredentialsIssuedToNonAdmin deletes the API keys and reset links of
-// an account being made an admin or the Owner. Other admins may have minted
-// them and kept them; afterwards they would carry authority that only the
-// Owner grants.
-func revokeCredentialsIssuedToNonAdmin(ctx context.Context, db interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}, id int) error {
-	if _, err := db.Exec(ctx, `DELETE FROM api_keys WHERE user_id = $1`, id); err != nil {
-		return fmt.Errorf("revoking the promoted account's API keys: %w", err)
-	}
-	if _, err := db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE user_id = $1`, id); err != nil {
-		return fmt.Errorf("deleting the promoted account's reset links: %w", err)
 	}
 	return nil
 }

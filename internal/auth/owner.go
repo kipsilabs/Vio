@@ -397,7 +397,8 @@ func moveOwnership(ctx context.Context, tx pgx.Tx, fromID, toID int) error {
 	}
 	// The previous Owner may have created keys and a reset link on the
 	// account before handing it over; none of them may carry Owner authority.
-	return revokeCredentialsIssuedToNonAdmin(ctx, tx, toID)
+	_, err := revokeCredentialsIssuedToNonAdmin(ctx, tx, toID)
+	return err
 }
 
 // SetOwner makes the account username the Owner, for recovery from the
