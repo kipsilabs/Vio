@@ -1788,7 +1788,7 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminDashboardLayoutFixtureCases()...)
 	cases = append(cases, catalogItemCollectionsFixtureCases()...)
 	cases = append(cases, directConnectionsFixtureCases()...)
-	return append(cases,
+	cases = append(cases,
 		fixtureCase{name: "get_admin_plugin_capabilities_ok", operationID: "getAdminPluginCapabilities",
 			scenario: "An administrator discovers deployment-managed plugin settings.",
 			method:   http.MethodGet, path: Prefix + "/admin/plugins/capabilities", headers: actingRequestAdmin,

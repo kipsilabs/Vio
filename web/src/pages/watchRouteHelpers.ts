@@ -10,7 +10,7 @@ import type {
   SubtitleMode,
   WatchPageProps,
 } from "@/player";
-import type { PlayerPlaybackVariant  PlayerReturnTarget } from "@/player/types";
+import type { PlayerPlaybackVariant, PlayerReturnTarget } from "@/player/types";
 import { resolveVersionAudioLanguage } from "@/player/utils/effectiveAudioLanguage";
 import { subtitleNeedsBurnIn } from "@/player/utils/subtitleCodecs";
 import { buildPublishedSubtitleTracks } from "@/player/utils/subtitleInventory";

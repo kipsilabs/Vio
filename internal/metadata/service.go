@@ -169,7 +169,7 @@ type metadataScannedRootRepo interface {
 type metadataGroupClaimRepo interface {
 	Get(ctx context.Context, folderID int, groupKeyVersion int, contentGroupKey string) (*models.MediaItemGroup, error)
 	ClaimGroup(ctx context.Context, folderID int, groupKeyVersion int, contentGroupKey, contentID string) error
-	ClaimAndRelinkFiles(ctx context.Context, folderID int, groupKeyVersion int, contentGroupKey, contentID string) (int, error)
+	ClaimAndRelinkFiles(ctx context.Context, folderID int, groupKeyVersion int, contentGroupKey, contentID string, current *models.MediaFile) error
 }
 
 type metadataScannedGroupRepo interface {
@@ -9653,7 +9653,7 @@ func (s *MetadataService) createOrFindSkeleton(ctx context.Context, file *models
 		}
 		if claimedGroup != nil {
 			if existing, ok := s.confirmedOwnershipItem(ctx, claimedGroup.ContentID); ok {
-				if _, linkErr := s.claimGroupAndRelink(ctx, folderID, groupKeyVersion, contentGroupKey, contentRootPath, existing.ContentID); linkErr != nil {
+				if linkErr := s.claimGroupAndRelink(ctx, file, folderID, groupKeyVersion, contentGroupKey, contentRootPath, existing.ContentID); linkErr != nil {
 					return nil, fmt.Errorf("claiming confirmed content group: %w", linkErr)
 				}
 				if linkErr := s.fileRepo.UpdateContentID(ctx, file.ID, file.FilePath, existing.ContentID); linkErr != nil {
@@ -9762,7 +9762,7 @@ func (s *MetadataService) createOrFindSkeleton(ctx context.Context, file *models
 		}
 		if existing != nil {
 			if isConfirmedOwnershipStatus(existing.Status) {
-				if _, linkErr := s.claimGroupAndRelink(ctx, folderID, groupKeyVersion, contentGroupKey, contentRootPath, existing.ContentID); linkErr != nil {
+				if linkErr := s.claimGroupAndRelink(ctx, file, folderID, groupKeyVersion, contentGroupKey, contentRootPath, existing.ContentID); linkErr != nil {
 					return nil, fmt.Errorf("claiming existing group: %w", linkErr)
 				}
 			}
@@ -10080,20 +10080,19 @@ func (s *MetadataService) claimConfirmedSeriesRootOwnership(
 }
 
 func (s *MetadataService) claimGroupAndRelink(
-	ctx context.Context,
-	folderID int,
-	groupKeyVersion int,
-	contentGroupKey string,
-	rootPath string,
-	contentID string,
-) (int, error) {
-	if s != nil && s.rootClaimRepo != nil && rootPath != "" {
+	ctx context.Context, file *models.MediaFile, folderID, groupKeyVersion int,
+	contentGroupKey, rootPath, contentID string,
+) error {
+	if s == nil || s.groupClaimRepo == nil || contentGroupKey == "" {
+		return nil
+	}
+	if err := s.groupClaimRepo.ClaimAndRelinkFiles(ctx, folderID, groupKeyVersion, contentGroupKey, contentID, file); err != nil {
+		return err
+	}
+	if rootPath != "" {
 		s.claimRoot(ctx, folderID, rootPath, contentID)
 	}
-	if s == nil || s.groupClaimRepo == nil || contentGroupKey == "" {
-		return 0, nil
-	}
-	return s.groupClaimRepo.ClaimAndRelinkFiles(ctx, folderID, groupKeyVersion, contentGroupKey, contentID)
+	return nil
 }
 
 // updateItemStatus sets the status field on a media_items row that is not
