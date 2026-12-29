@@ -225,6 +225,12 @@ func episodeShownSQL(e string) string {
 	return `(NOT ` + e + `.unlisted OR EXISTS (SELECT 1 FROM episode_libraries shown_el WHERE shown_el.episode_id = ` + e + `.content_id OFFSET 0))`
 }
 
+const episodeAliasExclusionPredicate = `NOT EXISTS (
+		SELECT 1
+		FROM episode_aliases ea
+		WHERE ea.alias_episode_id = episodes.content_id
+	)`
+
 const episodeAvailabilityPredicate = `EXISTS (
 		SELECT 1
 		FROM episode_libraries el
