@@ -78,6 +78,15 @@ type Server struct {
 	// session: whether the core stopped, expired, or terminated it. Nil
 	// denies none.
 	admission PlaybackAdmission
+	// coreStatus reports the proxy's dealings with the core for /status;
+	// see SetCoreStatus. Nil reports nothing.
+	coreStatus func() CoreStatus
+	// artifactMiss reports a download artifact its origin node no longer
+	// has, from the client's download token. Nil reports none.
+	artifactMiss func(ctx context.Context, downloadToken string) error
+	// downloadSlots holds the slots of the account's download limits
+	// (SetDownloadSlots).
+	downloadSlots func(downloadToken string) downloads.TransferSlots
 	// ownNodeKey is this proxy's own node key, the only credential its admin
 	// routes accept (see adminAuth). Empty refuses every admin request.
 	ownNodeKey string
