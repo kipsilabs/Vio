@@ -88,6 +88,9 @@ func PeerIP(ctx context.Context) string {
 	if host, _, err := net.SplitHostPort(addr); err == nil {
 		addr = host
 	}
+	if strings.Contains(addr, "%") {
+		return ""
+	}
 	if ip := parseUnzonedIP(addr); ip != nil {
 		return normalize(ip)
 	}
