@@ -65,7 +65,7 @@ func TestRoutesSendEitherVersionToSelfRoutedServers(t *testing.T) {
 	route := Route{MediaType: MediaTypeMovie, Name: "Anime", Enabled: true,
 		Conditions: RouteConditions{Anime: boolPtr(true)},
 		HD:         RouteDestination{IntegrationID: "seerr"}, UHD: RouteDestination{IntegrationID: "seerr"}}
-	if err := svc.validateRoute(context.Background(), &route); err != nil {
+	if err := svc.validateRoute(context.Background(), &route, RouteConditions{}); err != nil {
 		t.Fatalf("Seerr for both versions: %v", err)
 	}
 }
