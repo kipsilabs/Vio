@@ -856,6 +856,17 @@ const (
 	codecPGS     = "hdmv_pgs_subtitle"
 )
 
+var errNoTrackID = errors.New("keptsub: track has no container track ID")
+
+// trackNumber parses the container track ID the index addresses a track by.
+func trackNumber(ref playback.EmbeddedSubtitleRef) (uint64, error) {
+	n, err := strconv.ParseUint(ref.ContainerTrackID, 10, 64)
+	if err != nil || n == 0 {
+		return 0, errNoTrackID
+	}
+	return n, nil
+}
+
 // codecFamily is playback's family of a codec name.
 func codecFamily(codec string) string { return playback.SubtitleCodecFamilyV3(codec) }
 
