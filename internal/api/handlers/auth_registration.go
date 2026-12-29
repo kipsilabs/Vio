@@ -237,6 +237,21 @@ func (h *AuthHandler) SignupEnabled(ctx context.Context) (bool, error) {
 
 // PasswordPolicy reads the server's password policy; a handler without an
 // auth service applies the default one. v2 getPasswordPolicy calls it.
+// passwordPolicyError is the API error for a password the policy refused,
+// reported at field, or nil when err is not such a refusal.
+func passwordPolicyError(err error, field string) *APIError {
+	message, ok := auth.PasswordRuleMessage(err)
+	if !ok {
+		return nil
+	}
+	message = strings.TrimSuffix(message, ".")
+	code := codeWeakPassword
+	if errors.Is(err, auth.ErrPasswordTooLong) {
+		code = codePasswordTooLong
+	}
+	return (&APIError{Status: http.StatusBadRequest, Code: code, Message: message, Field: field}).WithCause(err)
+}
+
 func (h *AuthHandler) PasswordPolicy(ctx context.Context) (auth.PasswordPolicy, error) {
 	if h.service == nil {
 		return auth.DefaultPasswordPolicy(), nil
