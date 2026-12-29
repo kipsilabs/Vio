@@ -253,7 +253,7 @@ func (bm *BandwidthManager) wait(ctx context.Context, userID, bytes int) error {
 	}
 	var failingSince time.Time
 	for bytes > 0 {
-		charge, delay, err := bm.chargeShared(ctx, userID, bytes)
+		charge, delay, err := bm.chargeShared(ctx, userID, bytes, bandwidthChunk)
 		if err != nil {
 			if delay, err = budgetRetry(ctx, &failingSince, err); err != nil {
 				return err
@@ -275,9 +275,10 @@ func (bm *BandwidthManager) wait(ctx context.Context, userID, bytes int) error {
 	return nil
 }
 
-// chargeShared reserves up to one chunk of bytes in the shared buckets and
-// returns how many it reserved and how long to wait before sending them.
-func (bm *BandwidthManager) chargeShared(ctx context.Context, userID, bytes int) (int, time.Duration, error) {
+// chargeShared reserves up to size(rates) of bytes in the shared buckets
+// (one chunk for a transfer, one lease for a proxy) and returns how many it
+// reserved and how long to wait before sending them.
+func (bm *BandwidthManager) chargeShared(ctx context.Context, userID, bytes int, size func(serverBPS, userBPS int64) int) (int, time.Duration, error) {
 	// currentRates bounds its own settings read and needs the transfer's
 	// context to tell a canceled transfer from a slow read.
 	server, user, err := bm.currentRates(ctx)
@@ -288,7 +289,7 @@ func (bm *BandwidthManager) chargeShared(ctx context.Context, userID, bytes int)
 	defer cancel()
 	// A rate lowered mid-read can leave the bytes above the new burst; charge
 	// them in pieces so one reservation stays about a chunk long.
-	charge := min(bytes, bandwidthChunk(server, user))
+	charge := min(bytes, size(server, user))
 	if server <= 0 && user <= 0 {
 		return charge, 0, nil
 	}
