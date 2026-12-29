@@ -171,7 +171,7 @@ const (
 	CASE WHEN lc.collection_type = 'smart' THEN lc.item_count_cached
 	     ELSE `
 	libraryCollectionColumnsFromCount = ` END,
-	lc.created_at, lc.updated_at,
+	lc.created_at, lc.updated_at, lc.hide_watched,
 	ARRAY(SELECT lcl.library_id FROM library_collection_libraries lcl WHERE lcl.collection_id = lc.id ORDER BY lcl.library_id)`
 )
 
@@ -218,6 +218,7 @@ func scanLibraryCollection(row pgx.Row) (*models.LibraryCollection, error) {
 		&collection.ItemCount,
 		&collection.CreatedAt,
 		&collection.UpdatedAt,
+		&collection.HideWatched,
 		&libraryIDs,
 	)
 	if err != nil {
