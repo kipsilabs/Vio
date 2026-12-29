@@ -70,9 +70,8 @@ var itemLockableAssignments = func() string {
 		}},
 	} {
 		for _, column := range group.columns {
-			assignments = append(assignments, column+" = CASE WHEN "+
-				itemFieldLockedSQL(group.field)+" THEN media_items."+column+
-				" ELSE EXCLUDED."+column+" END")
+			assignments = append(assignments, column+" = "+
+				lockedExpression(artworkItemsTable, childLockedColumn{column: column, field: group.field}))
 		}
 	}
 	return strings.Join(assignments, ",\n\t\t\t")
