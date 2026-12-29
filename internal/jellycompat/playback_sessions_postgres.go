@@ -45,8 +45,10 @@ func (e *compatUpdateRejectedError) Error() string { return e.err.Error() }
 func (e *compatUpdateRejectedError) Unwrap() error { return e.err }
 
 type compatCacheGeneration struct {
-	epoch uint64
-	value uint64
+	epoch           uint64
+	value           uint64
+	retiredUpstream string
+	evicted         bool // expiry removed this copy without necessarily ending the play
 }
 
 var (
@@ -165,8 +167,8 @@ type DurableCompatPlaybackStore struct {
 	sessionMutations [256]sync.Mutex
 	generationMu     sync.Mutex
 	generationEpoch  uint64
-	idGenerations    map[string]uint64
-	tokenGenerations map[string]uint64
+	idGenerations    map[string]compatCacheGeneration
+	tokenGenerations map[string]compatCacheGeneration
 }
 
 // NewDurableCompatPlaybackStore returns a Postgres-backed compat store. pool must
@@ -187,8 +189,8 @@ func NewDurableCompatPlaybackStore(pool *pgxpool.Pool, ttl time.Duration, now fu
 		validatedTokens:  make(map[string]time.Time),
 		unpersistedIDs:   make(map[string]struct{}),
 		pendingUpdates:   make(map[string][]pendingCompatPlaybackUpdate),
-		idGenerations:    make(map[string]uint64),
-		tokenGenerations: make(map[string]uint64),
+		idGenerations:    make(map[string]compatCacheGeneration),
+		tokenGenerations: make(map[string]compatCacheGeneration),
 	}
 }
 
@@ -1821,32 +1823,50 @@ func (d *DurableCompatPlaybackStore) preservedSnapshotIDs(
 func (d *DurableCompatPlaybackStore) idGenerationSnapshot(id string) compatCacheGeneration {
 	d.generationMu.Lock()
 	defer d.generationMu.Unlock()
-	return compatCacheGeneration{epoch: d.generationEpoch, value: d.idGenerations[id]}
+	generation := d.idGenerations[id]
+	generation.epoch = d.generationEpoch
+	return generation
 }
 
 func (d *DurableCompatPlaybackStore) tokenGenerationSnapshot(compatToken string) compatCacheGeneration {
 	d.generationMu.Lock()
 	defer d.generationMu.Unlock()
-	return compatCacheGeneration{epoch: d.generationEpoch, value: d.tokenGenerations[compatToken]}
+	generation := d.tokenGenerations[compatToken]
+	generation.epoch = d.generationEpoch
+	return generation
 }
 
 func (d *DurableCompatPlaybackStore) bumpCacheGenerations(id, compatToken string) {
+	d.recordCacheMutation(id, compatToken, compatCacheGeneration{})
+}
+
+func (d *DurableCompatPlaybackStore) recordCacheMutation(id, compatToken string, mutation compatCacheGeneration) {
 	d.generationMu.Lock()
 	defer d.generationMu.Unlock()
+	// Either capacity check can reset both maps. Reserve both slots before
+	// recording the eviction that an in-flight lookup needs to see.
 	if id != "" {
 		d.makeGenerationRoomLocked(d.idGenerations, id)
-		d.idGenerations[id]++
 	}
 	if compatToken != "" {
 		d.makeGenerationRoomLocked(d.tokenGenerations, compatToken)
-		d.tokenGenerations[compatToken]++
+	}
+	if id != "" {
+		mutation.value = d.idGenerations[id].value + 1
+		d.idGenerations[id] = mutation
+	}
+	if compatToken != "" {
+		d.tokenGenerations[compatToken] = compatCacheGeneration{
+			value:   d.tokenGenerations[compatToken].value + 1,
+			evicted: mutation.evicted,
+		}
 	}
 }
 
 // makeGenerationRoomLocked bounds tombstones without letting an in-flight
 // snapshot mistake an evicted generation for its original zero value. Advancing
 // the epoch invalidates every captured stamp before the maps are reset.
-func (d *DurableCompatPlaybackStore) makeGenerationRoomLocked(generations map[string]uint64, key string) {
+func (d *DurableCompatPlaybackStore) makeGenerationRoomLocked(generations map[string]compatCacheGeneration, key string) {
 	if _, exists := generations[key]; exists || len(generations) < compatValidationCacheLimit {
 		return
 	}

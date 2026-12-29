@@ -224,9 +224,3 @@ export async function setManyNotificationSeriesMuted(
   requireNotificationAuthority(profileContext);
   return results;
 }
-export async function unreadNotificationCount(profileContext = captureNotificationAuthority()) {
-  requireNotificationAuthority(profileContext);
-  const body = await v2("GET /api/v2/notifications/unread-count", { profileContext });
-  requireNotificationAuthority(profileContext);
-  return body.count;
-}
