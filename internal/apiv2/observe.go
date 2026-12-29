@@ -117,7 +117,9 @@ type observation struct {
 	pathPattern string
 	errorCode   string
 	authClass   string
-	userID      *int
+	// quiet writes the access line at debug level (RawOperation.QuietLog).
+	quiet  bool
+	userID *int
 	// playbackSessionID correlates request logs only. It is never a metric label.
 	playbackSessionID string
 	// untimed keeps the request out of requestDuration (metaUntimed).

@@ -51,6 +51,7 @@ var classes = map[Class]bool{
 // read the declaration at request time.
 const (
 	metaClass           = "silo.class"
+	metaQuietLog        = "silo.quiet_log"
 	metaPermission      = "silo.permission"
 	metaDemoRestricted  = "silo.demo_restricted"
 	metaProfileOptional = "silo.profile_optional"
