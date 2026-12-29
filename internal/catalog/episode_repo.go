@@ -283,12 +283,6 @@ func CanonicalEpisodeFileExistsSQL(episodeContentIDExpr, fileConditions string) 
 	return "(" + direct + " OR " + aliased + ")"
 }
 
-const episodeAliasExclusionPredicate = `NOT EXISTS (
-		SELECT 1
-		FROM episode_aliases ea
-		WHERE ea.alias_episode_id = episodes.content_id
-	)`
-
 const episodeAvailabilityPredicate = `EXISTS (
 		SELECT 1
 		FROM episode_libraries el

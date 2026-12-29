@@ -370,6 +370,13 @@ func seriesImagesLockedSQL(table string) string {
 		table, imagesLockedSQL("media_items.locked_fields"))
 }
 
+// childSlotLockedSQL holds when a season's or episode's slot, named by its
+// lock field, keeps its image: the row has the slot locked, which is where an
+// admin pick sets it, or its series has FieldImages locked.
+func childSlotLockedSQL(table string, slotField int) string {
+	return fmt.Sprintf("(%d = ANY(%s.locked_fields) OR %s)", slotField, table, seriesImagesLockedSQL(table))
+}
+
 // artworkUpsertTxOptions runs a season or episode upsert at READ COMMITTED, so
 // the upsert statement takes a snapshot after lockArtworkRowsForUpsert waited.
 var artworkUpsertTxOptions = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
