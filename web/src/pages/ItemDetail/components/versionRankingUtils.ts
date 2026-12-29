@@ -482,3 +482,67 @@ export function selectChannelVersion(
   );
   return selectDefaultVersion(sameLength, undefined, qualityPreference)?.file_id ?? scheduledFileId;
 }
+
+export interface PlaybackEdition {
+  key: string;
+  raw?: string;
+  versions: FileVersion[];
+  allVersions: FileVersion[];
+}
+
+/**
+ * One cut can have several presentations. Only their first parts start
+ * playback. Editions follow the server's `playback_variants` order (or first
+ * appearance in `versions` when no variants are supplied), and each edition's
+ * first-part versions preserve server preference order.
+ */
+export function playbackEditions(
+  versions: FileVersion[],
+  variants?: PlaybackVariant[],
+): PlaybackEdition[] {
+  const editions = new Map<string, PlaybackEdition>();
+  const serverIndex = new Map<number, number>();
+  versions.forEach((version, index) => {
+    if (!serverIndex.has(version.file_id)) {
+      serverIndex.set(version.file_id, index);
+    }
+  });
+  const byServerOrder = (a: FileVersion, b: FileVersion): number =>
+    (serverIndex.get(a.file_id) ?? Number.MAX_SAFE_INTEGER) -
+    (serverIndex.get(b.file_id) ?? Number.MAX_SAFE_INTEGER);
+  const add = (key: string, raw: string | undefined, first: FileVersion[], all: FileVersion[]) => {
+    const edition = editions.get(key) ?? { key, raw, versions: [], allVersions: [] };
+    edition.versions.push(...first);
+    edition.allVersions.push(...all);
+    editions.set(key, edition);
+  };
+  if (variants?.length) {
+    for (const variant of variants) {
+      const parts = [...variant.parts].sort((a, b) => a.part_index - b.part_index);
+      if (!parts[0]?.versions.length) continue;
+      add(
+        variant.edition_key?.trim() ?? "",
+        variant.edition_raw,
+        parts[0].versions,
+        parts.flatMap((p) => p.versions),
+      );
+    }
+    // When multiple presentations share one edition (e.g., multipart plus a
+    // single file), restore the server's top-level `versions` order across the
+    // merged list without re-ranking on the client.
+    for (const edition of editions.values()) {
+      if (edition.versions.length > 1) {
+        edition.versions.sort(byServerOrder);
+      }
+      if (edition.allVersions.length > 1) {
+        edition.allVersions.sort(byServerOrder);
+      }
+    }
+  } else {
+    for (const version of versions) {
+      add(version.edition_key?.trim() ?? "", version.edition_raw, [version], [version]);
+    }
+  }
+  return [...editions.values()];
+}
+
