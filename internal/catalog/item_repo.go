@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -5410,3 +5411,630 @@ func cleanupStaleVirtualEpisodesTx(ctx context.Context, tx pgx.Tx, seriesID, col
 // production; tests use it to interleave concurrent override writes or
 // catalog changes deterministically.
 var materializeVirtualEpisodesEvalHook func()
+
+// VirtualMaterializeOptions controls membership and validation rules during virtual materialization.
+type VirtualMaterializeOptions struct {
+	RequireMembership bool
+	accepting         bool
+	sourceConfig      json.RawMessage
+	releaseSnapshot   []ReleaseOverride
+	// preparedExplicitly marks that the caller explicitly evaluated release
+	// overrides for this materialization. Nil snapshot + false means the
+	// caller never prepared; nil snapshot + true would be invalid. Empty
+	// snapshot + true means "prepared, no active override found."
+	preparedExplicitly bool
+	// deferDebtWrite skips the refresh-debt write so a multi-item caller
+	// can emit all debt rows after every item's release locks and
+	// eligibility decisions complete (see lockReleaseContentTx ordering).
+	deferDebtWrite bool
+}
+
+// queueVirtualItemRefreshDebtTx records metadata-enrichment debt for one
+// content item inside the caller's transaction.
+func queueVirtualItemRefreshDebtTx(ctx context.Context, tx pgx.Tx, contentID string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO metadata_refresh_debt (
+			target_type, content_id, priority, reason_mask, next_refresh_at, updated_at
+		) VALUES ('item', $1, 150, 8, NOW(), NOW())
+		ON CONFLICT (target_type, content_id) DO UPDATE SET
+			priority = GREATEST(metadata_refresh_debt.priority, EXCLUDED.priority),
+			reason_mask = metadata_refresh_debt.reason_mask | EXCLUDED.reason_mask,
+			next_refresh_at = LEAST(metadata_refresh_debt.next_refresh_at, EXCLUDED.next_refresh_at),
+			updated_at = NOW()`, contentID)
+	return err
+}
+
+// EnsureVirtualCollectionItemMaterialized ensures a collection-owned item has its
+// base virtual files, profile variants, released episode files (for series), and
+// collection claims atomically established.
+func (r *ItemRepository) EnsureVirtualCollectionItemMaterialized(
+	ctx context.Context,
+	collectionID string,
+	item *models.MediaItem,
+	targetLibraryIDs []int,
+	variants []VirtualPlaybackVariant,
+) (*MaterializeResult, error) {
+	return r.EnsureVirtualCollectionItemMaterializedWithOptions(ctx, collectionID, item, targetLibraryIDs, variants, VirtualMaterializeOptions{
+		RequireMembership: true,
+	})
+}
+
+// EnsureVirtualCollectionItemMaterializedWithOptions ensures a collection-owned item has its
+// base virtual files, profile variants, released episode files (for series), and
+// collection claims atomically established with configurable membership enforcement.
+func (r *ItemRepository) EnsureVirtualCollectionItemMaterializedWithOptions(
+	ctx context.Context,
+	collectionID string,
+	item *models.MediaItem,
+	targetLibraryIDs []int,
+	variants []VirtualPlaybackVariant,
+	opts VirtualMaterializeOptions,
+) (*MaterializeResult, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("item repository is not configured")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin virtual item transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Shared purge barrier: allows concurrent writers but excludes them
+	// during the purge sweep. Taken before the per-item content lock so
+	// both sides order the shared lock first.
+	if err := requestlock.LockPurgeBarrierShared(ctx, tx); err != nil {
+		return nil, fmt.Errorf("lock purge barrier: %w", err)
+	}
+	opts.RequireMembership = true
+	result, err := r.ensureVirtualCollectionItemMaterializedTx(ctx, tx, collectionID, item, targetLibraryIDs, variants, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit virtual item transaction: %w", err)
+	}
+	return result, nil
+}
+
+func (r *ItemRepository) ensureVirtualCollectionItemMaterializedTx(ctx context.Context, tx pgx.Tx, collectionID string, item *models.MediaItem, targetLibraryIDs []int, variants []VirtualPlaybackVariant, opts VirtualMaterializeOptions) (*MaterializeResult, error) {
+	if item == nil || strings.TrimSpace(item.ContentID) == "" {
+		return nil, errors.New("virtual playback item requires a content ID")
+	}
+	collectionID = strings.TrimSpace(collectionID)
+	if collectionID == "" {
+		return nil, errors.New("collection ID is required")
+	}
+	mediaType := strings.TrimSpace(item.Type)
+	if mediaType != "movie" && mediaType != "series" {
+		return nil, fmt.Errorf("unsupported media type %q for virtual materialization", mediaType)
+	}
+	virtualPath, err := virtualPlaybackItemURI(item)
+	if err != nil {
+		return nil, err
+	}
+	// Content lock first (see lockReleaseContentTx): alias writers take it
+	// exclusively, so the alias set resolved below cannot change under us.
+	if err := lockReleaseContentTx(ctx, tx, item.ContentID, false); err != nil {
+		return nil, err
+	}
+	snapshot := opts.releaseSnapshot
+	if opts.accepting {
+		// Acceptance executes the decision made when the member was prepared;
+		// an override first recorded afterwards does not invalidate it.
+		snapshot = recordedReleaseOverrides(snapshot)
+	}
+	if err := validateReleaseSnapshotTx(ctx, tx, snapshot); err != nil {
+		return nil, err
+	}
+
+	var (
+		colLibraryID    int
+		sourceConfigRaw []byte
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT library_id, source_config
+		FROM library_collections
+		WHERE id = $1
+		FOR SHARE`, collectionID).Scan(&colLibraryID, &sourceConfigRaw); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrLibraryCollectionNotFound
+		}
+		return nil, fmt.Errorf("locking collection: %w", err)
+	}
+
+	if len(opts.sourceConfig) > 0 {
+		var same bool
+		if err := tx.QueryRow(ctx, `SELECT $1::jsonb = $2::jsonb`, sourceConfigRaw, opts.sourceConfig).Scan(&same); err != nil {
+			return nil, err
+		}
+		if !same {
+			return nil, ErrCollectionSyncConfigurationChanged
+		}
+	}
+	var sourceCfg struct {
+		VirtualPlayback bool `json:"virtual_playback"`
+	}
+	if err := json.Unmarshal(sourceConfigRaw, &sourceCfg); err != nil || !sourceCfg.VirtualPlayback {
+		return nil, ErrVirtualPlaybackDisabled
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT library_id
+		FROM library_collection_libraries
+		WHERE collection_id = $1
+		ORDER BY library_id ASC`, collectionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading collection target libraries: %w", err)
+	}
+	var activeLibraryIDs []int
+	for rows.Next() {
+		var lid int
+		if err := rows.Scan(&lid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		activeLibraryIDs = append(activeLibraryIDs, lid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterating collection target libraries: %w", err)
+	}
+	rows.Close()
+	if len(activeLibraryIDs) == 0 && colLibraryID > 0 {
+		activeLibraryIDs = []int{colLibraryID}
+	}
+	if len(activeLibraryIDs) == 0 {
+		return nil, errors.New("collection has no target libraries configured")
+	}
+
+	var isMember bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM library_collection_items
+			WHERE collection_id = $1 AND media_item_id = $2
+		)`, collectionID, item.ContentID).Scan(&isMember); err != nil {
+		return nil, fmt.Errorf("revalidate collection membership: %w", err)
+	}
+	if opts.RequireMembership && !isMember {
+		return nil, ErrCollectionItemNotMember
+	}
+	if opts.accepting {
+		isMember = true
+	}
+
+	// Lock 2: Lock canonical item advisory lock to serialize concurrent materializations of the same item.
+	if err := requestlock.LockItem(ctx, tx, item.ContentID); err != nil {
+		return nil, fmt.Errorf("lock canonical virtual item: %w", err)
+	}
+
+	wantedFolderType := "movies"
+	if mediaType == "series" {
+		wantedFolderType = "series"
+	}
+
+	var folderID int
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM media_folders
+		WHERE id = ANY($1::int[]) AND enabled IS NOT FALSE AND type IN ($2, 'mixed')
+		ORDER BY CASE WHEN type = $2 THEN 0 ELSE 1 END,
+		         array_position($1::int[], id)
+		LIMIT 1 FOR SHARE`, activeLibraryIDs, wantedFolderType).Scan(&folderID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w for %s", ErrIncompatibleLibrary, mediaType)
+		}
+		return nil, fmt.Errorf("selecting virtual playback library: %w", err)
+	}
+
+	// Lock 3: Row lock media_items to check existing type and preserve catalog invariants.
+	// Fresh scalar IDs are loaded here (not trusted from the caller) so a
+	// stale prepared item cannot smuggle removed aliases into the gate.
+	var existingType, rowTmdbID, rowImdbID string
+	err = tx.QueryRow(ctx, `SELECT type, COALESCE(tmdb_id,''), COALESCE(imdb_id,'') FROM media_items WHERE content_id=$1 FOR UPDATE`, item.ContentID).Scan(&existingType, &rowTmdbID, &rowImdbID)
+	switch {
+	case err == nil:
+		if existingType != mediaType {
+			return nil, fmt.Errorf("canonical virtual content ID belongs to media type %q", existingType)
+		}
+	case errors.Is(err, pgx.ErrNoRows):
+		if err := r.UpsertTx(ctx, tx, item); err != nil {
+			return nil, err
+		}
+		rowTmdbID, rowImdbID = item.TmdbID, item.ImdbID
+	default:
+		return nil, fmt.Errorf("checking canonical virtual item: %w", err)
+	}
+
+	// Authoritative movie gate: with the item row locked and alias writers
+	// held out by the content lock, resolve the current full alias set and
+	// require it to match the prepared snapshot. A changed membership is a
+	// retryable conflict: removed aliases must not retain authority, and
+	// added aliases must go through preparation, not silent union.
+	// Explicit preparation is enforced below: any movie with stored release
+	// identities must arrive prepared (override evaluation done). New items
+	// with no stored aliases are exempt.
+	if mediaType == "movie" {
+		// The rows locked above are authoritative: a prepared item can carry
+		// aliases enrichment has since removed, and those must not retain
+		// authority at acceptance.
+		movieIDs, err := releaseIdentitiesForContent(ctx, tx, "movie", item.ContentID, "movie", rowTmdbID, "", rowImdbID, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		// Enforce explicit preparation: callers that did not prepare must not reach
+		// the override gate with stored identities. New items (no stored aliases)
+		// are exempt.
+		if !opts.preparedExplicitly && len(movieIDs) > 0 {
+			return nil, fmt.Errorf("%w: movie has stored release identities but was not prepared with override evaluation", ErrReleaseOverrideConflict)
+		}
+		if opts.preparedExplicitly || len(movieIDs) > 0 {
+			if len(opts.releaseSnapshot) > 0 && !releaseIdentitySetsEqual(snapshotIdentities(opts.releaseSnapshot), movieIDs) {
+				return nil, fmt.Errorf("%w: release alias set changed after preparation", ErrReleaseOverrideConflict)
+			}
+			if opts.accepting {
+				// Collection acceptance executes the decision made when its
+				// members were prepared. A concurrent override write may land
+				// after that snapshot, but it must not retroactively cancel
+				// the acceptance; a changed alias set still conflicts above.
+				if allowed, active := decideReleaseOverrides(time.Now().UTC(), opts.releaseSnapshot); active && !allowed {
+					return nil, fmt.Errorf("%w: verified release override blocks materialization", ErrProviderUnavailable)
+				}
+			} else {
+				fresh, err := captureReleaseOverridesTx(ctx, tx, movieIDs)
+				if err != nil {
+					return nil, err
+				}
+				if err := validateReleaseSnapshotTx(ctx, tx, fresh); err != nil {
+					return nil, err
+				}
+				if allowed, active := decideReleaseOverrides(time.Now().UTC(), fresh); active && !allowed {
+					return nil, fmt.Errorf("%w: verified release override blocks materialization", ErrProviderUnavailable)
+				}
+			}
+		}
+	}
+
+	if isMember {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at)
+			VALUES ($1, $2, NOW()) ON CONFLICT DO NOTHING`, item.ContentID, folderID); err != nil {
+			return nil, fmt.Errorf("linking virtual item to library: %w", err)
+		}
+	}
+
+	ownerInstallationID := 0
+	seenOwners := make(map[int]struct{}, len(variants))
+	var ownerIDs []int64
+	for _, variant := range variants {
+		if variant.OwnerInstallationID > 0 {
+			if ownerInstallationID == 0 {
+				ownerInstallationID = variant.OwnerInstallationID
+			}
+			if _, exists := seenOwners[variant.OwnerInstallationID]; !exists {
+				seenOwners[variant.OwnerInstallationID] = struct{}{}
+				ownerIDs = append(ownerIDs, int64(variant.OwnerInstallationID))
+			}
+		}
+	}
+	if len(variants) == 0 {
+		return nil, fmt.Errorf("%w: virtual playback item requires an owning provider installation", ErrProviderUnavailable)
+	}
+	if ownerInstallationID == 0 {
+		// Core-owned variants carry OwnerInstallationID 0: the virtual-library
+		// plugin is retired, so persist under the core owner identity. Owner 0
+		// is covered by the partial unique index like any plugin owner, and
+		// playback dispatches owner<=0 to the core virtual library.
+		ownerIDs = append(ownerIDs, 0)
+	}
+
+	type desiredFile struct {
+		filePath   string
+		ownerID    int64
+		folderID   int
+		resolution string
+		codecVideo string
+		codecAudio string
+		hdr        bool
+	}
+	type desiredKey struct {
+		filePath string
+		ownerID  int64
+		folderID int
+	}
+	seenDesired := make(map[desiredKey]struct{}, len(ownerIDs)+len(variants))
+	var desired []desiredFile
+	for _, ownerID := range ownerIDs {
+		key := desiredKey{filePath: virtualPath, ownerID: ownerID, folderID: folderID}
+		if _, exists := seenDesired[key]; exists {
+			continue
+		}
+		seenDesired[key] = struct{}{}
+		desired = append(desired, desiredFile{
+			filePath: virtualPath,
+			ownerID:  ownerID,
+			folderID: folderID,
+		})
+	}
+	for _, variant := range variants {
+		path := strings.TrimSpace(variant.VirtualURI)
+		if path == "" || path == virtualPath || !strings.HasPrefix(path, "virtual://") {
+			continue
+		}
+		varOwner := int64(variant.OwnerInstallationID)
+		if varOwner <= 0 {
+			varOwner = int64(ownerInstallationID)
+		}
+		key := desiredKey{filePath: path, ownerID: varOwner, folderID: folderID}
+		if _, exists := seenDesired[key]; exists {
+			continue
+		}
+		seenDesired[key] = struct{}{}
+		desired = append(desired, desiredFile{
+			filePath:   path,
+			ownerID:    varOwner,
+			folderID:   folderID,
+			resolution: variant.Resolution,
+			codecVideo: variant.CodecVideo,
+			codecAudio: variant.CodecAudio,
+			hdr:        variant.HDR != "",
+		})
+	}
+
+	filesCreated := 0
+	filesExisting := 0
+	collectionSourceKey := "collection:" + collectionID
+
+	// Establish collection virtual source claims first (referenced by file claims foreign key).
+	// Desired files/claims are created before any stale cleanup so a missing
+	// claim is restored in place and existing file IDs are preserved.
+	// Existing members stay active; only genuinely new work is staged.
+	for _, ownerID := range ownerIDs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO virtual_media_source_claims(
+				plugin_installation_id, source_key, content_id, media_folder_id,
+				owns_item_metadata, last_seen_at, staged_until, updated_at
+			) VALUES ($1, $2, $3, $4, false, NOW(), NULL, NOW())
+			ON CONFLICT(plugin_installation_id, source_key, content_id, media_folder_id)
+			DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at, staged_until=EXCLUDED.staged_until, updated_at=NOW()`,
+			ownerID, collectionSourceKey, item.ContentID, folderID,
+		); err != nil {
+			return nil, fmt.Errorf("claiming virtual media source: %w", err)
+		}
+	}
+
+	for _, df := range desired {
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM media_files
+				WHERE file_path=$1 AND virtual_owner_installation_id=$2 AND media_folder_id=$3
+			)`, df.filePath, df.ownerID, df.folderID).Scan(&exists); err != nil {
+			return nil, fmt.Errorf("check media file existence: %w", err)
+		}
+		if exists {
+			filesExisting++
+		} else {
+			filesCreated++
+		}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO media_files (
+				content_id, media_folder_id, file_path, file_size, resolution,
+				codec_video, codec_audio, hdr, container, probe_source,
+				virtual_owner_installation_id, missing_since
+			) VALUES (
+				$1, $2, $3, 0, NULLIF($4,''), NULLIF($5,''), NULLIF($6,''),
+				$7, 'virtual', 'virtual_collection', $8,
+				CASE WHEN $9 THEN NULL ELSE NOW() END
+			)
+			ON CONFLICT (file_path, virtual_owner_installation_id, media_folder_id)
+				WHERE virtual_owner_installation_id IS NOT NULL
+			DO UPDATE SET
+				content_id=EXCLUDED.content_id,
+				media_folder_id=EXCLUDED.media_folder_id,
+				resolution=EXCLUDED.resolution,
+				codec_video=EXCLUDED.codec_video,
+				codec_audio=EXCLUDED.codec_audio,
+				hdr=EXCLUDED.hdr,
+				probe_source='virtual_collection',
+				missing_since=CASE WHEN $9 THEN NULL ELSE media_files.missing_since END,
+				updated_at=NOW()`,
+			item.ContentID, df.folderID, df.filePath, df.resolution, df.codecVideo, df.codecAudio, df.hdr, df.ownerID, isMember,
+		); err != nil {
+			return nil, fmt.Errorf("upserting virtual base file: %w", err)
+		}
+
+		// Atomically establish collection file source claims
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO virtual_media_file_source_claims(
+				plugin_installation_id, source_key, content_id, media_folder_id,
+				file_path, last_seen_at, staged_until, updated_at
+			) VALUES ($1, $2, $3, $4, $5, NOW(), NULL, NOW())
+			ON CONFLICT(plugin_installation_id, source_key, content_id, media_folder_id, file_path)
+			DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at, staged_until=EXCLUDED.staged_until, updated_at=NOW()`,
+			df.ownerID, collectionSourceKey, item.ContentID, df.folderID, df.filePath,
+		); err != nil {
+			return nil, fmt.Errorf("claiming virtual media file: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		WITH chosen AS (
+			SELECT DISTINCT ON (claim.content_id)
+				claim.content_id, claim.plugin_installation_id, claim.source_key, claim.media_folder_id
+			FROM virtual_media_source_claims claim
+			WHERE claim.content_id = $1
+			  AND NOT EXISTS (
+			      SELECT 1 FROM media_files physical
+			      WHERE physical.content_id = claim.content_id
+			        AND COALESCE(physical.container, '') <> 'virtual'
+			        AND physical.file_path NOT LIKE 'virtual://%'
+			  )
+			ORDER BY claim.content_id, claim.owns_item_metadata DESC,
+			         claim.last_seen_at DESC, claim.plugin_installation_id, claim.source_key
+		)
+		UPDATE virtual_media_source_claims claim
+		SET owns_item_metadata = (
+			chosen.plugin_installation_id = claim.plugin_installation_id
+			AND chosen.source_key = claim.source_key
+			AND chosen.media_folder_id = claim.media_folder_id
+		), updated_at = NOW()
+		FROM chosen
+		WHERE claim.content_id = chosen.content_id`, item.ContentID); err != nil {
+		return nil, fmt.Errorf("reconciling virtual metadata ownership: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE virtual_media_source_claims claim
+		SET owns_item_metadata = false, updated_at = NOW()
+		WHERE claim.content_id = $1
+		  AND EXISTS (
+		      SELECT 1 FROM media_files physical
+		      WHERE physical.content_id = claim.content_id
+		        AND COALESCE(physical.container, '') <> 'virtual'
+		        AND physical.file_path NOT LIKE 'virtual://%'
+		  )`, item.ContentID); err != nil {
+		return nil, fmt.Errorf("clearing virtual metadata ownership for local item: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items
+		SET virtual_owner_installation_id = NULL, virtual_source = '', virtual_last_seen_at = NULL, updated_at = NOW()
+		WHERE content_id = $1
+		  AND EXISTS (
+		      SELECT 1 FROM media_files physical
+		      WHERE physical.content_id = media_items.content_id
+		        AND COALESCE(physical.container, '') <> 'virtual'
+		        AND physical.file_path NOT LIKE 'virtual://%'
+		  )`, item.ContentID); err != nil {
+		return nil, fmt.Errorf("clearing virtual item ownership for local item: %w", err)
+	}
+
+	// Release stale files for this item in this folder that are no longer desired by this collection.
+	// Desired rows were already upserted above, so this only removes genuinely
+	// obsolete identities and preserves file IDs for repaired claims.
+	desiredPaths := make([]string, 0, len(desired))
+	desiredOwners := make([]int64, 0, len(desired))
+	desiredFolders := make([]int, 0, len(desired))
+	for _, df := range desired {
+		desiredPaths = append(desiredPaths, df.filePath)
+		desiredOwners = append(desiredOwners, df.ownerID)
+		desiredFolders = append(desiredFolders, df.folderID)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM virtual_media_source_claims claim
+		WHERE claim.content_id = $1
+		  AND claim.source_key = $2
+		  AND (claim.media_folder_id <> $4 OR NOT EXISTS (
+		      SELECT 1
+		      FROM unnest($3::bigint[]) AS desired(owner_id)
+		      WHERE desired.owner_id = claim.plugin_installation_id
+		  ))`, item.ContentID, collectionSourceKey, ownerIDs, folderID); err != nil {
+		return nil, fmt.Errorf("releasing stale collection virtual source claims: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		WITH desired(owner_id, file_path, folder_id) AS (
+			SELECT * FROM unnest($3::bigint[], $4::text[], $5::int[])
+		), stale AS (
+			SELECT mf.content_id, mf.media_folder_id, mf.file_path, mf.virtual_owner_installation_id
+			FROM media_files mf
+			WHERE mf.content_id = $1
+			  AND mf.media_folder_id = $2
+			  AND mf.episode_id IS NULL
+			  AND mf.container = 'virtual'
+			  AND mf.probe_source = 'virtual_collection'
+			  AND mf.virtual_owner_installation_id IS NOT NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM desired
+			      WHERE desired.owner_id = mf.virtual_owner_installation_id
+			        AND desired.file_path = mf.file_path
+			        AND desired.folder_id = mf.media_folder_id
+			  )
+		)
+		DELETE FROM virtual_media_file_source_claims claim
+		USING stale
+		WHERE claim.content_id = stale.content_id
+		  AND claim.media_folder_id = stale.media_folder_id
+		  AND claim.file_path = stale.file_path
+		  AND claim.plugin_installation_id = stale.virtual_owner_installation_id
+		  AND claim.source_key = $6`,
+		item.ContentID, folderID, desiredOwners, desiredPaths, desiredFolders, collectionSourceKey); err != nil {
+		return nil, fmt.Errorf("releasing stale collection virtual file claims: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		WITH desired(owner_id, file_path, folder_id) AS (
+			SELECT * FROM unnest($3::bigint[], $4::text[], $5::int[])
+		)
+		DELETE FROM media_files mf
+		WHERE mf.content_id = $1
+		  AND mf.media_folder_id = $2
+		  AND mf.episode_id IS NULL
+		  AND mf.container = 'virtual'
+		  AND mf.probe_source = 'virtual_collection'
+		  AND mf.virtual_owner_installation_id IS NOT NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM desired
+		      WHERE desired.owner_id = mf.virtual_owner_installation_id
+		        AND desired.file_path = mf.file_path
+		        AND desired.folder_id = mf.media_folder_id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM virtual_media_file_source_claims claim
+		      WHERE claim.content_id = mf.content_id
+		        AND claim.media_folder_id = mf.media_folder_id
+		        AND claim.file_path = mf.file_path
+		        AND claim.plugin_installation_id = mf.virtual_owner_installation_id
+		  )`+virtualFileRetentionGuard, item.ContentID, folderID, desiredOwners, desiredPaths, desiredFolders); err != nil {
+		return nil, fmt.Errorf("removing stale collection virtual files: %w", err)
+	}
+
+	// Reconcile metadata authority with the shared routine so scalar
+	// compatibility fields always agree with the elected owning claim.
+	if _, err := tx.Exec(ctx, `
+		CREATE TEMP TABLE IF NOT EXISTS affected_collection_virtual_items(
+			content_id text PRIMARY KEY
+		) ON COMMIT DROP`); err != nil {
+		return nil, fmt.Errorf("create affected collection virtual items: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO affected_collection_virtual_items(content_id) VALUES($1)
+		ON CONFLICT DO NOTHING`, item.ContentID); err != nil {
+		return nil, fmt.Errorf("capture affected collection virtual item: %w", err)
+	}
+	if err := reconcileAffectedVirtualMetadataOwnership(ctx, tx); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_items
+		SET virtual_reconciliation_attempted_at = NOW(), updated_at = NOW()
+		WHERE content_id = $1`, item.ContentID); err != nil {
+		return nil, fmt.Errorf("marking collection virtual reconciliation attempt: %w", err)
+	}
+
+	// Episode release locks precede the debt write below (see
+	// lockReleaseContentTx): override mutation takes identity locks before
+	// its own debt write, so every path orders locks before debt rows.
+	episodesMaterialized := 0
+	if mediaType == "series" {
+		epCreated, epExisting, distinctEps, epErr := materializeVirtualPlaybackEpisodesDetailedTx(ctx, tx, item.ContentID, collectionID, isMember)
+		if epErr != nil {
+			return nil, epErr
+		}
+		filesCreated += epCreated
+		filesExisting += epExisting
+		episodesMaterialized = distinctEps
+	}
+
+	// Metadata refresh debt. Deferred by multi-item acceptance until every
+	// item's release locks and decisions complete (see lockReleaseContentTx).
+	if !opts.deferDebtWrite {
+		if err := queueVirtualItemRefreshDebtTx(ctx, tx, item.ContentID); err != nil {
+			return nil, fmt.Errorf("queueing virtual item metadata refresh: %w", err)
+		}
+	}
+	return &MaterializeResult{
+		ContentID:            item.ContentID,
+		MediaType:            mediaType,
+		FilesCreated:         filesCreated,
+		FilesExisting:        filesExisting,
+		EpisodesMaterialized: episodesMaterialized,
+	}, nil
+}

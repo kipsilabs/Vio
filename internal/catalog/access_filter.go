@@ -327,6 +327,32 @@ func appendLibraryAccessConditions(keyColumn string, filter AccessFilter, condit
 	*conditions = append(*conditions, libraryAccessConditions(keyColumn, allowedIdx, disabledIdx)...)
 }
 
+// A video with neither files nor memberships may exist solely because of
+// another profile's playback. Only the viewer's own visible History can
+// authorize it. Missing file rows preserve ordinary by-ID access during grace.
+func appendDetailLibraryAccess(alias string, filter AccessFilter, conditions *[]string, args *[]any, argIdx *int) {
+	key := alias + ".content_id"
+	if filter.AllowedLibraryIDs != nil || len(filter.DisabledLibraryIDs) > 0 {
+		appendLibraryAccessConditions(key, filter, conditions, args, argIdx)
+		return
+	}
+	allowed := []string{alias + ".type NOT IN ('movie','series')", InSomeLibraryWhere(key),
+		"EXISTS (SELECT 1 FROM media_files mf WHERE mf.content_id = " + key + ")"}
+	if filter.UserID > 0 && filter.ProfileID != "" {
+		allowed = append(allowed, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM (
+				SELECT %s AS content_id
+				UNION ALL
+				SELECT e.content_id FROM episodes e WHERE e.series_id = %s
+			) target JOIN user_watch_history h ON h.media_item_id = target.content_id
+			WHERE h.user_id = $%d AND h.profile_id = $%d AND `+historyEntryVisibleSQL+`
+		)`, key, key, *argIdx, *argIdx+1))
+		*args = append(*args, filter.UserID, filter.ProfileID)
+		*argIdx += 2
+	}
+	*conditions = append(*conditions, "("+strings.Join(allowed, " OR ")+")")
+}
+
 // InSomeLibraryWhere requires the media item whose content ID is
 // contentIDExpr to belong to at least one library. Listings that name no
 // library apply it for every viewer, an unrestricted administrator included:
