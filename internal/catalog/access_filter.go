@@ -395,6 +395,17 @@ func listingMembershipWhere(history bool) string {
 	return membership
 }
 
+// appendListedLibraryAccessConditions is appendLibraryAccessConditions for
+// listings such as search: with no library restriction it still applies
+// InSomeLibraryWhere. Reads by ID keep using appendLibraryAccessConditions.
+func appendListedLibraryAccessConditions(keyColumn string, filter AccessFilter, conditions *[]string, args *[]any, argIdx *int) {
+	if filter.AllowedLibraryIDs == nil && len(filter.DisabledLibraryIDs) == 0 {
+		*conditions = append(*conditions, InSomeLibraryWhere(keyColumn))
+		return
+	}
+	appendLibraryAccessConditions(keyColumn, filter, conditions, args, argIdx)
+}
+
 // ApplyListedLibraryAccessFilter is appendLibraryAccessConditions for
 // listings such as search: with no library restriction it still applies
 // InSomeLibraryWhere. Detail reads use appendDetailLibraryAccess.

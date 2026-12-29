@@ -1057,6 +1057,12 @@ func recentTVEventIDSQL(eventStart string) string {
 	return fmt.Sprintf(`COALESCE(to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '')`, eventStart)
 }
 
+// episodeLibraryMembershipSQL renders an EXISTS test that episode
+// episodeIDExpr has an episode_libraries row under alias satisfying predicate.
+func episodeLibraryMembershipSQL(episodeIDExpr, alias, predicate string) string {
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM episode_libraries %s WHERE %s.episode_id = %s AND %s)`, alias, alias, episodeIDExpr, predicate)
+}
+
 // buildRecentTVResultQuery renders the common result projection after each
 // query shape has produced the same page columns.
 func buildRecentTVResultQuery(totalColumn, fromClause string) string {
