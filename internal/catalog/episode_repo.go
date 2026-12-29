@@ -141,6 +141,12 @@ const lockSeriesAirDatesSQL = `
 // refreshSeriesAirDates locks the series in seriesIDs, then recomputes their
 // air-date columns. Call it inside the transaction that wrote their episodes
 // or episode library memberships.
+// RefreshSeriesAirDates is refreshSeriesAirDates for writers outside this
+// package, such as an episode order change that deletes duplicate rows.
+func RefreshSeriesAirDates(ctx context.Context, tx itemExecer, seriesIDs []string) error {
+	return refreshSeriesAirDates(ctx, tx, seriesIDs)
+}
+
 func refreshSeriesAirDates(ctx context.Context, tx itemExecer, seriesIDs []string) error {
 	if _, err := tx.Exec(ctx, lockSeriesAirDatesSQL, seriesIDs); err != nil {
 		return fmt.Errorf("lock series for air date refresh: %w", err)
