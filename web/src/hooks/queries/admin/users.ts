@@ -178,12 +178,12 @@ export const adminUsersKey = (scope = adminUserScope()) => [...adminKeys.users()
 export async function fetchAllAdminUsers(signal?: AbortSignal): Promise<AdminUser[]> {
   return listAdminUsers(captureAdminUserAuthority(), signal);
 }
-export function useAdminUsers() {
+export function useAdminUsers({ enabled = true }: { enabled?: boolean } = {}) {
   const context = captureProfileRequestContext();
   return useQuery({
     queryKey: adminUsersKey(adminUserScope(context)),
     queryFn: ({ signal }) => listAdminUsers(context ?? captureAdminUserAuthority(), signal),
-    enabled: context !== null,
+    enabled: enabled && context !== null,
     retry: false,
     staleTime: ADMIN_STALE_TIME,
   });
