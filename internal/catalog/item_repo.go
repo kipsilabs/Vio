@@ -6104,3 +6104,99 @@ func virtualPlaybackContentID(item *models.MediaItem) (string, error) {
 	}
 	return contentID, nil
 }
+
+func (r *ItemRepository) FindCollectionItemsMissingVirtualBase(ctx context.Context, collectionID string, limit int) ([]*models.MediaItem, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("item repository is not configured")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT mi.content_id, mi.type, mi.title, COALESCE(mi.sort_title, ''), COALESCE(mi.year, 0),
+		       COALESCE(mi.imdb_id, ''), COALESCE(mi.tmdb_id, ''), COALESCE(mi.tvdb_id, ''), mi.status
+		FROM library_collection_items lci
+		JOIN media_items mi ON mi.content_id = lci.media_item_id
+		JOIN library_collections lc ON lc.id = lci.collection_id
+		WHERE lci.collection_id = $1
+		  AND mi.type IN ('movie', 'series')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_files mf
+		      WHERE mf.content_id = mi.content_id
+		        AND COALESCE(mf.container, '') <> 'virtual'
+		        AND mf.file_path NOT LIKE 'virtual://%'
+		  )
+		  AND (
+		      NOT EXISTS (
+		          SELECT 1 FROM media_files mf
+		          JOIN media_folders f ON f.id = mf.media_folder_id AND f.enabled IS NOT FALSE
+		          WHERE mf.content_id = mi.content_id
+		            AND mf.episode_id IS NULL
+		            AND mf.container = 'virtual'
+		            AND mf.virtual_owner_installation_id IS NOT NULL
+		            AND (f.id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $1) OR f.id = lc.library_id)
+		      )
+		      OR NOT EXISTS (
+		          SELECT 1 FROM virtual_media_source_claims sc
+		          WHERE sc.content_id = mi.content_id
+		            AND sc.source_key = ('collection:' || $1)
+		            AND (sc.media_folder_id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $1) OR sc.media_folder_id = lc.library_id)
+		      )
+		      OR NOT EXISTS (
+		          SELECT 1
+		          FROM virtual_media_file_source_claims fc
+		          JOIN media_files mf ON mf.content_id = fc.content_id
+		                               AND mf.media_folder_id = fc.media_folder_id
+		                               AND mf.file_path = fc.file_path
+		                               AND mf.episode_id IS NULL
+		          WHERE fc.content_id = mi.content_id
+		            AND fc.source_key = ('collection:' || $1)
+		            AND (fc.media_folder_id IN (SELECT library_id FROM library_collection_libraries WHERE collection_id = $1) OR fc.media_folder_id = lc.library_id)
+		      )
+		      OR (
+		          mi.type = 'series'
+		          AND EXISTS (
+		              SELECT 1 FROM episodes ep
+		              WHERE ep.series_id = mi.content_id
+		                AND ep.season_number > 0
+		                AND ep.episode_number > 0
+		                AND verified_episode_release_at(ep.series_id,ep.season_number,ep.episode_number,ep.air_date::timestamp AT TIME ZONE 'UTC') <= statement_timestamp()
+		                AND (
+		                    NOT EXISTS (
+		                        SELECT 1 FROM media_files mf
+		                        WHERE mf.episode_id = ep.content_id
+		                          AND mf.container = 'virtual'
+		                          AND mf.virtual_owner_installation_id IS NOT NULL
+		                    )
+		                    OR NOT EXISTS (
+		                        SELECT 1 FROM virtual_media_file_source_claims fc
+		                        WHERE fc.content_id = mi.content_id
+		                          AND fc.source_key = ('collection:' || $1)
+		                          AND fc.file_path LIKE ('virtual://series/%/' || ep.season_number || '/' || ep.episode_number || '%')
+		                    )
+		                )
+		          )
+	      )
+	      OR mi.virtual_reconciliation_attempted_at IS NULL
+	      OR mi.virtual_reconciliation_attempted_at < NOW() - INTERVAL '5 minutes'
+	  )
+		ORDER BY COALESCE(mi.virtual_reconciliation_attempted_at, '1970-01-01'::timestamptz) ASC, lci.updated_at ASC, lci.position ASC
+		LIMIT $2`, collectionID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find collection items missing virtual base: %w", err)
+	}
+	defer rows.Close()
+
+	var items []*models.MediaItem
+	for rows.Next() {
+		item := &models.MediaItem{}
+		if err := rows.Scan(
+			&item.ContentID, &item.Type, &item.Title, &item.SortTitle, &item.Year,
+			&item.ImdbID, &item.TmdbID, &item.TvdbID, &item.Status,
+		); err != nil {
+			return nil, fmt.Errorf("scan collection item missing virtual base: %w", err)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
