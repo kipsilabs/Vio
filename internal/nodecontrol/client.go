@@ -453,6 +453,36 @@ func (c *Client) ShipLogs(ctx context.Context, entries []opslog.Entry) error {
 	return err
 }
 
+// ReportAddress sends the node's own address (PathAddress) and returns the
+// core's answer: the pairing or address state before any check it started.
+func (c *Client) ReportAddress(ctx context.Context, nodeURL string) (AddressState, error) {
+	body, _ := json.Marshal(AddressReport{URL: nodeURL})
+	return c.addressState(ctx, http.MethodPost, PathAddress, body)
+}
+
+// PairingState reads the state of the pairing that created this node
+// (PathPairing).
+func (c *Client) PairingState(ctx context.Context) (AddressState, error) {
+	return c.addressState(ctx, http.MethodGet, PathPairing, nil)
+}
+
+func (c *Client) addressState(ctx context.Context, method, path string, body []byte) (AddressState, error) {
+	resp, err := c.do(ctx, method, path, body, nil)
+	if err != nil {
+		return AddressState{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return AddressState{}, &StatusError{Path: path, Status: resp.StatusCode}
+	}
+	var state AddressState
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&state); err != nil {
+		return AddressState{}, err
+	}
+	return state, nil
+}
+
 // resendLogsPlain sends a log batch again, plain, while the core answers 429
 // and the call's deadline leaves time. Each resend waits the last answer's
 // Retry-After (one second, also when it names none); a resend that wait would

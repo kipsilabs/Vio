@@ -3,6 +3,7 @@ package transcodenode
 import (
 	"maps"
 	"math"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -18,6 +19,18 @@ import (
 // range is clamped: the value only ever guards an admission counter.
 func (s *Server) SetJobCap(limit int) {
 	s.jobCap.Store(int32(min(max(limit, 0), math.MaxInt32)))
+}
+
+// SetDeclaredHWAccel records the hardware acceleration the node's operator
+// declared. Set it before serving.
+func (s *Server) SetDeclaredHWAccel(accel string) {
+	s.declaredHWAccel = strings.ToLower(strings.TrimSpace(accel))
+}
+
+// SetArtifactBudget records the byte budget of the prepared-download
+// directory the node's operator declared; 0 is none. Set it before serving.
+func (s *Server) SetArtifactBudget(bytes int64) {
+	s.artifactBudget.Store(max(bytes, 0))
 }
 
 // jobCapRefusalHeaders are the headers of a 503 that refuses new work at the

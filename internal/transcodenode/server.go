@@ -429,6 +429,12 @@ type Server struct {
 	shuttingDown bool
 	// jobCap is the node's own job cap, 0 for none.
 	jobCap atomic.Int32
+	// declaredHWAccel and artifactBudget are the limits the node's operator
+	// declared (see SetDeclaredHWAccel/SetArtifactBudget). The fork's node
+	// admission reads its job cap from jobCap; the declared values are kept
+	// for the standalone node's declaration parity with the core's row.
+	declaredHWAccel string
+	artifactBudget  atomic.Int64
 
 	// startThrottler is a test seam; production falls back to session.StartThrottler.
 	startThrottler func(*playback.TranscodeSession, int)

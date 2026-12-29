@@ -2787,6 +2787,9 @@ func (h *AdminHandler) UpdateAdminSettings(ctx context.Context, values map[strin
 // codeInternalError is the API error code of a server-side failure.
 const codeInternalError = "internal_error"
 
+// codeConflict is the error code of a write to make again.
+const codeConflict = "conflict"
+
 // ApplyAdminSettingsInTx writes values through the admin settings write path
 // (the same normalization, validation, and settings lock) inside the caller's
 // transaction. Nothing is published until the caller runs publish after its

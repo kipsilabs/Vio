@@ -24,6 +24,11 @@ type AdminCustomTagsBatchResult struct {
 // PatchAdminItemsCustomTags atomically adds and/or removes normalized custom
 // tags across up to 100 movies or series inside a single curation-authorized
 // transaction.
+
+func customTagsUnsupported() error {
+	return fieldError("custom_tags", "Only movies and series have custom tags")
+}
+
 func (h *AdminHandler) PatchAdminItemsCustomTags(
 	ctx context.Context,
 	itemIDs, addRaw, removeRaw []string,

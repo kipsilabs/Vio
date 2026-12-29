@@ -27,8 +27,8 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile
       - name: Enumerate compile errors (temporary)
         run: |
-          go build ./... 2>/tmp/build-err.txt || true
-          grep -E "\.go:[0-9]+:" /tmp/build-err.txt | sort -u | head -250 || true
+          go vet ./... 2>/tmp/vet-err.txt || true
+          grep -E "\.go:[0-9]+:" /tmp/vet-err.txt | sort -u | head -300 || true
       - name: Regenerate contracts, types, bindings, timezones, and fixtures
         run: |
           go generate ./internal/settingscontract
