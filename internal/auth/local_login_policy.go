@@ -69,6 +69,13 @@ func localPasswordLoginAllowed(ctx context.Context, db rowQuerier) (bool, error)
 	return readBoolSetting(ctx, db, config.AuthLocalPasswordLoginSettingKey, true)
 }
 
+// LockServerSettingsInTransaction takes the server-settings lock in tx, so
+// a caller that must check or change settings-dependent state atomically
+// with a write serializes with settings changes.
+func LockServerSettingsInTransaction(ctx context.Context, tx pgx.Tx) error {
+	return lockServerSettings(ctx, tx)
+}
+
 // EnsureLocalPasswordLoginAllowedInTransaction serializes local account
 // creation with settings changes, so a refused signup cannot spend an invite.
 func EnsureLocalPasswordLoginAllowedInTransaction(ctx context.Context, tx pgx.Tx) error {
