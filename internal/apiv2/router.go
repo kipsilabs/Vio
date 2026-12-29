@@ -1526,6 +1526,7 @@ type SessionService interface {
 	RevokeSession(ctx context.Context, sessionID string, userID int) error
 	SetupInitialUser(ctx context.Context, in handlers.RegistrationInput) (handlers.TokenPairView, error)
 	SignupEnabled(ctx context.Context) (bool, error)
+	PasswordPolicy(ctx context.Context) (auth.PasswordPolicy, error)
 	Signup(ctx context.Context, in handlers.RegistrationInput) (handlers.TokenPairView, error)
 	// NetworkSignIn signs in the overlay peer of the request through a
 	// network identity provider.

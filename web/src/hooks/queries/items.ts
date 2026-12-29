@@ -31,7 +31,7 @@ import { apiV1, StaleApiRequestContextError } from "@/api/client";
 import { adminTaskJobFromV2 } from "@/api/v2/adminTasks";
 import { catalogItemDetailFromV2 } from "@/api/v2/catalog";
 import { watchDetailFromV2 } from "@/api/v2/watch";
-import { adminKeys, catalogKeys, episodeKeys, itemKeys, sectionKeys } from "./keys";
+import { adminKeys, catalogKeys, episodeKeys, isItemEpisodeListKey, itemKeys, requestKeys, sectionKeys } from "./keys";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import {
@@ -112,7 +112,12 @@ export function useWatchDetail(
   });
 }
 
-type RefreshMutationItem = Pick<ItemDetail, "content_id" | "type" | "series_id" | "season_number">;
+type RefreshMutationItem = Pick<
+  ItemDetail,
+  "content_id" | "type" | "series_id" | "season_number"
+> & {
+  library_id?: number;
+};
 export type RefreshItemMetadataMode = "quick" | "complete";
 
 interface RefreshItemMetadataVariables {
@@ -147,6 +152,61 @@ interface RefreshItemMetadataContext {
 
 const itemMetadataRefreshKey = ["items", "metadata-refresh"] as const;
 
+const itemMetadataRefreshKey = ["items", "metadata-refresh"] as const;
+
+/**
+ * The series' season numbers or TMDB ID changed, or are about to, so a cached
+ * Request chip could ask for another season or title: offer none until a
+ * fresh read answers.
+ */
+export function resetSeasonRequests(queryClient: QueryClient, seriesId: string) {
+  return queryClient.resetQueries({ queryKey: requestKeys.seasonStateTitle(seriesId) });
+}
+
+/** Resets the season request state of the series an item belongs to, or is. */
+function resetSeriesSeasonRequests(
+  queryClient: QueryClient,
+  item: { content_id: string; type: string; series_id?: string | null },
+) {
+  const seriesId = item.type === "series" ? item.content_id : item.series_id;
+  if (seriesId) void resetSeasonRequests(queryClient, seriesId);
+}
+
+/**
+ * A series' seasons and episodes changed: a refresh or a renumber reloads them.
+ * Their numbers and the series' TMDB ID may have changed too, so cached season
+ * request state is reset as well.
+ */
+export function invalidateSeriesEpisodes(queryClient: QueryClient, seriesId: string) {
+  return Promise.all([
+    resetSeasonRequests(queryClient, seriesId),
+    queryClient.invalidateQueries({ queryKey: episodeKeys.seasons(seriesId) }),
+    queryClient.invalidateQueries({ queryKey: episodeKeys.all }),
+    reloadItemEpisodeLists(queryClient, seriesId),
+  ]);
+}
+
+/**
+ * A season's playable and missing episodes carry the numbers a refresh or
+ * renumber changed. The carousel uses the series and season number for the
+ * playable list, but unavailable lists use season IDs that callers do not know.
+ * A first read still running started before the change, and invalidation would
+ * join it rather than read again, so it is cancelled first.
+ */
+async function reloadItemEpisodeLists(queryClient: QueryClient, seriesId: string) {
+  const filters = {
+    queryKey: catalogKeys.all,
+    predicate: (query: { queryKey: readonly unknown[] }) =>
+      isItemEpisodeListKey(query.queryKey) ||
+      (query.queryKey[1] === "series" &&
+        query.queryKey[2] === seriesId &&
+        query.queryKey[3] === "seasons"),
+  };
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
+}
+
+
 export function useRefreshItemMetadata() {
   const queryClient = useQueryClient();
   const { awaitAdminJob } = useRealtimeEventsActions();
@@ -173,6 +233,9 @@ export function useRefreshItemMetadata() {
       return { job: completed };
     },
     onSuccess: async ({ job }, { item, mode, onReplaced }, context) => {
+      // Before anything is awaited: until the series' episodes reload, a
+      // Request chip clicked meanwhile would post what the change made stale.
+      resetSeriesSeasonRequests(queryClient, item);
       const result = (job.result_payload ?? {}) as ItemRefreshJobResult;
       const refreshContentID = result.refresh_content_id;
       const detailContentID = result.detail_content_id;
@@ -629,6 +692,9 @@ export function useApplyItemMatch() {
     },
     retry: false,
     onSuccess: async (result, { item, onReplaced }) => {
+      // Before anything is awaited: until the series' episodes reload, a
+      // Request chip clicked meanwhile would post what the change made stale.
+      resetSeriesSeasonRequests(queryClient, item);
       toast.success(t("web.item.toast.matchApplied"));
       const adminLists = Promise.all([
         queryClient.invalidateQueries({ queryKey: adminKeys.staleMediaIDs() }),

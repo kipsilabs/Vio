@@ -235,6 +235,15 @@ func (h *AuthHandler) SignupEnabled(ctx context.Context) (bool, error) {
 	return enabled, nil
 }
 
+// PasswordPolicy reads the server's password policy; a handler without an
+// auth service applies the default one. v2 getPasswordPolicy calls it.
+func (h *AuthHandler) PasswordPolicy(ctx context.Context) (auth.PasswordPolicy, error) {
+	if h.service == nil {
+		return auth.DefaultPasswordPolicy(), nil
+	}
+	return h.service.PasswordPolicy(ctx)
+}
+
 // Signup creates an account from an invite code and opens its session. v1
 // POST /auth/signup and v2 signup both call it. Invite-code failures carry
 // Field so v2 can render them at the member.

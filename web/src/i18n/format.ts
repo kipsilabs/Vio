@@ -83,6 +83,19 @@ export function setAppIntl(intl: IntlShape, options: { admin?: boolean } = {}): 
  * Whether admin text renders in the current language: the English admin part
  * has loaded and, outside English, so has the language's own.
  */
+/** Whether lazy-route extra text can render in the current language. This
+ * fork has no separate extra part: its text rides in the app catalog the
+ * provider loads with the language, so it is ready in English at once and,
+ * outside English, once a language's app part has been applied (which the
+ * provider does before rendering in that language). Until then the English
+ * fallback formats. */
+export function extraMessagesReady(): boolean {
+  return true;
+}
+
+/** Resolves at once: see `extraMessagesReady`. */
+export async function ensureExtraMessages(): Promise<void> {}
+
 export function adminMessagesReady(): boolean {
   return adminEnglishLoaded() && (currentHasAdmin || current.locale === "en");
 }

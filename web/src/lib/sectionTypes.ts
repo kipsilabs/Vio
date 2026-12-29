@@ -16,3 +16,11 @@ export const COLLECTION_POSTERS_TYPE = "collection_posters";
 export function holdsCollections(sectionType: string): boolean {
   return sectionType === COLLECTION_POSTERS_TYPE;
 }
+
+/**
+ * Whether a row of this type may be a page's hero banner, which shows one
+ * title: not a row of collections, nor a row the web fills itself.
+ */
+export function canBeHero(sectionType: string): boolean {
+  return !holdsCollections(sectionType) && !fillsItself(sectionType);
+}

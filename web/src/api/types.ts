@@ -946,6 +946,27 @@ export interface FileVersion {
   trickplay_available?: boolean;
 }
 
+export interface VersionLivenessResult {
+  file_id: number;
+  available: boolean;
+  /** True when the row carries a durable failed verdict (confirmed
+   * unservable), as opposed to a merely unavailable row that may recover.
+   * Menus remove failed rows instead of offering them. Absent means not
+   * failed. */
+  failed?: boolean;
+  /** A recent probe rejected the provider's bytes as a different release than
+   *  the row declares. Advisory only: it never implies failed, and the release
+   *  stays available. Absent while no recent verdict is held. */
+  source_mismatch?: VersionSourceMismatch;
+  /** Client-specific playability from the check. Absent when the request sent
+   *  no client capability block or the pass could not finish. */
+  playability?: VersionPlayability;
+}
+
+export interface VersionLivenessResponse {
+  results: VersionLivenessResult[];
+}
+
 export interface PlaybackVariantPart {
   part_index: number;
   default_file_id?: number;
@@ -1780,6 +1801,8 @@ export interface ImportMDBListCollectionRequest {
   /** Default order viewers land on; `{}` keeps the source list's own order. */
   sort_config?: CollectionSortConfig;
 }
+
+export type ImportTMDBListCollectionRequest = ImportMDBListCollectionRequest;
 
 export interface ImportTMDBCollectionRequest {
   library_id?: number;
@@ -5165,6 +5188,32 @@ export interface AdminPlaybackActivity {
 
 // GET /admin/stats/timeseries. One point per sampled minute; minutes the
 // sampler missed are absent rather than zero, so charts draw them as gaps.
+// GET /admin/stats/top-activity. Episodes are rolled up to their series, so a
+// title's media_item_id is a series content id for TV.
+export interface AdminTopTitle {
+  media_item_id: string;
+  title: string;
+  media_type: string;
+  plays: number;
+  total_seconds: number;
+}
+
+export interface AdminTopProfile {
+  user_id: string | number; // v2 IDs are opaque strings; bridge fixtures retain numbers.
+  username: string;
+  profile_id: string;
+  profile_name: string;
+  plays: number;
+  total_seconds: number;
+}
+
+export interface AdminTopActivity {
+  days: number;
+  limit: number;
+  titles: AdminTopTitle[];
+  profiles: AdminTopProfile[];
+}
+
 export interface AdminTimeseriesPoint {
   t: string;
   streams: number;

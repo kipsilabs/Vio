@@ -17,6 +17,8 @@ export {
   codeNumber,
   createAppIntl,
   englishText,
+  ensureExtraMessages,
+  extraMessagesReady,
   exactAmount,
   messageNumberingSystem,
   numberText,

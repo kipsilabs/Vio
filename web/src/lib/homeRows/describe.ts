@@ -2,6 +2,8 @@ import { queryDefinitionFromSectionConfig, type LibraryCollection } from "@/api/
 import { serverText, t, type MessageKey } from "@/i18n";
 import { collectionKindLabel, collectionKindOf } from "@/lib/collections/types";
 import { formatDecimal } from "@/lib/numberFormat";
+import { ON_NOW_MOST_SHOWN } from "@/lib/homeRows/onNowSource";
+import { fillsItself } from "@/lib/sectionTypes";
 import { homeRowTitle } from "@/lib/sectionTitle";
 import { joinNameParts } from "@/lib/collections/nameList";
 import { rowKindLabel } from "./catalog";
@@ -507,4 +509,11 @@ export function collapsedRowText(surface: Surface, page: PageRef, pageLabel: str
         })
       : t("web.home.rows.describe.collapsedAdmin");
   return ` ${text}`;
+}
+
+/** How many cards a row of this type shows: channels for an On Now row, else titles. */
+export function rowItemCount(sectionType: string, count: number): string {
+  return fillsItself(sectionType)
+    ? channelCount(Math.min(count, ON_NOW_MOST_SHOWN))
+    : titleCount(count);
 }

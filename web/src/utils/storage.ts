@@ -112,6 +112,31 @@ const TAB_PROFILE_PREFIX = "silo-tab-profile:";
 const PROFILE_EPOCH_KEY = "silo-profile-epoch";
 const TAB_PROFILE_EPOCH_KEY = `${TAB_PROFILE_PREFIX}epoch`;
 
+// The epoch this tab's profile choice belongs to, as last synced by
+// keepProfileChoiceIn or endProfileEpoch; null until either runs, in which
+// case the tab's stamped session epoch (or the stored one) stands.
+let syncedProfileEpoch: string | null = null;
+
+/**
+ * The epoch another tab started since this tab read its profile choice, or
+ * null while this tab is on the stored one.
+ */
+export function changedProfileEpoch(): string | null {
+  const stored = currentProfileEpoch();
+  const mine = syncedProfileEpoch ?? getSession(TAB_PROFILE_EPOCH_KEY) ?? stored;
+  return mine === stored ? null : stored;
+}
+
+/**
+ * Keeps this tab's profile choice in the epoch another tab started. Only for a
+ * tab whose own sign-in is the stored one in that epoch, as after another tab
+ * ends viewing as a user: its choice is then the browser's to remember again.
+ */
+export function keepProfileChoiceIn(epoch: string): void {
+  syncedProfileEpoch = epoch;
+  setSession(TAB_PROFILE_EPOCH_KEY, epoch);
+}
+
 type ProfileScope = "shared" | "tab";
 
 function profileScope(): ProfileScope {
@@ -197,7 +222,9 @@ export function adoptTabProfileSelection(): void {
  * tab's own one, so no tab carries a profile across a sign-out or sign-in.
  */
 export function endProfileEpoch(): void {
-  setRaw(PROFILE_EPOCH_KEY, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+  const epoch = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  setRaw(PROFILE_EPOCH_KEY, epoch);
+  syncedProfileEpoch = epoch;
   for (const key of PROFILE_SELECTION_KEYS) removeRaw(key);
   clearTabProfileSelection();
 }
