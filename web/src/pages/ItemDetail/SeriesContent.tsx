@@ -113,6 +113,7 @@ export default function SeriesContent({
     : "";
 
   const firstNetwork = (item.networks ?? [])[0];
+  const seasonCount = countRegularSeasons(seasons);
   const episodeCount = seasons.reduce((sum, s) => sum + s.episode_count, 0);
   const singleSeason = seasons.length === 1 ? seasons[0] : undefined;
 

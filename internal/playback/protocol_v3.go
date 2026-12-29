@@ -214,6 +214,7 @@ const (
 	// Unknown or absent ids have no claim, so they fail closed.
 	ClaimClientManagedDVBaseLayerV3Prefix = "client_managed_dv_bl_compat_"
 
+	ClaimNativeMP4DefaultAudioV3 = "native_mp4_default_audio_v1"
 	// ClaimClientDV8BaseLayerFallbackV3 is scoped to the original_http
 	// delivery. The executor decodes a single-layer Dolby Vision Profile 8
 	// stream through an ordinary HEVC decoder and presents its

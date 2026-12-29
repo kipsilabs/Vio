@@ -1797,6 +1797,56 @@ func fixtureCases() []fixtureCase {
 			scenario: "The home page's pre-override server section baseline: opaque tokens for the server rows in libraries the profile is allowed, plus the pre-override visible server rows.",
 			method:   http.MethodGet, path: "/api/v2/profile/sections/baseline", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/ProfileSectionBaseline"},
+	)
+	cases = append(cases, adminPlaybackHistoryDetailFixtureCases()...)
+	cases = append(cases, adminInsightsFixtureCases()...)
+	cases = append(cases, fixtureCase{name: "get_app_key_capability_ok", operationID: "getAppKeyCapability",
+		scenario: "App key sign-in support before login, with the server setting on.",
+		method:   http.MethodGet, path: "/api/v2/auth/keys/capability",
+		status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control", "ETag"}, schema: "#/components/schemas/AppKeyCapability"})
+	cases = append(cases, devicePreapprovalFixtureCases()...)
+	cases = append(cases, appKeyFixtureCases()...)
+	cases = append(cases, profileSetFixtureCases()...)
+	cases = append(cases, adminAppKeyFixtureCases()...)
+	cases = append(cases, appCodeFixtureCases()...)
+	cases = append(cases, adminProfileSetEditFixtureCases()...)
+	cases = append(cases, signInLinkFixtureCases()...)
+	cases = append(cases, localPasswordOffFixtureCases()...)
+	cases = append(cases, adminSessionEgressFixtureCases()...)
+	cases = append(cases, adminMetadataItemsFixtureCases()...)
+	cases = append(cases, tvFixtureCases()...)
+	cases = append(cases, playbackOriginFixtureCases()...)
+	cases = append(cases, tvWriteFixtureCases(viewer)...)
+	cases = append(cases, adminTVFixtureCases()...)
+	cases = append(cases, adminTVAccessFixtureCases()...)
+	cases = append(cases, tvGuideChannelFixtureCases(viewer)...)
+	cases = append(cases, tvS13FixtureCases(viewer)...)
+	cases = append(cases, tvGuideBlockFixtureCases(viewer)...)
+	cases = append(cases, tvOnNowChannelFixtureCases(viewer)...)
+	cases = append(cases, adminTVBuilderFixtureCases()...)
+	cases = append(cases, tvLiveFixtureCases(viewer)...)
+	cases = append(cases, tvGroupFixtureCases(viewer)...)
+	cases = append(cases, tvSearchFixtureCases(viewer)...)
+	cases = append(cases, adminTVCollectionFollowFixtureCases()...)
+	cases = append(cases, adminTVChannelListFixtureCases()...)
+	cases = append(cases, fixtureCase{name: "get_avatar_catalog_ok", operationID: "getAvatarCatalog",
+		scenario: "The avatar picker discovers ordered presets before any profile is selected.",
+		method:   http.MethodGet, path: "/api/v2/profiles/avatar-catalog", headers: bearer(memberToken),
+		status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AvatarCatalog"})
+	cases = append(cases, adminSubtitleJobFixtureCases()...)
+	cases = append(cases, unavailableEpisodesFixtureCases()...)
+	cases = append(cases, adminInsightsProblemsPageFixtureCases()...)
+	cases = append(cases, subtitleFontFixtureCases()...)
+	cases = append(cases, fixtureCase{name: "put_passkey_approval_secondary_profile", operationID: "putPasskeyApproval",
+		scenario: "A secondary profile cannot authorize a passkey to approve new administrator devices.",
+		method:   http.MethodPut, path: "/api/v2/auth/keys/passkey-approval", body: putApprovalBody,
+		headers: with(bearer(householdToken), "X-Profile-Id", "p-kid"),
+		status:  http.StatusForbidden, assertHeaders: []string{"Content-Type"}, schema: "#/components/schemas/Problem"})
+	cases = append(cases, remotePlaybackFixtureCases()...)
+	cases = append(cases, adminDeviceAccountFixtureCases()...)
+	cases = append(cases, tvClientReadFixtureCases(viewer)...)
+	cases = append(cases, unlinkedEpisodeFileFixtureCases()...)
+	cases = append(cases,
 		fixtureCase{name: "get_wrapped_ok", operationID: "getWrapped",
 			scenario: "A profile's year of streaming and its lifetime milestones.",
 			method:   http.MethodGet, path: "/api/v2/history/wrapped?year=2026&tz=UTC", headers: viewer,

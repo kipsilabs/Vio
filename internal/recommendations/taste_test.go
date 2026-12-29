@@ -12,8 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
@@ -93,7 +95,7 @@ func TestClearTasteProfileKeepsTheRowAndDropsPersonalStatePostgres(t *testing.T)
 		{RecTypeBecauseWatched, "anchor"},
 	}
 	for _, profile := range []string{cleared, kept} {
-		if err := repo.UpsertTasteProfile(ctx, userID, profile, vec, map[string]int{"watch_high": 3}, "", started.Add(-time.Hour)); err != nil {
+		if err := repo.UpsertTasteProfile(ctx, userID, profile, vec, tasteTerms{}, map[string]int{"watch_high": 3}, "", started.Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		if err := repo.UpsertTasteClusters(ctx, userID, profile, []TasteCluster{{ClusterIdx: 0, Embedding: vec, Label: "Drama", MemberCount: 1, TotalWeight: 1}}); err != nil {
@@ -105,7 +107,7 @@ func TestClearTasteProfileKeepsTheRowAndDropsPersonalStatePostgres(t *testing.T)
 			}
 		}
 	}
-	if err := repo.UpsertTasteProfile(ctx, peerID, peer, vec, map[string]int{"watch_high": 3}, "", started); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, peerID, peer, vec, tasteTerms{}, map[string]int{"watch_high": 3}, "", started); err != nil {
 		t.Fatal(err)
 	}
 	globalType := "test_clear_global_" + uuid.NewString()
@@ -391,7 +393,7 @@ func TestRefreshWritesNoTasteRowForADeletedProfilePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.UpsertTasteProfile(ctx, userID, gone, vec, map[string]int{"rewatch": 1}, "", started); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, userID, gone, vec, tasteTerms{}, map[string]int{"rewatch": 1}, "", started); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.UpsertTasteClusters(ctx, userID, gone, []TasteCluster{{ClusterIdx: 0, Embedding: vec, Label: "Drama", MemberCount: 1, TotalWeight: 1}}); err != nil {
@@ -675,7 +677,7 @@ func TestTasteProfileSummaryGenresComeFromTheClustersPostgres(t *testing.T) {
 	repo := NewRepo(pool)
 	userID, profile := newTasteTestAccount(t, pool, "ttaste-card-")
 	taste := axisVector(1830, nil)
-	if err := repo.UpsertTasteProfile(ctx, userID, profile, taste, map[string]int{"watch_high": 25, signalCountPositiveTitles: 25}, "", time.Now()); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, userID, profile, taste, tasteTerms{}, map[string]int{"watch_high": 25, signalCountPositiveTitles: 25}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.UpsertTasteClusters(ctx, userID, profile, []TasteCluster{
@@ -744,6 +746,73 @@ func TestFirstEmbeddedTitlesSkipsTitlesWithoutAnEmbedding(t *testing.T) {
 		}
 		if ids := slices.Sorted(maps.Keys(got)); !slices.Equal(ids, tt.want) {
 			t.Errorf("firstEmbeddedTitles(limit %d) = %v, want %v", tt.limit, ids, tt.want)
+		}
+	}
+}
+
+// The taste summary names the directors of the titles the profile rated 4
+// stars or more or favorited, the most frequent first, and none it would only
+// know from titles the profile can no longer open.
+func TestTasteSummaryNamesFavoriteDirectorsPostgres(t *testing.T) {
+	pool := newEngineTestPool(t)
+	ctx := t.Context()
+	const prefix = "ttaste-directors-"
+	cleanupRecoMediaItems(t, pool, prefix)
+	userID, profile := newTasteTestAccount(t, pool, prefix)
+	library := newTestLibrary(t, pool, prefix+"library")
+	people := catalog.NewPersonRepository(pool)
+	person := func(name string) int64 {
+		t.Helper()
+		id, err := people.FindOrCreate(ctx, models.Person{Name: prefix + name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM people WHERE id = $1`, id) })
+		return id
+	}
+	often, once, disliked, actor := person("often"), person("once"), person("disliked"), person("actor")
+	for _, film := range []struct {
+		id, rating string
+		age, stars int
+		director   int64
+	}{{"a", "PG", 8, 5, often}, {"b", "PG", 8, 4, often}, {"c", "R", 17, 5, once}, {"d", "PG", 8, 1, disliked}} {
+		id := prefix + film.id
+		seedRecoMediaItem(t, pool, id, "movie", "matched")
+		if _, err := pool.Exec(ctx, `UPDATE media_items SET content_rating = $2, content_rating_age = $3 WHERE content_id = $1`, id, film.rating, film.age); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, id, library); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO item_people(id, content_id, person_id, kind)
+			SELECT (SELECT COALESCE(MAX(id), 0) FROM item_people) + ROW_NUMBER() OVER (), $1, credit.*
+			FROM (VALUES($2::bigint, $3::smallint), ($4, $5)) AS credit`,
+			id, film.director, models.PersonKindDirector, actor, models.PersonKindActor); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO user_ratings(user_id, profile_id, media_item_id, rating) VALUES($1, $2, $3, $4)`,
+			userID, profile, id, catalog.ScoreFromStars(film.stars)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewRepo(pool).UpsertTasteProfile(ctx, userID, profile, axisVector(1760, nil), tasteTerms{}, map[string]int{}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		filter catalog.AccessFilter
+		want   []string
+	}{
+		{"unrestricted", catalog.AccessFilter{}, []string{prefix + "often", prefix + "once"}},
+		{"PG ceiling", catalog.AccessFilter{MaturityLimits: access.MaturityLimits{MaxContentRating: "PG"}}, []string{prefix + "often"}},
+	} {
+		summary, err := newTasteTestEngine(pool).GetTasteProfileSummary(ctx, userID, profile, tc.filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(summary.FavoriteDirectors, tc.want) {
+			t.Fatalf("%s: favorite directors = %v, want %v", tc.name, summary.FavoriteDirectors, tc.want)
 		}
 	}
 }

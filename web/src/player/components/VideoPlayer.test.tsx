@@ -6274,6 +6274,83 @@ describe("VideoPlayer source timeline", () => {
     expect(hlsJS.constructed).not.toHaveBeenCalled();
   });
 
+  it("plays the planned track of an original when the browser picks another", async () => {
+    // WebKit lists an MP4's tracks late, with the one in the user's language on.
+    const tracks = Object.assign(new EventTarget(), {
+      length: 0,
+      0: { enabled: false },
+      1: { enabled: true },
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, "audioTracks", {
+      configurable: true,
+      value: tracks,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLMediaElement.prototype, "audioTracks");
+    });
+    const selected = { audio: { id: "file:1:audio:0", index: 0 } };
+    const { container } = renderPlayer({ plan: { ...originalPlan, selected_tracks: selected } });
+    const video = container.querySelector("video")!;
+    await waitFor(() => expect(video.src).toContain("/stream/session-1"));
+
+    tracks.length = 2;
+    tracks.dispatchEvent(new Event("addtrack"));
+
+    expect([tracks[0].enabled, tracks[1].enabled]).toEqual([true, false]);
+
+    // A choice in the browser's own controls during playback stands.
+    fireEvent.playing(video);
+    Object.assign(tracks, { 0: { enabled: false }, 1: { enabled: true } });
+    tracks.dispatchEvent(new Event("change"));
+    expect([tracks[0].enabled, tracks[1].enabled]).toEqual([false, true]);
+  });
+
+  async function seekBeforeMetadata(overrides: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
+    const rendered = renderPlayer({ plan: originalPlan, ...overrides });
+    const video = rendered.container.querySelector("video")!;
+    await waitFor(() => expect(video.src).toContain("/stream/session-1"));
+    rendered.rerenderPlayer({ plan: originalPlan, replanning: true });
+    act(() => {
+      controls.current!.onSeek(30);
+    });
+    return rendered;
+  }
+
+  it.each([
+    ["a playing stream", seekDuringReplan],
+    ["an original file whose metadata has not loaded", seekBeforeMetadata],
+  ])(
+    "after a seek on %s, starts the new stream and a queued or later quality change at it",
+    async (_, seek) => {
+      hlsJS.supported = true;
+      const onSeek = vi.fn();
+      const onQualitySelect = vi.fn();
+      const { rerenderPlayer } = await seek({ onSeek });
+      // The session moves a change queued behind the replan to the seek.
+      expect(onSeek).toHaveBeenCalledWith(30);
+      hlsJS.constructed.mockClear();
+
+      rerenderPlayer({
+        plan,
+        replanning: false,
+        planRevision: 2,
+        streamUrl: "/api/v1/stream/session-1?revision=2",
+        onQualitySelect,
+      });
+      await waitFor(() => expect(hlsJS.constructed).toHaveBeenCalledOnce());
+      expect(hlsJS.constructed).toHaveBeenCalledWith(
+        expect.objectContaining({ startPosition: 30 }),
+      );
+
+      const selectQuality = (
+        controls.current as unknown as { onQualitySelect: (id: string) => void }
+      ).onQualitySelect;
+      act(() => selectQuality("480p"));
+
+      expect(onQualitySelect).toHaveBeenCalledWith("480p", 30, undefined, expect.any(Function));
+    },
+  );
+
   it("uses hls.js for Dolby Vision in Chromium even when native HLS is advertised", async () => {
     hlsJS.supported = true;
     vi.stubGlobal("navigator", {

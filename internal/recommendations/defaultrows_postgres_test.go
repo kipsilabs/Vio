@@ -892,7 +892,7 @@ func TestCachedRowsLeaveOutASeriesRatedThroughAnEpisodePostgres(t *testing.T) {
 	}
 	other := seedTitle(t, pool, prefix+"movie", "movie", lib, "rating_imdb = 7.0")
 	repo := NewRepo(pool)
-	if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(2500, nil), map[string]int{"rated_5": 1}, "", time.Now()); err != nil {
+	if err := repo.UpsertTasteProfile(ctx, userID, profile, axisVector(2500, nil), tasteTerms{}, map[string]int{"rated_5": 1}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	expires := time.Now().Add(time.Hour).Format(time.RFC3339)

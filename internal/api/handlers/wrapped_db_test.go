@@ -18,7 +18,7 @@ import (
 
 // A stop can resolve its file on either side of a catalog move. No session
 // has reached the retained log yet when the viewer removes the source.
-func TestWrappedLateStopDB(t *testing.T) { //nolint:funlen // DB contract fixture drives a concurrent catalog move and history stop.
+func TestWrappedLateStopDB(t *testing.T) {
 	ctx, pool, userID := lifecycleTestDB(t)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -125,14 +125,13 @@ func TestWrappedLateStopDB(t *testing.T) { //nolint:funlen // DB contract fixtur
 	}
 }
 
-func TestWrappedProfileHistoryDB(t *testing.T) { //nolint:funlen,gocyclo // one migrated fixture covers every Wrapped profile visibility rule and invitation path.
+func TestWrappedProfileHistoryDB(t *testing.T) {
 	ctx := t.Context()
 	pool := insightsTestPool(t)
 	_, err := pool.Exec(ctx, `
 		CREATE TABLE user_history_hidden_items (LIKE public.user_history_hidden_items INCLUDING ALL);
 		CREATE TABLE user_history_removed_files (LIKE public.user_history_removed_files INCLUDING ALL);
 		CREATE TABLE episode_libraries (LIKE public.episode_libraries INCLUDING ALL);
-		CREATE TABLE episode_aliases (LIKE public.episode_aliases INCLUDING ALL);
 		CREATE TABLE history_import_runs (LIKE public.history_import_runs INCLUDING ALL);
 		CREATE TABLE item_people (LIKE public.item_people INCLUDING ALL);
 		CREATE TABLE people (LIKE public.people INCLUDING ALL);
@@ -307,6 +306,9 @@ func checkWrappedEpisodeLink(t *testing.T, svc *WrappedService) {
 	exec(`
 		CREATE TABLE user_watch_history (LIKE public.user_watch_history INCLUDING ALL);
 		CREATE TABLE user_watch_progress (LIKE public.user_watch_progress INCLUDING ALL);
+		CREATE TABLE ebook_reader_progress (LIKE public.ebook_reader_progress INCLUDING ALL);
+		CREATE TABLE watch_together_history (LIKE public.watch_together_history INCLUDING ALL);
+		CREATE TABLE watch_together_dismissals (LIKE public.watch_together_dismissals INCLUDING ALL);
 		INSERT INTO media_items (content_id, type, title) VALUES ('split', 'series', 'Split');
 		INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ('split', 1);
 		INSERT INTO media_files (id, content_id, media_folder_id, file_path)
@@ -341,7 +343,7 @@ func checkWrappedEpisodeLink(t *testing.T, svc *WrappedService) {
 
 // The recording crosses the spring clock change. The two full watches
 // overlap a duplicate stream and a resume, neither of which is a new watch.
-func checkWrappedHighlights(t *testing.T, svc *WrappedService) { //nolint:gocyclo // one fixture covers all highlight facts through the Wrapped query.
+func checkWrappedHighlights(t *testing.T, svc *WrappedService) {
 	t.Helper()
 	ctx := t.Context()
 	_, err := svc.Pool.Exec(ctx, `

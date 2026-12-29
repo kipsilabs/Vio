@@ -47,6 +47,11 @@ func (p *candidatePlannerV3) originalCandidate(c candidateV3) *PlannerResultV3 {
 	if !deliverySupportsPlanV3(request, DeliveryClassOriginalHTTPV3, plan) {
 		return nil
 	}
+	// A media element that decodes the video alone cannot borrow the engine's
+	// MKV demuxer or audio decoders. Use the native playback probes.
+	if webNativeOnlyVideoV3(p.source, request) && !deliverySupportsPlanV3(request, DeliveryClassProgressiveV3, plan) {
+		return nil
+	}
 	sub := f.subtitle
 	return &PlannerResultV3{Plan: &plan, PlayMethod: PlayDirect, SubtitleTrackIndex: sub.SelectedIndex, SubtitleTransportTrackIndex: sub.TransportIndex, SubtitleCodec: sub.Codec, DownloadedSubtitleID: sub.DownloadedSubtitleID}
 }

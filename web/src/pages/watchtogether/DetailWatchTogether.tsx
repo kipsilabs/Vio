@@ -13,6 +13,7 @@ import {
 import { useItemEpisodes } from "@/hooks/queries/episodes";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
 import { useT } from "@/i18n";
+import { episodeSubtitle } from "@/lib/episodeCardLabels";
 import type { ItemDetail, Season } from "@/api/types";
 import type { ActionBarWatchTogether } from "@/pages/ItemDetail/components/ActionBar";
 import { useLiveRoomPresence, type LiveRoomPresence } from "./hooks/useLiveRoomPresence";
@@ -87,7 +88,14 @@ export function useSeriesDetailWatchTogether({
       ? {
           content_id: item.play_content_id ?? nextUpEpisode.content_id,
           title: nextUpEpisode.title,
-          subtitle: `S${nextUpEpisode.season_number} E${nextUpEpisode.episode_number}`,
+          episode_number: nextUpEpisode.episode_number,
+          subtitle: episodeSubtitle(
+            item.episode_labels,
+            nextUpEpisode.air_date,
+            nextUpEpisode.season_number,
+            nextUpEpisode.episode_number,
+            nextUpEpisode.episode_number_end,
+          ),
           poster_url: item.poster_url,
           poster_thumbhash: item.poster_thumbhash,
         }
