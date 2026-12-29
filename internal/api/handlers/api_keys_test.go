@@ -216,14 +216,14 @@ func (s *personalAPIKeyStore) ListByUserAdminPage(_ context.Context, userID int,
 func TestPersonalAPIKeyServiceAccountBoundary(t *testing.T) {
 	store := new(personalAPIKeyStore)
 	handler := NewAPIKeyHandler(store)
-	if err := handler.RevokePersonalAPIKey(t.Context(), 42, 7); !errors.Is(err, auth.ErrAPIKeyNotFound) {
+	if err := handler.RevokePersonalAPIKey(t.Context(), 42, "", 7); !errors.Is(err, auth.ErrAPIKeyNotFound) {
 		t.Fatal(err)
 	}
 	if store.userID != 42 || store.keyID != 7 {
 		t.Fatal(store.userID, store.keyID)
 	}
 	after := &auth.APIKeyPageKey{ID: 9}
-	rows, more, err := handler.ListPersonalAPIKeysPage(t.Context(), 42, after, 25)
+	rows, more, err := handler.ListPersonalAPIKeysPage(t.Context(), 42, "", after, 25)
 	if err != nil || more || rows == nil || store.userID != 42 || store.after != after || store.limit != 25 {
 		t.Fatal(rows, more, err, store)
 	}
