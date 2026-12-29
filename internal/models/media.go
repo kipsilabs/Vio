@@ -138,12 +138,18 @@ type MediaFile struct {
 	EditionKey                   string
 	EditionConfidence            *float64
 	EditionSource                string
-	PresentationKind             string
-	PresentationGroupKey         string
-	PresentationPartIndex        int
-	PresentationPartTotal        int
-	MultiEpisodeStart            int
-	MultiEpisodeEnd              int
+	// ReleaseName is the file stem (basename without extension), the closest
+	// the server gets to the release's advertised name.
+	ReleaseName string
+	// ReleaseGroup is the trailing group tag on release-style names
+	// ("Movie.2023.2160p.AltMount" → "AltMount"), "" when none is present.
+	ReleaseGroup          string
+	PresentationKind      string
+	PresentationGroupKey  string
+	PresentationPartIndex int
+	PresentationPartTotal int
+	MultiEpisodeStart     int
+	MultiEpisodeEnd       int
 	// MultiplePPS is the persisted H.264 multi-PPS copy-safety verdict; nil
 	// means the file has never been successfully analyzed. It is trusted only
 	// when MultiplePPSScanSize and MultiplePPSScanMtime still match the file's
