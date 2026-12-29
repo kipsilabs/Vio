@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -227,6 +229,8 @@ var (
 	resolvedListRefreshMu  sync.Mutex
 	resolvedListRefreshing = make(map[string]struct{})
 	resolvedListGeneration atomic.Uint64
+	purgeReconcileMu       sync.Mutex
+	lastSeenPurgeRevision  atomic.Int64
 	// resolvedListCatalogRevision advances on every catalog change this node
 	// hears of, with no coalescing. An entry is served past its hard expiry
 	// only while the revision its load started under is current. It is one
@@ -252,6 +256,79 @@ var (
 		return func() { timer.Stop() }
 	}
 )
+
+// InvalidateAllResolvedListCachesForPurge is the hard invalidation for
+// destructive catalog changes (virtual-item purge). Unlike
+// InvalidateResolvedListCache it drops every cached rail immediately — no
+// debounce, no stale-while-refresh promotion — because there is no prior
+// membership worth serving: the rows are gone. Callers must invoke it only
+// after the purge transaction commits (never on dry-run or rollback).
+// Cross-instance propagation rides on the caller's event-bus publish and the
+// background revision poller; this clears the local process.
+func InvalidateAllResolvedListCachesForPurge() {
+	resolvedListInvalidationMu.Lock()
+	if resolvedListInvalidationCancel != nil {
+		resolvedListInvalidationSequence++
+		resolvedListInvalidationCancel()
+		resolvedListInvalidationCancel = nil
+	}
+	resolvedListInvalidationPending = false
+	resolvedListLastInvalidation = resolvedListNow()
+	resolvedListGeneration.Add(1)
+	resolvedListInvalidationMu.Unlock()
+
+	resolvedListCacheMu.Lock()
+	resolvedListCache = make(map[string]resolvedListEntry)
+	resolvedListLastPrune = time.Time{}
+	resolvedListCacheMu.Unlock()
+
+	editorialCandidateCacheEpoch.Add(1)
+}
+
+// ReconcilePurgeRevision records the newest observed database purge revision.
+// Any observed revision newer than the last reconciled one performs exactly
+// one hard invalidation and then records the observed revision. A negative
+// revision forces reconciliation without advancing the watermark (used when
+// an event carries no revision).
+func ReconcilePurgeRevision(observedRevision int64) (reconciled bool) {
+	purgeReconcileMu.Lock()
+	defer purgeReconcileMu.Unlock()
+	last := lastSeenPurgeRevision.Load()
+	if observedRevision < 0 {
+		InvalidateAllResolvedListCachesForPurge()
+		return true
+	}
+	if observedRevision <= last {
+		return false
+	}
+	InvalidateAllResolvedListCachesForPurge()
+	lastSeenPurgeRevision.Store(observedRevision)
+	return true
+}
+
+// StartPurgeRevisionPoller runs a background goroutine that reconciles the
+// local caches with the shared database revision. The pub/sub event is the
+// fast path; this poller is the recovery path for missed events. It polls
+// every interval until ctx is canceled.
+func StartPurgeRevisionPoller(ctx context.Context, pool *pgxpool.Pool, interval time.Duration) {
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				var revision int64
+				if err := pool.QueryRow(ctx, `SELECT revision FROM catalog_purge_revision WHERE id = 1`).Scan(&revision); err != nil {
+					slog.WarnContext(ctx, "purge revision poll failed", "error", err)
+					continue
+				}
+				ReconcilePurgeRevision(revision)
+			}
+		}
+	}()
+}
 
 // InvalidateResolvedListCache advances the cache namespace and requests an
 // immediate refresh, allowing a bounded grace period for existing membership. In-flight refreshes remain under the old
