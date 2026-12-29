@@ -267,6 +267,7 @@ type Registry struct {
 
 	mu                      sync.Mutex
 	ops                     []Declared
+	origins                 map[string]OriginDecisions
 	routes                  map[routeKey]struct{}
 	publicCapabilitySchemas map[string]bool
 
