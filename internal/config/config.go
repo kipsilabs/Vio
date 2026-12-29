@@ -16,6 +16,250 @@ import (
 const ArtworkBackendAuto = "auto"
 
 // ServerConfig holds HTTP server settings.
+// s3ConfigRaw is the raw YAML representation with duration strings.
+type s3ConfigRaw struct {
+	// Public assets
+	PublicEndpoint        string `yaml:"public_endpoint"`
+	PublicReadEndpoint    string `yaml:"public_read_endpoint"`
+	PublicRegion          string `yaml:"public_region"`
+	PublicPathStyle       bool   `yaml:"public_path_style"`
+	PublicBucket          string `yaml:"public_bucket"`
+	PublicKeyPrefix       string `yaml:"public_key_prefix"`
+	PublicAccessKey       string `yaml:"public_access_key"`
+	PublicSecretKey       string `yaml:"public_secret_key"`
+	PublicURLAuth         string `yaml:"public_url_auth"`
+	PublicTokenSecret     string `yaml:"public_token_secret"`
+	PublicTokenParam      string `yaml:"public_token_param"`
+	PublicTokenTTL        int    `yaml:"public_token_ttl"`
+	MetadataPresignExpiry string `yaml:"metadata_presign_expiry"`
+
+	// Private internal
+	PrivateEndpoint  string `yaml:"private_endpoint"`
+	PrivateRegion    string `yaml:"private_region"`
+	PrivatePathStyle bool   `yaml:"private_path_style"`
+	PrivateBucket    string `yaml:"private_bucket"`
+	PrivateKeyPrefix string `yaml:"private_key_prefix"`
+	PrivateAccessKey string `yaml:"private_access_key"`
+	PrivateSecretKey string `yaml:"private_secret_key"`
+
+	// Legacy operational aliases retained for YAML import compatibility.
+	OperationalEndpoint       string `yaml:"operational_endpoint"`
+	OperationalPublicEndpoint string `yaml:"operational_public_endpoint"`
+	OperationalRegion         string `yaml:"operational_region"`
+	OperationalPathStyle      bool   `yaml:"operational_path_style"`
+	OperationalBucket         string `yaml:"operational_bucket"`
+	OperationalKeyPrefix      string `yaml:"operational_key_prefix"`
+	OperationalAccessKey      string `yaml:"operational_access_key"`
+	OperationalSecretKey      string `yaml:"operational_secret_key"`
+	OperationalURLAuth        string `yaml:"operational_url_auth"`
+	OperationalTokenSecret    string `yaml:"operational_token_secret"`
+	OperationalTokenParam     string `yaml:"operational_token_param"`
+	OperationalTokenTTL       int    `yaml:"operational_token_ttl"`
+
+	// User DB
+	UserDBEndpoint  string `yaml:"user_db_endpoint"`
+	UserDBRegion    string `yaml:"user_db_region"`
+	UserDBPathStyle bool   `yaml:"user_db_path_style"`
+	UserDBBucket    string `yaml:"user_db_bucket"`
+	UserDBKeyPrefix string `yaml:"user_db_key_prefix"`
+	UserDBAccessKey string `yaml:"user_db_access_key"`
+	UserDBSecretKey string `yaml:"user_db_secret_key"`
+}
+
+// UserDBConfig holds per-user database pool settings.
+
+// userDBConfigRaw is the raw YAML representation with duration strings.
+type userDBConfigRaw struct {
+	Backend           string `yaml:"backend"`
+	PoolMaxOpen       int    `yaml:"pool_max_open"`
+	IdleTimeout       string `yaml:"idle_timeout"`
+	LitestreamSync    string `yaml:"litestream_sync"`
+	StaleGraceSeconds int    `yaml:"stale_grace_seconds"`
+}
+
+// ScannerConfig holds media scanner settings.
+
+// scannerConfigRaw is the raw YAML representation with duration strings.
+type scannerConfigRaw struct {
+	FileRemovalGrace       string `yaml:"file_removal_grace"`
+	Workers                int    `yaml:"workers"`
+	MaxConcurrentLibraries int    `yaml:"max_concurrent_libraries"`
+	MaxConcurrentScoped    int    `yaml:"max_concurrent_scoped"`
+	EmptyTrashAfterScan    bool   `yaml:"empty_trash_after_scan"`
+	RealtimeMonitoring     bool   `yaml:"realtime_monitoring"`
+}
+
+// MatcherConfig holds metadata matching settings.
+
+// authConfigRaw is the raw YAML representation with duration strings.
+type authConfigRaw struct {
+	JWTSecret          string `yaml:"jwt_secret"`
+	AccessTokenExpiry  string `yaml:"access_token_expiry"`
+	RefreshTokenExpiry string `yaml:"refresh_token_expiry"`
+}
+
+// AudiobookshelfCompatConfig holds the dedicated ABS-compat listener setting.
+// The listener binds its own port (ABS_PORT, default :13378, ABS's
+// conventional port) and serves the full ABS protocol — login, libraries,
+// items, sessions — without colliding with silo's SPA on the main listener.
+// An empty Listen means the listener is disabled.
+
+// jellyfinCompatConfigRaw is the raw YAML representation with duration strings.
+type jellyfinCompatConfigRaw struct {
+	Enabled               bool   `yaml:"enabled"`
+	Listen                string `yaml:"listen"`
+	PublicURL             string `yaml:"public_url"`
+	EmulatedServerVersion string `yaml:"emulated_server_version"`
+	ServerID              string `yaml:"server_id"`
+	ServerName            string `yaml:"server_name"`
+	WebEnabled            bool   `yaml:"web_enabled"`
+	WebVersion            string `yaml:"web_version"`
+	WebDir                string `yaml:"web_dir"`
+	WebInstallDir         string `yaml:"web_install_dir"`
+	SessionTTL            string `yaml:"session_ttl"`
+	PlaybackSessionTTL    string `yaml:"playback_session_ttl"`
+	// AddressStreamGrantEnabled is imported only when the file sets it, so
+	// an absent key leaves the server default in force.
+	AddressStreamGrantEnabled *bool `yaml:"address_stream_grant_enabled"`
+}
+
+// RecommendationsConfig holds AI recommendation engine settings.
+
+// configRaw is used for initial YAML unmarshaling with string durations.
+type configRaw struct {
+	Server         ServerConfig            `yaml:"server"`
+	Database       DatabaseConfig          `yaml:"database"`
+	S3             s3ConfigRaw             `yaml:"s3"`
+	UserDB         userDBConfigRaw         `yaml:"user_db"`
+	Scanner        scannerConfigRaw        `yaml:"scanner"`
+	Artwork        ArtworkConfig           `yaml:"artwork"`
+	Matcher        MatcherConfig           `yaml:"matcher"`
+	Playback       PlaybackConfig          `yaml:"playback"`
+	Redis          RedisConfig             `yaml:"redis"`
+	RateLimit      RateLimitConfig         `yaml:"rate_limiting"`
+	Auth           authConfigRaw           `yaml:"auth"`
+	JellyfinCompat jellyfinCompatConfigRaw `yaml:"jellyfin_compat"`
+}
+
+var validModes = map[string]bool{
+	"integrated": true,
+	"api":        true,
+	"proxy":      true,
+	"transcode":  true,
+	"frontend":   true,
+}
+
+// dayRegexp matches duration strings with "d" suffix (e.g., "30d").
+var dayRegexp = regexp.MustCompile(`^(\d+)d$`)
+
+var defaultJellyfinCompatServerID = uuid.NewSHA1(
+	uuid.NameSpaceURL,
+	[]byte("https://silo.local/jellycompat"),
+).String()
+
+const playbackTranscodeDirSettingKey = "playback.transcode_dir"
+const downloadArtifactDirSettingKey = "download.artifact_dir"
+
+// Prepared-download retention settings.
+const (
+	DownloadArtifactCacheHoursSettingKey      = "download.artifact_cache_hours"
+	DownloadArtifactDiskCeilingSettingKey     = "download.artifact_disk_ceiling_percent"
+	DefaultDownloadArtifactCacheHours         = 72
+	MaxDownloadArtifactCacheHours             = 720
+	DefaultDownloadArtifactDiskCeilingPercent = 85
+	// The ceiling stays at or below the 95% scratch fill at which a node stops
+	// taking playback sessions, so prepared files alone never trip it.
+	MinDownloadArtifactDiskCeilingPercent = 50
+	MaxDownloadArtifactDiskCeilingPercent = 95
+)
+
+// DefaultTranscodeDir is the fallback playback.transcode_dir; download
+// artifacts default to a sibling directory (see EffectiveDownloadArtifactDir).
+const DefaultTranscodeDir = "/tmp/silo-transcode"
+
+// EffectiveDownloadArtifactDir resolves the shared prepared-download artifact
+// root. Keeping this path rule in config lets API and transcode-node processes
+// independently derive the same destination from the same live settings.
+
+// setDefaults returns a configRaw with all default values populated.
+func setDefaults() *configRaw {
+	return &configRaw{
+		Server: ServerConfig{
+			Listen:    ":8080",
+			Mode:      "integrated",
+			LogLevel:  "info",
+			LogFormat: "text",
+		},
+		Database: DatabaseConfig{
+			MaxConnections: 20,
+		},
+		S3: s3ConfigRaw{
+			PublicPathStyle:       true,
+			PrivatePathStyle:      true,
+			OperationalPathStyle:  true,
+			UserDBPathStyle:       true,
+			MetadataPresignExpiry: "4h",
+		},
+		UserDB: userDBConfigRaw{
+			Backend:           "postgres",
+			PoolMaxOpen:       500,
+			IdleTimeout:       "12h",
+			LitestreamSync:    "1s",
+			StaleGraceSeconds: 120,
+		},
+		Scanner: scannerConfigRaw{
+			Workers:                8,
+			MaxConcurrentLibraries: 1,
+			MaxConcurrentScoped:    2,
+			RealtimeMonitoring:     true,
+		},
+		Artwork: ArtworkConfig{StorageBackend: artworkBackendAuto, LocalPath: "/var/lib/silo/artwork"},
+		Matcher: MatcherConfig{
+			Workers:                 8,
+			BatchSize:               500,
+			EnableTVSeriesRootQueue: true,
+		},
+		Playback: PlaybackConfig{
+			FFmpegPath:                   "",
+			TranscodeDir:                 DefaultTranscodeDir,
+			SegmentRetentionSeconds:      600,
+			HWAccel:                      "auto",
+			SoftwareFallback:             "allow",
+			MaxVirtualFailoverAttempts:   5,
+			ChapterThumbnailWorkers:      1,
+			ChapterThumbnailExecution:    "local",
+			ChapterThumbnailNodeCapacity: 1,
+			SubtitleSyncNodeCapacity:     1,
+			TrickplayNodeCapacity:        1,
+			TranscodeEnabled:             true,
+		},
+		RateLimit: RateLimitConfig{
+			Enabled: true,
+			Backend: "memory",
+		},
+		Auth: authConfigRaw{
+			AccessTokenExpiry:  "8h",
+			RefreshTokenExpiry: "30d",
+		},
+		JellyfinCompat: jellyfinCompatConfigRaw{
+			Enabled:               false,
+			Listen:                ":8097",
+			PublicURL:             "http://127.0.0.1:8097",
+			EmulatedServerVersion: DefaultJellyfinCompatEmulatedServerVersion,
+			ServerID:              defaultJellyfinCompatServerID,
+			ServerName:            "Vio",
+			WebEnabled:            true,
+			WebVersion:            DefaultJellyfinWebVersion,
+			WebDir:                DefaultJellyfinWebDir,
+			WebInstallDir:         DefaultJellyfinWebInstallDir,
+			SessionTTL:            "87600h",
+			PlaybackSessionTTL:    defaultJellyfinCompatPlaybackSessionTTL,
+		},
+	}
+}
+
+// Validate checks that all required fields are set and values are valid.
+
 type ServerConfig struct {
 	Listen    string
 	Mode      string

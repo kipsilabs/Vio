@@ -69,6 +69,7 @@ type MediaFile struct {
 	SeasonNumber                 int    // parsed from filename (nullable)
 	EpisodeNumber                int    // parsed from filename (nullable)
 	MediaFolderID                int
+	VirtualOwnerInstallationID   int // owner for zero-storage virtual files; zero for local files
 	CanonicalRootPath            string
 	ObservedRootPath             string
 	ContentGroupKey              string
@@ -166,6 +167,7 @@ type MediaFile struct {
 	// shows them for a manual retry.
 	FailedAt            *time.Time
 	ProviderReleaseName string     `json:"-"`
+	ProviderReleaseSize int64      `json:"-"`
 	ProbeFailedAt       *time.Time // last local ffprobe rejected the file; cleared by a successful probe (see ProbeRejected)
 	MatchAttemptedAt    *time.Time
 	MissingSince        *time.Time

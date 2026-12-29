@@ -307,6 +307,28 @@ func VideoSampleEntryForDVCopy(dvProfile int) string {
 	return ""
 }
 
+// TranscodePresetSpeed prioritizes throughput, concurrency, and fast startup.
+const TranscodePresetSpeed = "speed"
+
+// TranscodePresetBalanced is the default speed/quality tier.
+const TranscodePresetBalanced = "balanced"
+
+// TranscodePresetQuality prioritizes visual fidelity at higher compute cost.
+const TranscodePresetQuality = "quality"
+
+// NormalizeTranscodePreset canonicalizes a configured or recipe transcode
+// preset, defaulting empty or unrecognized values to TranscodePresetBalanced.
+func NormalizeTranscodePreset(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TranscodePresetSpeed:
+		return TranscodePresetSpeed
+	case TranscodePresetQuality:
+		return TranscodePresetQuality
+	default:
+		return TranscodePresetBalanced
+	}
+}
+
 const (
 	transcodeCodecH264       = "h264"
 	transcodeCodecHEVC       = "hevc"
