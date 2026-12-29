@@ -590,7 +590,10 @@ type Dependencies struct {
 	PasswordResets    PasswordResetService
 	SignInLinks       SignInLinkService
 	// ProfileSet applies and reads profile sets; nil reports the capability not_configured.
-	ProfileSet                         ProfileSetService
+	ProfileSet ProfileSetService
+	// ProfileSetEdits lists and clears the edits made on this server to an
+	// account's profiles from a set; nil reports the capability not_configured.
+	ProfileSetEdits                    ProfileSetEditsService
 	AdminSubtitleProviderConfiguration AdminSubtitleProviderConfigurationService
 	// PersonalCollections manages a profile's own collections and groups
 	// (*handlers.CollectionHandler).
