@@ -1788,6 +1788,10 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminDashboardLayoutFixtureCases()...)
 	cases = append(cases, catalogItemCollectionsFixtureCases()...)
 	cases = append(cases, directConnectionsFixtureCases()...)
+	cases = append(cases, fixtureCase{name: "get_password_policy_ok", operationID: "getPasswordPolicy",
+		scenario: "The rules a new password must meet, before login: setup, signup and a password reset read them.",
+		method:   http.MethodGet, path: "/api/v2/auth/password-policy",
+		status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/PasswordPolicy"})
 	cases = append(cases,
 		fixtureCase{name: "get_admin_plugin_capabilities_ok", operationID: "getAdminPluginCapabilities",
 			scenario: "An administrator discovers deployment-managed plugin settings.",
@@ -2445,7 +2449,9 @@ func generateFixtures(t *testing.T) map[string][]byte {
 		}
 		// Absolute discovery URLs and origins in published fixtures use a
 		// reserved test host.
-		if p := r.URL.Path; p == Prefix+"/playback/capabilities" || p == Prefix+"/system/info" {
+		if p := r.URL.Path; p == Prefix+"/playback/capabilities" || p == Prefix+"/system/info" ||
+			p == Prefix+"/invitations/app-code" || p == Prefix+"/auth/app-codes" ||
+			p == Prefix+"/auth/sign-in-links/redeem" || p == Prefix+"/admin/users/2/sign-in-links" {
 			r.Host = "api.example.test"
 		}
 		for k, v := range c.headers {
