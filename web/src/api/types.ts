@@ -2516,7 +2516,13 @@ export interface AutoscanEvent {
   changes_truncated: boolean;
 }
 
-export type AutoscanScanStatus = "accepted" | "running" | "completed" | "failed" | "cancelled" | "canceled";
+export type AutoscanScanStatus =
+  | "accepted"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "canceled";
 
 export interface AutoscanScan {
   id: string;

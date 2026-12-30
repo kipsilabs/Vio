@@ -31,7 +31,9 @@ export function SettingRow({
             {label}
           </h3>
           {value ? (
-            <div className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug">{value}</div>
+            <div className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug">
+              {value}
+            </div>
           ) : null}
         </div>
         {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}

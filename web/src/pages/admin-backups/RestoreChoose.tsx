@@ -716,7 +716,10 @@ export function RestoreChoose({
             still trims the notice by a fraction of a pixel, enough to scroll. */}
         <div className="overlay-scroll space-y-4 lg:-mx-1 lg:-mt-1 lg:mb-0 lg:min-h-0 lg:shrink-[100000] lg:overflow-y-auto lg:[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1rem),transparent)] lg:px-1 lg:pt-1 lg:pb-4">
           <SectionIndex sections={set.sections} selection={selection} variant="list" />
-          <h2 id="restore-summary-heading" className="text-[0.9375rem] font-semibold tracking-tight">
+          <h2
+            id="restore-summary-heading"
+            className="text-[0.9375rem] font-semibold tracking-tight"
+          >
             {t("web.admin.backups.restore.choose.summaryHeading")}
           </h2>
           {plan.length === 0 ? (

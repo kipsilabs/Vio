@@ -583,7 +583,9 @@ function PollEventInspectorBody({
                           </div>
                         ) : null}
                       </div>
-                      <span className="text-muted-foreground font-mono text-[0.6875rem]">{run.id}</span>
+                      <span className="text-muted-foreground font-mono text-[0.6875rem]">
+                        {run.id}
+                      </span>
                     </div>
                   </div>
                 ))}

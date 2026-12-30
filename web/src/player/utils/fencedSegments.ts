@@ -13,7 +13,9 @@ import type {
 import { generationTokenFromSegmentUrl } from "./fencedPlaylist";
 
 /** hls.js types the callbacks' network details exactly; derived so no extra export is assumed. */
-type NullableNetworkDetails = Parameters<NonNullable<LoaderCallbacks<LoaderContext>["onSuccess"]>>[3];
+type NullableNetworkDetails = Parameters<
+  NonNullable<LoaderCallbacks<LoaderContext>["onSuccess"]>
+>[3];
 
 import { STALE_GENERATION_STATUS } from "./startupGuard";
 
@@ -255,7 +257,11 @@ export function createFencedFragmentLoader(
           this.currentContext = null;
           callbacks.onError(error, errorContext as FragmentLoaderContext, networkDetails, stats);
         },
-        onTimeout: (stats: LoaderStats, timeoutContext: LoaderContext, networkDetails: NullableNetworkDetails) => {
+        onTimeout: (
+          stats: LoaderStats,
+          timeoutContext: LoaderContext,
+          networkDetails: NullableNetworkDetails,
+        ) => {
           this.release(active);
           this.currentContext = null;
           callbacks.onTimeout(stats, timeoutContext as FragmentLoaderContext, networkDetails);

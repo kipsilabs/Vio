@@ -140,7 +140,9 @@ export function ViewerPreview({
           </Fragment>
         );
       })}
-      <p className="text-muted-foreground m-0 text-[0.75rem] leading-normal">{viewerPreviewNote()}</p>
+      <p className="text-muted-foreground m-0 text-[0.75rem] leading-normal">
+        {viewerPreviewNote()}
+      </p>
     </aside>
   );
 }

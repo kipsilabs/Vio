@@ -91,7 +91,10 @@ export function FilterChips<T extends string>({
             {chip.label}
             {chip.count !== undefined ? (
               <span
-                className={cn("text-[0.6875rem] tabular-nums", !selected && "text-muted-foreground")}
+                className={cn(
+                  "text-[0.6875rem] tabular-nums",
+                  !selected && "text-muted-foreground",
+                )}
               >
                 {chip.count}
               </span>

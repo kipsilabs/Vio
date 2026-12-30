@@ -100,7 +100,9 @@ function KindPicker({
   return (
     <div className="grid content-start gap-6 overflow-y-auto px-5 pt-[18px] pb-6 sm:px-7">
       <section className="grid gap-3">
-        <h3 className="text-[0.8125rem] font-semibold">{t("web.admin.requests.rowDialog.newRow")}</h3>
+        <h3 className="text-[0.8125rem] font-semibold">
+          {t("web.admin.requests.rowDialog.newRow")}
+        </h3>
         <div className={grid}>
           {NEW_ROW_TYPES.map((type) => (
             <KindCard

@@ -55,7 +55,9 @@ export function DetailPanel({
         {badge}
       </div>
       {description ? (
-        <div className="text-muted-foreground mt-1 max-w-prose text-[0.84375rem]">{description}</div>
+        <div className="text-muted-foreground mt-1 max-w-prose text-[0.84375rem]">
+          {description}
+        </div>
       ) : null}
       {children ? <div className="mt-4">{children}</div> : null}
     </section>
@@ -113,7 +115,10 @@ export function PluginSettingsPanels({
             description={schema.description}
             badge={
               missingKeys.has(schema.key) ? (
-                <Badge variant="outline" className="border-warning/40 text-warning text-[0.6875rem]">
+                <Badge
+                  variant="outline"
+                  className="border-warning/40 text-warning text-[0.6875rem]"
+                >
                   {t("web.admin.plugins.settings.required")}
                 </Badge>
               ) : null
@@ -163,7 +168,9 @@ export function PluginSettingsPanels({
                   <div className="min-w-0">
                     <p className="text-sm font-medium">{label}</p>
                     {capability.description ? (
-                      <p className="text-muted-foreground text-[0.8125rem]">{capability.description}</p>
+                      <p className="text-muted-foreground text-[0.8125rem]">
+                        {capability.description}
+                      </p>
                     ) : null}
                     {binding?.callback_pending ? (
                       <p className="text-muted-foreground text-xs">
@@ -217,7 +224,9 @@ export function PluginSettingsPanels({
                   <div className="min-w-0 space-y-0.5">
                     <p className="text-sm font-medium">{label}</p>
                     {capability.description ? (
-                      <p className="text-muted-foreground text-[0.8125rem]">{capability.description}</p>
+                      <p className="text-muted-foreground text-[0.8125rem]">
+                        {capability.description}
+                      </p>
                     ) : null}
                     <p className="text-muted-foreground text-[0.8125rem]">
                       {t("web.admin.plugins.settings.defaultSchedule", {

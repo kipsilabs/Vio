@@ -72,7 +72,10 @@ export function AdminNextUpDefaultsCard() {
           <label htmlFor={nextUpId} className="text-sm font-semibold">
             {t("settingsManifest.ui.next_up_mode.label")}
           </label>
-          <p id={`${nextUpId}-help`} className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+          <p
+            id={`${nextUpId}-help`}
+            className="text-muted-foreground text-[0.8125rem] leading-relaxed"
+          >
             {t("settingsManifest.ui.next_up_mode.description")}
           </p>
         </div>

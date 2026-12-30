@@ -172,7 +172,9 @@ export function ListRow({
               </span>
               {tags}
             </div>
-            <p className="text-muted-foreground mt-1 truncate text-[0.8125rem] leading-[1.45]">{meta}</p>
+            <p className="text-muted-foreground mt-1 truncate text-[0.8125rem] leading-[1.45]">
+              {meta}
+            </p>
           </>
         )}
       </div>

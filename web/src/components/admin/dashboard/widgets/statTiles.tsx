@@ -49,7 +49,9 @@ function StatTile({
     // loading skeleton has always reserved.
     <div className="surface-panel flex h-full flex-col justify-center overflow-hidden rounded-2xl border-0 p-4 transition-colors duration-150">
       <div className="mb-1.5 flex items-center justify-between">
-        <div className="text-muted-foreground text-[0.6875rem] leading-none font-medium">{label}</div>
+        <div className="text-muted-foreground text-[0.6875rem] leading-none font-medium">
+          {label}
+        </div>
         <div className="text-muted-foreground">{icon}</div>
       </div>
       {error ? (

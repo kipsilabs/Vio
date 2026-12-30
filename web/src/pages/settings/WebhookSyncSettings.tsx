@@ -272,7 +272,10 @@ function EventMatrix({ sections }: { sections: EventMatrixSection[] }) {
           </p>
           <ul className="space-y-1">
             {section.items.map((item) => (
-              <li key={item.event} className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+              <li
+                key={item.event}
+                className="text-muted-foreground text-[0.8125rem] leading-relaxed"
+              >
                 {t("web.settings.webhooks.setup.eventLine", {
                   event: t(item.event),
                   note: t(item.note),

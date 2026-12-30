@@ -739,7 +739,6 @@ function WatchedQuickActionButton({
   );
 }
 
-
 /** What the status dialog stands in for: the item fetch or the dialog's own chunk. */
 type MetadataActionPending = "details" | "dialog";
 

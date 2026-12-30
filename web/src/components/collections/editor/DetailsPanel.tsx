@@ -124,7 +124,11 @@ export function DetailsPanel({
           </p>
         ) : null}
         {nameNote ? (
-          <p id={`${id}-name-note`} role="status" className="text-muted-foreground text-[0.78125rem]">
+          <p
+            id={`${id}-name-note`}
+            role="status"
+            className="text-muted-foreground text-[0.78125rem]"
+          >
             {nameNote}
           </p>
         ) : null}

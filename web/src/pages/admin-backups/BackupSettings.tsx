@@ -186,7 +186,10 @@ function DestinationOption({
           <Label htmlFor={id} className="text-sm font-medium">
             {label}
           </Label>
-          <p id={descriptionId} className="text-muted-foreground mt-1 text-[0.8125rem] leading-relaxed">
+          <p
+            id={descriptionId}
+            className="text-muted-foreground mt-1 text-[0.8125rem] leading-relaxed"
+          >
             {description}
           </p>
         </div>

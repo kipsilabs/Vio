@@ -62,7 +62,9 @@ export function FranchiseIdField({
       </div>
       <p
         id={`${id}-note`}
-        className={invalid ? "text-destructive text-[0.8125rem]" : "text-muted-foreground text-[0.8125rem]"}
+        className={
+          invalid ? "text-destructive text-[0.8125rem]" : "text-muted-foreground text-[0.8125rem]"
+        }
       >
         {note}
       </p>

@@ -4,7 +4,11 @@ import {
 } from "@/api/v2/watchTogetherSourceFallback";
 import { useOptionalAuth } from "@/hooks/useAuth";
 import { useT } from "@/i18n";
-import { mintRoomSocketTicket, roomSocketURL, writePickerVisibility } from "@/api/v2/watchTogetherSocket";
+import {
+  mintRoomSocketTicket,
+  roomSocketURL,
+  writePickerVisibility,
+} from "@/api/v2/watchTogetherSocket";
 import type { SuggestionCreationDraft } from "@/api/v2/watchTogetherSuggestionCreate";
 import { V2ProblemError } from "@/api/v2/request";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -829,14 +833,11 @@ export function useWatchTogetherRoomConnection({
 
   const setPickerHidden = useCallback<
     NonNullable<WatchTogetherRoomConnectionResult["setPickerHidden"]>
-  >(
-    async (type, id, hidden) => {
-      const socket = socketRef.current;
-      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      return writePickerVisibility(socket, type, id, hidden);
-    },
-    [],
-  );
+  >(async (type, id, hidden) => {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    return writePickerVisibility(socket, type, id, hidden);
+  }, []);
 
   return {
     setPickerHidden,

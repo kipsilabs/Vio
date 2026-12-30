@@ -85,7 +85,9 @@ export function SettingsSidebar({
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           {backLabel}
         </ViewTransitionLink>
-        <p className="px-2 text-[1.375rem] leading-tight font-extrabold tracking-[-0.03em]">{title}</p>
+        <p className="px-2 text-[1.375rem] leading-tight font-extrabold tracking-[-0.03em]">
+          {title}
+        </p>
         {scope}
         <SettingsSearchInput
           value={search}

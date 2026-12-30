@@ -57,7 +57,9 @@ export function ShowsSummary({
         ) : null}
       </div>
       {origin === "server" && !onChange ? (
-        <p className="text-muted-foreground text-[0.8125rem]">{t("web.home.addRow.shows.serverNote")}</p>
+        <p className="text-muted-foreground text-[0.8125rem]">
+          {t("web.home.addRow.shows.serverNote")}
+        </p>
       ) : null}
     </div>
   );

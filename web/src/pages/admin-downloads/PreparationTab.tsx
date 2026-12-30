@@ -515,7 +515,9 @@ function PreparationRow({
   const titleBlock = (
     <>
       {/* Underlines only the title when the row links to its item. */}
-      <div className="truncate text-[0.8125rem] font-medium group-hover/item:underline">{title}</div>
+      <div className="truncate text-[0.8125rem] font-medium group-hover/item:underline">
+        {title}
+      </div>
       <div className="text-muted-foreground truncate text-[0.625rem]">{subtitle}</div>
       <div className="text-muted-foreground truncate text-[0.625rem]">
         {formatPreparationSource(prep)}
@@ -902,7 +904,9 @@ function Requesters({ prep }: { prep: AdminDownloadPreparation }) {
   const t = useT();
   const [first, ...rest] = prep.requesters;
   if (!first) {
-    return <span className="text-muted-foreground text-[0.6875rem]">{t(`${K}.requesters.none`)}</span>;
+    return (
+      <span className="text-muted-foreground text-[0.6875rem]">{t(`${K}.requesters.none`)}</span>
+    );
   }
   return (
     <div className="min-w-0 text-[0.75rem]">

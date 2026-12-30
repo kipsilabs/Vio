@@ -31,7 +31,15 @@ import { apiV1, StaleApiRequestContextError } from "@/api/client";
 import { adminTaskJobFromV2 } from "@/api/v2/adminTasks";
 import { catalogItemDetailFromV2 } from "@/api/v2/catalog";
 import { watchDetailFromV2 } from "@/api/v2/watch";
-import { adminKeys, catalogKeys, episodeKeys, isItemEpisodeListKey, itemKeys, requestKeys, sectionKeys } from "./keys";
+import {
+  adminKeys,
+  catalogKeys,
+  episodeKeys,
+  isItemEpisodeListKey,
+  itemKeys,
+  requestKeys,
+  sectionKeys,
+} from "./keys";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import {
@@ -203,7 +211,6 @@ async function reloadItemEpisodeLists(queryClient: QueryClient, seriesId: string
   await queryClient.cancelQueries(filters);
   await queryClient.invalidateQueries(filters);
 }
-
 
 export function useRefreshItemMetadata() {
   const queryClient = useQueryClient();

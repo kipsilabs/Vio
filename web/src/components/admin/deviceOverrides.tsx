@@ -552,7 +552,9 @@ function buildRenderedRows(
   if (!showAllSettings || !device) return overridden;
 
   const seen = new Set(overridden.map((r) => r.setting.key));
-  const offered = new Set<string>(deviceSettingKeysForPlatform(device.devicePlatform, manifestRevision));
+  const offered = new Set<string>(
+    deviceSettingKeysForPlatform(device.devicePlatform, manifestRevision),
+  );
   const profileAllEntries = storedSettings.filter(
     (entry) => entry.profile_id === profile.profileId,
   );

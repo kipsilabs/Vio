@@ -566,7 +566,9 @@ function NodeUnit({
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h3 className="text-[0.9375rem] leading-tight font-semibold tracking-tight">{node.name}</h3>
+            <h3 className="text-[0.9375rem] leading-tight font-semibold tracking-tight">
+              {node.name}
+            </h3>
             <span className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"

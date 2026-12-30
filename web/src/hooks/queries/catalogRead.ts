@@ -427,4 +427,3 @@ export function useUnavailableEpisodesAvailable(enabled: boolean): boolean {
   // have changed since, so a failed read counts as no.
   return enabled && !capability.isError && capability.data === true;
 }
-

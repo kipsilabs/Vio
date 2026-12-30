@@ -32,7 +32,10 @@ export function ToggleRow({
           <label htmlFor={id} className="text-[0.90625rem] font-semibold">
             {label}
           </label>
-          <p id={`${id}-help`} className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug">
+          <p
+            id={`${id}-help`}
+            className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug"
+          >
             {help}
           </p>
         </div>

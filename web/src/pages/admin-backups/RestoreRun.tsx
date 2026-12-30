@@ -392,7 +392,9 @@ export function RestoreRun({
           </p>
         ) : null}
         {ending ? <SettingFieldStatus tone="warn">{ending}</SettingFieldStatus> : null}
-        {detail ? <p className="text-muted-foreground text-[0.8125rem] break-words">{detail}</p> : null}
+        {detail ? (
+          <p className="text-muted-foreground text-[0.8125rem] break-words">{detail}</p>
+        ) : null}
       </div>
 
       <ReportList label={t("web.admin.backups.restore.run.report")} items={items} />

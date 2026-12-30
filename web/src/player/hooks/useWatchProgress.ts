@@ -110,7 +110,10 @@ export function useWatchProgress(
   }, [getProgressSnapshot, sessionId, videoRef]);
 
   const reportProgress = useCallback(
-    async (options?: { keepalive?: boolean; isPaused?: boolean }): Promise<AcceptedProgressReport | null> => {
+    async (options?: {
+      keepalive?: boolean;
+      isPaused?: boolean;
+    }): Promise<AcceptedProgressReport | null> => {
       if (!sessionId) return null;
 
       const snapshot = getProgressSnapshot();

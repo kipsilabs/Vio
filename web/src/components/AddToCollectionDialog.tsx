@@ -391,7 +391,10 @@ function CollectionChoice({
           <span dir="auto" className="block w-fit max-w-full truncate text-sm font-semibold">
             {collection.name}
           </span>
-          <span id={metaId} className="text-muted-foreground flex items-center gap-2 text-[0.78125rem]">
+          <span
+            id={metaId}
+            className="text-muted-foreground flex items-center gap-2 text-[0.78125rem]"
+          >
             <span className="truncate">{manualTitleCount(collection.item_count ?? 0)}</span>
             {collection.is_shared ? (
               <span className="bg-info/10 text-info ring-info/30 inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-[0.6875rem] font-semibold ring-1 ring-inset">

@@ -249,7 +249,9 @@ export default function Collections() {
             onChange={changeShow}
           />
         ) : null}
-        {emptyMessage ? <p className="text-muted-foreground text-[0.8125rem]">{emptyMessage}</p> : null}
+        {emptyMessage ? (
+          <p className="text-muted-foreground text-[0.8125rem]">{emptyMessage}</p>
+        ) : null}
         {/* The personal cards' place while they load; the server's don't wait for them. */}
         {personalLoading ? <PosterGridSkeleton /> : null}
         <Wall

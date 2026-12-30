@@ -137,7 +137,17 @@ export default function EditMetadataDialog(props: EditMetadataDialogProps) {
   return <EditMetadataForm key={`${props.item.content_id}:${opening.count}`} {...props} />;
 }
 
-function EditMetadataForm({ libraryId, item, open, onOpenChange, inline = false, flush = false, hideImages = false, sectionRequest, banner }: EditMetadataDialogProps) {
+function EditMetadataForm({
+  libraryId,
+  item,
+  open,
+  onOpenChange,
+  inline = false,
+  flush = false,
+  hideImages = false,
+  sectionRequest,
+  banner,
+}: EditMetadataDialogProps) {
   const t = useT();
   const [activeSection, setActiveSection] = useState<Section>(sectionRequest?.section ?? "general");
   // A new request switches sections without a remount, which would drop edits.

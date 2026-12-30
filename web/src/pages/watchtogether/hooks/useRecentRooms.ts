@@ -159,7 +159,6 @@ export function leaveRecentRoom(room: RecentRoomIdentity) {
   );
 }
 
-
 /** Playing a long movie outlives the recent-room window. Refresh only this
  * connection's existing entry, never a room left or replaced in another tab. */
 export function usePlayingRoomActivity(roomId?: string | null, token?: string | null) {

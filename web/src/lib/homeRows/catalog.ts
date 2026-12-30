@@ -411,7 +411,6 @@ export const ON_NOW_KIND: RecipeDefinition = {
   admin_only: false,
 };
 
-
 /** The catalog with the On Now kind among its hand-picked kinds. */
 export function withOnNowKind(
   catalog: RecipeCatalogResponse | undefined,

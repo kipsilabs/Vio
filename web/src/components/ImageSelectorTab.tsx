@@ -69,7 +69,14 @@ interface ImageSelectorTabProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-export default function ImageSelectorTab({ item, enabled, inline = false, controlledTab, onDirtyChange, onImageApplied }: ImageSelectorTabProps) {
+export default function ImageSelectorTab({
+  item,
+  enabled,
+  inline = false,
+  controlledTab,
+  onDirtyChange,
+  onImageApplied,
+}: ImageSelectorTabProps) {
   const t = useT();
   const availableTabs = item.type === "season" ? SEASON_TABS : IMAGE_TABS;
   const [ownTab, setOwnTab] = useState<ImageTab>(controlledTab ?? "poster");

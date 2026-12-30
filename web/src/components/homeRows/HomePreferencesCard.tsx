@@ -90,7 +90,10 @@ export function HomePreferencesCard({
           <label htmlFor={nextUpId} className="text-sm font-semibold">
             {t("web.home.preferences.nextUpLabel")}
           </label>
-          <p id={`${nextUpId}-help`} className="text-muted-foreground text-[0.8125rem] leading-relaxed">
+          <p
+            id={`${nextUpId}-help`}
+            className="text-muted-foreground text-[0.8125rem] leading-relaxed"
+          >
             {t("web.home.preferences.nextUpHelp")}
           </p>
           {loaded && !nextUpChosen ? (
