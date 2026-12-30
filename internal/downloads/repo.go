@@ -130,7 +130,7 @@ const (
 // account's concurrent limit: an entry whose file is being prepared, and an
 // account-level row that waits to be sent. A file that is being sent counts as
 // a transfer (download_transfers), whatever its row says.
-const concurrentSlotPredicate = `(status = 'preparing' OR ` + awaitsSendingPredicate + `)`
+const concurrentSlotPredicate = `(status = 'preparing' OR ` + awaitsSendingPredicate + ` OR (device_id IS NULL AND status = 'downloading' AND updated_at >= now() - interval '5 minutes'))`
 
 // awaitsSendingPredicate matches the rows of those that hold a place among the
 // files being sent. A file being prepared holds none there: otherwise files

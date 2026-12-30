@@ -4801,6 +4801,9 @@ func useBaseMiddleware(r chi.Router, deps Dependencies) {
 	if deps.ActivityLogWriter != nil {
 		r.Use(activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub))
 	}
+
+	// Before auth, which names the account whose edits the request records.
+	r.Use(profileedits.Middleware(deps.ProfileEditsWaker))
 }
 
 // nativeCompressibleTypes adds the subtitle formats the API sends to the
