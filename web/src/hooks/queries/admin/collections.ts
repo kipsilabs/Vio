@@ -31,7 +31,7 @@ import { SERVER_SCOPE } from "@/lib/collections/scope";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
-import { isTerminalItemDetailNotFound } from "../mediaSurfaceRefresh";
+import { isTerminalItemDetailNotFound } from "../mediaSurfaceErrors";
 import { runBulkDelete, type BulkDeleteProgress } from "../bulkDelete";
 import { invalidateAdminCollectionQueries } from "../collectionSurfaceRefresh";
 import { adminKeys, catalogKeys, sectionKeys } from "../keys";

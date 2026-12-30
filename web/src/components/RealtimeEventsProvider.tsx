@@ -77,8 +77,8 @@ import {
   requestKeys,
   sectionKeys,
 } from "@/hooks/queries/keys";
+import { isTerminalItemDetailNotFound } from "@/hooks/queries/mediaSurfaceErrors";
 import {
-  isTerminalItemDetailNotFound,
   dropInactiveWatchDetail,
   scheduleMediaSurfaceInvalidation,
   updateCatalogItemDetail,

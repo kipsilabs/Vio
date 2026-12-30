@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { catalogKeys, collectionKeys, libraryCollectionKeys } from "./keys";
-import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
+import { isTerminalItemDetailNotFound } from "./mediaSurfaceErrors";
 
 export async function invalidateUserCollectionQueries(
   queryClient: QueryClient,

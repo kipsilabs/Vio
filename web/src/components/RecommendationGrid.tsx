@@ -3,7 +3,7 @@ import DefaultArtwork from "@/components/DefaultArtwork";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
 import MediaCarousel from "@/components/MediaCarousel";
 import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
-import { isTerminalNotFoundError } from "@/hooks/queries/mediaSurfaceRefresh";
+import { isTerminalNotFoundError } from "@/hooks/queries/mediaSurfaceErrors";
 import { useUICustomization } from "@/hooks/useUICustomization";
 import { carouselCardWidthClasses } from "@/lib/uiCustomization";
 import CardPlayOverlay from "@/components/CardPlayOverlay";

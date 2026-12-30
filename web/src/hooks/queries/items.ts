@@ -46,11 +46,11 @@ import {
   getCachedWatchedInvalidationKeys,
   getWatchedToastMessage,
 } from "@/pages/ItemDetail/watchedState";
+import { isTerminalItemDetailNotFound } from "./mediaSurfaceErrors";
 import {
   cancelItemDetailQueries,
   dropInactiveWatchDetail,
   invalidateMediaSurfaceQueries,
-  isTerminalItemDetailNotFound,
   refreshUnlinkedEpisodeFiles,
   scheduleMediaSurfaceInvalidation,
   updateCatalogItemDetail,

@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { catalogKeys, historyKeys, personKeys, progressKeys, recKeys, sectionKeys } from "./keys";
-import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
+import { isTerminalItemDetailNotFound } from "./mediaSurfaceErrors";
 
 /**
  * Marks playback-derived surfaces stale so the next mounted screen revalidates

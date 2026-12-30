@@ -26,7 +26,7 @@ import { t } from "@/i18n";
 import { putCollectionItem, useScopeDelete } from "./collectionScope";
 import { invalidateAdminCollectionQueries } from "./collectionSurfaceRefresh";
 import { catalogKeys, collectionKeys, type CatalogParams } from "./keys";
-import { isTerminalItemDetailNotFound } from "./mediaSurfaceRefresh";
+import { isTerminalItemDetailNotFound } from "./mediaSurfaceErrors";
 
 const collectionMutationMessage = PERSONAL_SCOPE.errorMessage;
 
