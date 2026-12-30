@@ -84969,6 +84969,12 @@
           "account"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "who it is, built by accountForSession: for such a session the email is empty and permissions cover only operations open to this session"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -85155,6 +85161,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes the account"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -85343,6 +85355,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -85544,6 +85562,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -202040,6 +202064,12 @@
           "api-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-service-backed": true
       },
       "post": {
@@ -202232,6 +202262,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -202331,6 +202367,12 @@
           "api-keys"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the account's sign-in, credential and plugin setup is not a player's"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -202483,6 +202525,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -203352,6 +203400,12 @@
           "app-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -204829,6 +204883,12 @@
           "device-login"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -204959,6 +205019,12 @@
         ],
         "x-silo-class": "authenticated",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -205154,6 +205220,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -205843,6 +205915,12 @@
           "app-keys"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -206257,6 +206335,13 @@
         ],
         "x-silo-class": "authenticated",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "own_only",
+            "reason": "its own session and its own key",
+            "check": "RevokeOwnDeviceKey: only the device key that opened the session"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -206504,6 +206589,12 @@
           "app-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -206901,6 +206992,12 @@
           "app-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -207011,6 +207108,12 @@
           "app-keys"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -207211,6 +207314,12 @@
           "app-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -207381,6 +207490,12 @@
         ],
         "x-silo-class": "authenticated",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -207575,6 +207690,12 @@
           "app-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "changes how the account signs in, or reads or hands out its other credentials"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -207726,6 +207847,12 @@
           "app-keys"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "its own session and its own key"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -209920,6 +210047,13 @@
           "auth"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "own_only",
+            "reason": "its own session and its own key",
+            "check": "SessionLimitedToItself: every other session's item is redacted to its id"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -210078,6 +210212,12 @@
         ],
         "x-silo-class": "authenticated",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -210206,6 +210346,13 @@
           "auth"
         ],
         "x-silo-class": "authenticated",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "own_only",
+            "reason": "its own session and its own key",
+            "check": "SessionLimitedToItself in deleteSession: only the login session making the request"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -211991,6 +212138,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -214524,6 +214677,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -214925,6 +215084,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -216426,6 +216591,12 @@
           "catalog"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the tag list serves the metadata and profile editors, which such a session cannot use"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -218583,6 +218754,12 @@
           "catalog"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "finding, requesting and tracking titles under the profile's request rules"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -232102,6 +232279,12 @@
           "direct-connections"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: device-keyed state (the device list, device settings, the connection record) stays with the person's own apps"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -232310,6 +232493,12 @@
           "direct-connections"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: device-keyed state (the device list, device settings, the connection record) stays with the person's own apps"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -262649,6 +262838,12 @@
           "notifications"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the account's sign-in, credential and plugin setup is not a player's"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -262817,6 +263012,12 @@
           "notifications"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "leaves something behind that outlives the app's key"
+          }
+        },
         "x-silo-service-backed": true
       },
       "post": {
@@ -263006,6 +263207,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "leaves something behind that outlives the app's key"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -263198,6 +263405,12 @@
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
         "x-silo-guarded": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "leaves something behind that outlives the app's key"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -263453,6 +263666,12 @@
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
         "x-silo-guarded": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "leaves something behind that outlives the app's key"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -263612,6 +263831,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "leaves something behind that outlives the app's key"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -265343,6 +265568,12 @@
           "notifications"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "the profile's own inbox: reading it and marking it read"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -265528,6 +265759,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: muting a series changes what the person is told on every device"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -265714,6 +265951,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: muting a series changes what the person is told on every device"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -265867,6 +266110,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: muting a series changes what the person is told on every device"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -266018,6 +266267,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: muting a series changes what the person is told on every device"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -270881,6 +271136,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "reaches the person's other devices"
+          }
+        },
         "x-silo-retry-safety": "domain_identity",
         "x-silo-service-backed": true
       }
@@ -271083,6 +271344,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "reaches the person's other devices"
+          }
+        },
         "x-silo-retry-safety": "domain_identity",
         "x-silo-service-backed": true
       }
@@ -271285,6 +271552,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "reaches the person's other devices"
+          }
+        },
         "x-silo-retry-safety": "coalescing",
         "x-silo-service-backed": true
       }
@@ -276835,6 +277108,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused: the profile set is read and sent only by a session that may manage the account's keys"
+          }
+        },
         "x-silo-service-backed": true
       },
       "put": {
@@ -301405,6 +301684,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -302068,6 +302353,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -302231,6 +302522,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -302508,6 +302805,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "live TV sessions belong to the profile across its devices"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -302672,6 +302975,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -302836,6 +303145,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -302992,6 +303307,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "the profile's own state, which the person allowed the app to keep"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -303147,6 +303468,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "the profile's own state, which the person allowed the app to keep"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -303331,6 +303658,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -303807,6 +304140,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -303963,6 +304302,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the profile's own, but it changes what the person's other devices show"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -304118,6 +304463,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the profile's own, but it changes what the person's other devices show"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -304266,6 +304617,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the profile's own, but it changes what the person's other devices show"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -304436,6 +304793,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       },
       "put": {
@@ -304675,6 +305038,12 @@
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
         "x-silo-guarded": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: the profile's own, but it changes what the person's other devices show"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -305918,6 +306287,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -306407,6 +306782,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -306584,6 +306965,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "live TV sessions belong to the profile across its devices"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       },
@@ -306757,6 +307144,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "live TV sessions belong to the profile across its devices"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -306981,6 +307374,12 @@
           "tv"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "live TV sessions belong to the profile across its devices"
+          }
+        },
         "x-silo-retry-safety": "natural_idempotent",
         "x-silo-service-backed": true
       }
@@ -309311,6 +309710,12 @@
         ],
         "x-silo-class": "authenticated",
         "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -313704,6 +314109,12 @@
           "watch"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -313910,6 +314321,12 @@
           "watch"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: a question spends the server's AI budget"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
@@ -314153,6 +314570,12 @@
           "watch"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -314377,6 +314800,12 @@
           "watch"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "refused",
+            "reason": "refused by decision: a recap spends the server's AI budget and writes a row every profile shares"
+          }
+        },
         "x-silo-retry-safety": "coalescing",
         "x-silo-service-backed": true
       }
@@ -314589,6 +315018,12 @@
           "watch"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "reading the catalog"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
