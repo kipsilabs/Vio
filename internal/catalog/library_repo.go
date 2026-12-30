@@ -685,7 +685,7 @@ func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx p
 			return 0, 0, nil, err
 		}
 	} else {
-		previouslyProtected, err := collectFolderFileOrphanIDs(ctx, tx, folderID, contentIDs)
+		previouslyProtected, err := collectFolderFileOrphanIDs(ctx, tx, folderID, contentIDs, scope)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -711,7 +711,7 @@ func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx p
 
 		if len(orphanIDs) > 0 {
 			var deletedContentIDs []string
-			deletedContentIDs, orphanedImageDirs, err = deleteOrphanedItemsAndImageDirs(ctx, tx, orphanIDs)
+			deletedContentIDs, orphanedImageDirs, err = deleteOrphanedItemsAndImageDirs(ctx, tx, orphanIDs, folderID, scope)
 			if err != nil {
 				return 0, 0, nil, err
 			}
@@ -744,10 +744,23 @@ func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx p
 // item as gone and reported its directories as unreferenced, so the caller
 // would delete artwork a surviving item still uses. The raw paths are read
 // first because the deleted rows are gone afterwards.
-func deleteOrphanedItemsAndImageDirs(ctx context.Context, tx pgx.Tx, orphanIDs []string) ([]string, []string, error) {
+func deleteOrphanedItemsAndImageDirs(ctx context.Context, tx pgx.Tx, orphanIDs []string, folderID int, scope *BookCleanupScope) ([]string, []string, error) {
 	rawImageDirs, err := collectRawImageDirs(ctx, tx, orphanIDs)
 	if err != nil {
 		return nil, nil, err
+	}
+	args := []any{orphanIDs, folderID}
+	keepFile := `mf.missing_since IS NULL`
+	if scope != nil {
+		// A scoped scan can judge older missing parts in its library, but it
+		// cannot determine whether another library's files are gone.
+		if !scope.Full {
+			keepFile += ` OR mf.media_folder_id <> $2`
+		}
+		if keep, keepArgs := scope.keepFilesSQL(len(args) + 1); keep != "" {
+			keepFile += ` OR (mf.media_folder_id = $2 AND (` + keep + `))`
+			args = append(args, keepArgs...)
+		}
 	}
 	rows, err := tx.Query(ctx, `
 		DELETE FROM media_items mi
@@ -761,10 +774,10 @@ func deleteOrphanedItemsAndImageDirs(ctx context.Context, tx pgx.Tx, orphanIDs [
 			SELECT 1
 			FROM media_files mf
 			WHERE mf.content_id = mi.content_id
-			  AND mf.missing_since IS NULL
+			  AND (`+keepFile+`)
 		  )
 		RETURNING mi.content_id
-	`, orphanIDs)
+	`, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("deleting orphaned media items after folder reconciliation: %w", err)
 	}
@@ -782,12 +795,17 @@ func deleteOrphanedItemsAndImageDirs(ctx context.Context, tx pgx.Tx, orphanIDs [
 	return deletedContentIDs, imageDirs, nil
 }
 
-func collectFolderFileOrphanIDs(ctx context.Context, tx pgx.Tx, folderID int, contentIDs []string) ([]string, error) {
+func collectFolderFileOrphanIDs(ctx context.Context, tx pgx.Tx, folderID int, contentIDs []string, scope *BookCleanupScope) ([]string, error) {
 	args := []any{folderID}
 	itemPredicate := ""
 	if contentIDs != nil {
 		args = append(args, contentIDs)
 		itemPredicate = " AND mf.content_id = ANY($2::text[])"
+	}
+	if scope != nil && !scope.Full {
+		eligible, eligibleArgs := scope.EligibleFilesSQL(len(args) + 1)
+		itemPredicate += " AND mf.missing_since IS NOT NULL" + eligible
+		args = append(args, eligibleArgs...)
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT DISTINCT mf.content_id

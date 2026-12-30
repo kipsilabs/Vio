@@ -3224,10 +3224,15 @@ func (m *SessionManager) RollbackReplacement(sessionID string, rollback SessionR
 		s.IsPaused = rollback.previousPaused
 		s.positionSequence = rollback.previousPositionSequence
 	}
-	// The reservation has been consumed or restored by the undo below; a
-	// rolled-back replan holds no provisional transcode method any more.
-	s.replacement = nil
-	s.replacementPlayMethod = ""
+	if rollback.replacement == nil {
+		// ApplyReplacement did not consume the pending reservation; keep it
+		// for its caller to cancel or for the next replacement to reuse.
+		s.replacementPlayMethod = rollback.previousReplacementMethod
+	} else {
+		// The reservation is consumed and undone below.
+		s.replacement = nil
+		s.replacementPlayMethod = ""
+	}
 	// A rolled-back replan handed the client no plan, so it must not restart
 	// the startup window.
 	s.PlanCommittedAt = rollback.previousPlanCommittedAt
