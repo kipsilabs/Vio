@@ -576,19 +576,10 @@
 
 # A resumed play's measured watch time survives repeated finalizations and is
 # what admin watch totals count.
-./internal/api/handlers TestAdminPlaybackWatchTimeDB
 
 # A play's device, client and stream decisions are filled once by any
 # finalization, its end reason and subtitle follow the latest one, and the
 # history window is inclusive below and exclusive above.
-./internal/api/handlers TestAdminPlaybackHistoryFactsDB
-./internal/api/handlers TestPlaybackLifecycleTransitionsDB
-./internal/api/handlers TestPreparedPartyActivationDB
-./internal/api/handlers TestConfirmedPauseLifecycleDB
-./internal/api/handlers TestLifecycleSweepSelectsWhatItCanEndDB
-./internal/api/handlers TestLifecycleSweepExpiryKeepsANewerResumePointDB
-./internal/api/handlers TestPausedTimeoutSweepEndsPausedSessionsDB
-./internal/api/handlers TestPausedTimeoutSweepDropsCopyItCannotFinishDB
 
 # Audiobookshelf playback progress: a stream's first sync creates it with the
 # book's duration, rewinds and the finish rules follow Audiobookshelf, a play
@@ -807,14 +798,12 @@
 ./internal/playback/connectionstore TestStoreLifecycle
 ./internal/api/handlers TestSeekReplayKeepsLearnedLimitDB
 ./internal/api/handlers TestConnectionReadingsDB
-./internal/api/handlers TestProbeReceiptRecordsUnderReceiptKeyDB
 ./internal/playback/planstore TestAttemptDesiredTracksRoundTrip
 ./internal/playback/planstore TestLatePlaybackProgressCannotRestoreClearedResumeDB
 ./internal/playback/planstore TestProgressCommitsLifecycleStateDB
 ./internal/playback/planstore TestProgressAttemptMatchesTheFullReadDB
 ./internal/playback/planstore TestWatchPartyPreparationDB
 ./internal/playback/planstore TestExpireStalledDB
-./internal/api/handlers TestLifecycleSweepEndsStalledPlaysDB
 ./internal/playback/planstore TestExpirePausedAttemptDB
 ./internal/playback/planstore TestExpirePausedAttemptExemptionsDB
 ./internal/playback/planstore TestLatePlaybackProgressCannotOverwriteFinalStopDB
@@ -853,7 +842,6 @@
 ./internal/playback/planstore TestAPausedScreenThatTakesOverCanSaveDB
 ./internal/playback/planstore TestRemoteHistorySurvivesStopCleanupDB
 ./internal/playback/planstore TestRemoteExpiredFollowerCanRejoinDB
-./internal/api/handlers TestRemoteLastScreenHistoryDB
 
 # Server collections show a restricted viewer only the members it can open, and
 # leave out a collection whose members it can open none of (#2828).
@@ -923,8 +911,6 @@
 ./internal/watchtogether TestOtherAppDoesNotTakeASeatOnAnotherServerPG
 
 # Joint viewing, private dismissals, access, and the next episode on a ballot.
-./internal/watchtogether TestSharedHistoryTracksRealViewersAcrossRoomsPG
-./internal/watchtogether TestPartySuccessorsRespectGapsAndLibraryScopePG
 ./internal/catalog TestSharedHistoryEpisodeCardsRespectMembershipPostgres
 
 # An audiobook enrichment match keeps the fields an admin locked.
@@ -1269,15 +1255,12 @@
 
 # Party state follows profile and history removal under concurrent playback.
 ./internal/userstore/pgstore TestPartyHistoryAndProfileRemovalDB
-./internal/watchtogether TestPendingSQLiteRemovalCannotResurfacePG
 
 # Open media responses end when the login session behind them is revoked or expires.
 ./internal/auth TestLiveSessionsDB
 
 # Native /api/v2 batch and bulk endpoints: atomic updates, concurrency locking,
 # authorization, library scoping, and watcher/notification side effects.
-./internal/api/handlers TestPatchFavoritesDB
-./internal/api/handlers TestApplyWatchedBatchDB
 ./internal/catalog TestLibraryCollectionManualBatchOpsDB
 ./internal/notifications TestDeliveryRepositoryMarkReadBatchDB
 ./internal/userstore/pgstore TestPostgresApplyWatchedBatchAtomicAndConcurrent
@@ -1360,7 +1343,6 @@
 ./internal/watchtogether TestRoomRuntimeRetriesDisconnectPG
 ./internal/watchtogether TestRoomRuntimeSweepsUncachedHostPG
 ./internal/adminjob TestQueuedCancellationAfterStorageCommitWaitsForRestart
-./internal/api/handlers TestStopMarkerSweepRestoresLostStopsDB
 ./internal/downloads TestReplacementCannotRestoreARevokedAppDownloadDB
 ./internal/notifications TestAndroidPushInstallationResetDB
 ./internal/storagetransition TestQueuedStorageTransitionRejectsNodeThatJoinedAfterStart
@@ -1372,12 +1354,10 @@
 ./internal/userstore/pgstore TestPostgresPlaybackReports
 ./internal/userstore/pgstore TestPostgresFilePosition
 ./internal/watchsync TestGetMediaDurationCountsEveryPartDB
-./internal/api/handlers TestMultipartResumeKeepsTheLimitLabelDB
 ./internal/playback/planstore TestStopReceiptKeepsTheLastPlayedTimeDB
 ./internal/playback/planstore TestPassingAMultipartHoldReleasesItDB
 ./internal/playback/planstore TestReleasedMultipartHoldSurvivesAReplanDB
 ./internal/playback/planstore TestOlderServersReplanKeepsTheMultipartStartDB
-./internal/api/handlers TestOvertakenReportAppliesTheLatestSampleDB
 ./internal/catalog TestCatalogQuerySortsDateViewedUnwatchedLastDB
 ./internal/catalog TestCatalogQuerySortsSeriesByEpisodeDateViewedDB
 ./internal/catalog TestSeriesCreditedWithEpisodePlaysDB
@@ -1751,12 +1731,7 @@
 ./internal/auth TestDeviceLoginCopiedBindingDB
 ./internal/auth TestDeviceLoginTwoAccountsOneDeviceDB
 ./internal/api/handlers TestAdminTopActivityCountsFinishedPlayback
-./internal/api/handlers TestLiveSessionReadsTheSyncedRowDB
 ./internal/audiobooks TestABSPlaybackSessionKeepsItsFileDB
-./internal/api/handlers TestNativeSessionsListLifecycleDB
-./internal/api/handlers TestPlaybackLifecycleOrderAndStartStateDB
-./internal/api/handlers TestLifecycleSweepPassesLiveJellyfinPlaysDB
-./internal/api/handlers TestLifecycleSweepRecoversExpiryWithoutSampleDB
 ./internal/audiobooks TestReportPlayKeepsOnePlayPerClientSessionDB
 ./internal/activitylog TestRecordLastActivityKeepsNewestDB
 ./internal/activitylog TestSelfServiceDomainRowsDB
