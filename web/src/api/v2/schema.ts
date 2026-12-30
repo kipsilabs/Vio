@@ -9632,7 +9632,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List the caller's live login sessions, newest first. */
+    /**
+     * List the caller's live login sessions, newest first.
+     * @description A session limited to itself sees only itself in full: a session opened by device sign-in (a code a signed-in person approved, Jellyfin Quick Connect, or a remote-playback handoff), a session opened by another app the person allowed (its app key was enrolled through a grant; a session the person's own app key opened is not limited), a session opened by demo sign-in (demoLogin), or collected by a device a demo session approved, with demo mode on or off, and a session from before this rule was recorded whose X-Silo-Device-Platform was tvOS, android-tv or roku. It still gets every live session of the account, but another session's item carries only its id and current: device_name and ip_address are empty, device_id and device_platform are absent, last_seen_at is null, and created_at and expires_at repeat the caller's own. For such a caller the page is ordered by id, not newest first, and a cursor from the other kind of caller is invalid_cursor. In demo mode a caller that is not an administrator gets the same page: demo visitors share one account, so its other sessions are other visitors'. A session that already gets the reduced page (see above) is unaffected by demo mode: the setting is not read for it, and its cursor stays valid when demo mode is switched on or off. For any other such caller, when the server has never read whether demo mode is on, the answer is 500 internal_error rather than the full page. An API key of such a caller, which has no session of its own, gets that 500 too, and 403 permission_denied once the setting has been read and demo mode is on.
+     */
     get: operations["listSessions"];
     put?: never;
     post?: never;
@@ -9652,7 +9655,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /** Revoke one of the caller's login sessions. */
+    /**
+     * Revoke one of the caller's login sessions.
+     * @description In demo mode a caller that is not an administrator may revoke only the session making the request; any other session of the account is 403 permission_denied, while an unknown session or one of another account is 404 as for every caller. getLoginSessionCapabilities reports this as revoke_other_sessions. A session limited to itself (opened by device sign-in, by another app the person allowed or by demo sign-in; see listSessions) may revoke only itself: another session of the account is 403 permission_denied, and a session of another account or an unknown id is 404 as for every caller.
+     */
     delete: operations["deleteSession"];
     options?: never;
     head?: never;
@@ -9685,7 +9691,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Create the first administrator account and open its session. */
+    /**
+     * Create the first administrator account and open its session.
+     * @description Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer. A request whose Sec-Fetch-Site names another site is refused with 403 permission_denied before anything else is judged, and a body whose media type is not JSON is refused with 415: a page someone visits cannot claim a server that has no administrator yet.
+     */
     post: operations["setupServer"];
     delete?: never;
     options?: never;
@@ -34455,7 +34464,7 @@ export interface components {
        */
       installation_id?: string;
       /**
-       * @description How the provider authenticates: credentials (login), oauth (the OAuth handshake) or network (signInWithNetworkIdentity: the provider's network says who owns the device; listed only to a request that arrived through that network). Clients ignore modes they do not know
+       * @description How the provider authenticates: credentials (login), oauth (the OAuth handshake) or network (signInWithNetworkIdentity: the provider's network says who owns the device; listed only to a request that arrived through that network, and never to a browser request from a page on another origin). Clients ignore modes they do not know
        * @example credentials
        */
       mode: string;
@@ -40977,16 +40986,18 @@ export interface components {
       username: string;
     };
     LoginSession: {
+      /** @description Public fingerprint verified at device sign-in. Use it to identify the pairing when ending a session. Absent for unbound sign-ins or when withheld. */
+      binding?: string;
       /**
        * Format: date-time
-       * @description RFC 3339 instant in UTC with millisecond precision
+       * @description When the session was opened. On another session's item, a session limited to itself or a demo visitor sees its own created_at
        * @example 2026-01-02T03:04:05.678Z
        */
       created_at: string;
       /** @description Whether this is the login session making this request */
       current: boolean;
       /**
-       * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing
+       * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing. Absent on another session's item for a session limited to itself or a demo visitor
        * @example 8d2f6a4e-3c1b-4e5f-9a7d-0b1c2d3e4f50
        */
       device_id?: string;
@@ -40997,34 +41008,34 @@ export interface components {
        */
       device_key_id: string | null;
       /**
-       * @description Device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device
+       * @description For a connected app, the server label and approved name. Otherwise the device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device. Empty on another session's item for a session limited to itself or a demo visitor
        * @example Living Room Apple TV
        */
       device_name: string;
       /**
-       * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none
+       * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none, and on another session's item for a session limited to itself or a demo visitor
        * @example tvOS
        */
       device_platform?: string;
       /**
        * Format: date-time
-       * @description RFC 3339 instant in UTC with millisecond precision
+       * @description When the session expires unless refreshed. On another session's item, a session limited to itself or a demo visitor sees its own expires_at
        * @example 2026-02-01T03:04:05.678Z
        */
       expires_at: string;
       /**
-       * @description Session identifier; the value deleteSession takes
+       * @description Session identifier; the value deleteSession takes. A session limited to itself, and a demo visitor (see listSessions), sees every session's id, and of another session nothing else but current
        * @example 6f1c2a1e-8d3b-4f0e-9a7c-2b5d8e1f3a4c
        */
       id: string;
       /**
-       * @description Client address recorded at login; empty when unknown
+       * @description Client address recorded at login; empty when unknown, and on another session's item for a session limited to itself or a demo visitor
        * @example 203.0.113.7
        */
       ip_address: string;
       /**
        * Format: date-time
-       * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded
+       * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded, and on another session's item for a session limited to itself or a demo visitor
        * @example 2026-01-02T03:04:05.678Z
        */
       last_seen_at: string | null;
@@ -41039,6 +41050,8 @@ export interface components {
       last_seen: boolean;
       /** @description Opaque revision of this document */
       revision: string;
+      /** @description Whether deleteSession may revoke the caller's sessions other than the one making the request. False in demo mode for a caller that is not an administrator, and for a session limited to itself, one opened by device sign-in, by another app the person allowed or by demo sign-in, with demo mode on or off (see listSessions); either may still revoke the current session */
+      revoke_other_sessions: boolean;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
@@ -41048,16 +41061,18 @@ export interface components {
     LoginSessionCollection: {
       /** @description The caller's live session, even when it falls outside this page; null for API-key callers or another account's admin listing */
       current_session: {
+        /** @description Public fingerprint verified at device sign-in. Use it to identify the pairing when ending a session. Absent for unbound sign-ins or when withheld. */
+        binding?: string;
         /**
          * Format: date-time
-         * @description RFC 3339 instant in UTC with millisecond precision
+         * @description When the session was opened. On another session's item, a session limited to itself or a demo visitor sees its own created_at
          * @example 2026-01-02T03:04:05.678Z
          */
         created_at: string;
         /** @description Whether this is the login session making this request */
         current: boolean;
         /**
-         * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing
+         * @description Device identifier the client sent in X-Silo-Device-Id when it signed in; absent when it sent none. Client-reported: it identifies the device for display and audit and authorizes nothing. Absent on another session's item for a session limited to itself or a demo visitor
          * @example 8d2f6a4e-3c1b-4e5f-9a7d-0b1c2d3e4f50
          */
         device_id?: string;
@@ -41068,34 +41083,34 @@ export interface components {
          */
         device_key_id: string | null;
         /**
-         * @description Device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device
+         * @description For a connected app, the server label and approved name. Otherwise the device name the client sent in X-Silo-Device-Name when it signed in, else its User-Agent; empty when it sent neither. A device-code sign-in falls back to the name the device started with, then its User-Agent, then This device. Empty on another session's item for a session limited to itself or a demo visitor
          * @example Living Room Apple TV
          */
         device_name: string;
         /**
-         * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none
+         * @description Platform the client sent in X-Silo-Device-Platform when it signed in; absent when it sent none, and on another session's item for a session limited to itself or a demo visitor
          * @example tvOS
          */
         device_platform?: string;
         /**
          * Format: date-time
-         * @description RFC 3339 instant in UTC with millisecond precision
+         * @description When the session expires unless refreshed. On another session's item, a session limited to itself or a demo visitor sees its own expires_at
          * @example 2026-02-01T03:04:05.678Z
          */
         expires_at: string;
         /**
-         * @description Session identifier; the value deleteSession takes
+         * @description Session identifier; the value deleteSession takes. A session limited to itself, and a demo visitor (see listSessions), sees every session's id, and of another session nothing else but current
          * @example 6f1c2a1e-8d3b-4f0e-9a7c-2b5d8e1f3a4c
          */
         id: string;
         /**
-         * @description Client address recorded at login; empty when unknown
+         * @description Client address recorded at login; empty when unknown, and on another session's item for a session limited to itself or a demo visitor
          * @example 203.0.113.7
          */
         ip_address: string;
         /**
          * Format: date-time
-         * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded
+         * @description Most recent authenticated request, coalesced to at most one update per minute; null until recorded, and on another session's item for a session limited to itself or a demo visitor
          * @example 2026-01-02T03:04:05.678Z
          */
         last_seen_at: string | null;
@@ -46081,6 +46096,12 @@ export interface components {
        */
       access_token: string;
       /**
+       * Format: date-time
+       * @description When the account was made: RFC 3339 in UTC at the stored microsecond precision, with trailing zeros of the fraction left out. Nothing rewrites it after the account is made, and a full restore brings it back exactly. Compare it as an instant, never as text. Left out of an answer to another app's key, one enrolled through a grant
+       * @example 2026-03-14T09:26:53.589793Z
+       */
+      account_created_at?: string;
+      /**
        * Format: int64
        * @description Access token lifetime in seconds
        * @example 3600
@@ -47391,9 +47412,15 @@ export interface components {
        * @example true
        */
       supports_batched_effective: boolean;
-      /** @description Whether updateSettingValues (PUT /api/v2/settings/values/batch) is served to atomically write or clear up to 200 setting entries in one transaction */
+      /**
+       * @description Whether updateSettingValues (PUT /api/v2/settings/values/batch) is served to atomically write or clear up to 200 setting entries in one transaction
+       * @example true
+       */
       supports_batched_writes?: boolean;
-      /** @description Whether this server supports server-defined custom card overlays listed by getOverlayConfig and profile overrides in ui.custom_card_overlays. Servers that predate them omit this; read an absent value as false */
+      /**
+       * @description Whether this server supports server-defined custom card overlays listed by getOverlayConfig and profile overrides in ui.custom_card_overlays. Servers that predate them omit this; read an absent value as false
+       * @example true
+       */
       supports_custom_overlays?: boolean;
       /**
        * @description Whether updateDevice can give a device a custom name, which listDevices returns as custom_name
@@ -47530,7 +47557,7 @@ export interface components {
        */
       email: string;
       /**
-       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes
+       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes. The server's password policy can require more; getPasswordPolicy describes it
        * @example correct horse battery staple
        */
       password: string;
@@ -47688,7 +47715,7 @@ export interface components {
        */
       invite_code: string;
       /**
-       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes
+       * @description Account password; at least 8 characters and at most 72 UTF-8 bytes. The server's password policy can require more; getPasswordPolicy describes it
        * @example correct horse battery staple
        */
       password: string;
@@ -51397,6 +51424,8 @@ export interface components {
     WatchTogetherPolicyInputBody: {
       /** @enum {string} */
       guest_control_policy: "host_only" | "guest_play_pause";
+      /** @description Explicitly allow guests to seek and skip markers with guest_play_pause. Omission clears this permission. */
+      guests_can_seek?: boolean;
     };
     WatchTogetherRoomMember: {
       connected: boolean;
@@ -138303,6 +138332,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
       /** @description Not Found */
       404: {
         headers: {
@@ -138500,6 +138538,15 @@ export interface operations {
       };
       /** @description Bad Request */
       400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
         headers: {
           [name: string]: unknown;
         };
