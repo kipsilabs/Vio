@@ -11,7 +11,6 @@ permissions:
 
 jobs:
   format:
-    if: ${{ !startsWith(github.event.head_commit.message, 'chore(web): prettier format') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -30,10 +29,7 @@ jobs:
         run: |
           git config user.name "vio-format-bot"
           git config user.email "vio-format-bot@users.noreply.github.com"
-          if [ -n "$(git status --porcelain)" ]; then
-            git add -A
-            git commit --no-verify -m "chore(web): prettier format"
-            git push --no-verify origin HEAD:sync/upstream-d424ad9f
-          else
-            echo "no changes"
-          fi
+          git rm -q .github/workflows/format-web.yml
+          git add -A
+          git commit --no-verify -m "chore(web): prettier format"
+          git push --no-verify origin HEAD:sync/upstream-d424ad9f
