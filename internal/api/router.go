@@ -840,6 +840,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 	var authMiddleware *apimw.AuthMiddleware
 	var viewerAccessMiddleware *apimw.ViewerAccessMiddleware
 	var metadataCurationAccess func(http.Handler) http.Handler
+	var metadataCurationLibraries func(http.Handler) http.Handler
 	var markerEditAccess func(http.Handler) http.Handler
 	var viewerResolver apimw.ViewerResolver
 	var collectionOwners catalog.PersonalCollectionAccess
@@ -954,23 +955,27 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.DB != nil {
 			metadataLibraries := apimw.NewPGMetadataTargetLibraryResolver(deps.DB)
 			if deps.PolicySystem != nil {
-				metadataCurationAccess = apimw.NewPolicyPermissionMiddleware(
+				curation := apimw.NewPolicyPermissionMiddleware(
 					userRepo,
 					metadataLibraries,
 					checkPrimaryProfile,
 					householdRequiresProfile,
 					permissionPDP,
 					accessGroupStore,
-				).RequireMetadataCurationForItem
+				)
+				metadataCurationAccess = curation.RequireMetadataCurationForItem
+				metadataCurationLibraries = curation.RequireMetadataCurationLibraries
 			} else {
 				// Legacy permission middleware: proxy/test wiring without a policy system. Production integrated/api modes always take the policy path. Removed with the legacy cleanup phase.
-				metadataCurationAccess = apimw.NewPermissionMiddleware(
+				curation := apimw.NewPermissionMiddleware(
 					userRepo,
 					metadataLibraries,
 					checkPrimaryProfile,
 					householdRequiresProfile,
 					accessGroupStore,
-				).RequireMetadataCurationForItem
+				)
+				metadataCurationAccess = curation.RequireMetadataCurationForItem
+				metadataCurationLibraries = curation.RequireMetadataCurationLibraries
 			}
 		}
 		if deps.PolicySystem != nil {
@@ -3828,7 +3833,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			deps.Notifications.SetImageResolver(detailSvc)
 		}
 	}
-	v2deps := v2Dependencies(deps, authMiddleware, viewerAccessMiddleware, actingAdmin, metadataCurationAccess, markerEditAccess, settingsRepo)
+	v2deps := v2Dependencies(deps, authMiddleware, viewerAccessMiddleware, actingAdmin, metadataCurationAccess, metadataCurationLibraries, markerEditAccess, settingsRepo)
 	v2deps.ItemCollections = itemCollections
 	if itemRepo != nil {
 		v2deps.CatalogCustomTags = itemRepo
@@ -5251,6 +5256,7 @@ func v2Dependencies(
 	viewer *apimw.ViewerAccessMiddleware,
 	actingAdmin apimw.ActingAdminDecider,
 	metadataCuration func(http.Handler) http.Handler,
+	metadataCurationLibraries func(http.Handler) http.Handler,
 	markerEdit func(http.Handler) http.Handler,
 	settings serversettings.SettingsStore,
 ) apiv2.Dependencies {
@@ -5272,6 +5278,9 @@ func v2Dependencies(
 	}
 	if metadataCuration != nil {
 		out.PermissionGates[policy.PermissionMetadataCuration] = metadataCuration
+	}
+	if metadataCurationLibraries != nil {
+		out.PermissionLibraryGates[policy.PermissionMetadataCuration] = metadataCurationLibraries
 	}
 	if markerEdit != nil {
 		out.PermissionGates[policy.PermissionMarkerEdit] = markerEdit
