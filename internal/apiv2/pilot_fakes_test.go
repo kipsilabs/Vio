@@ -1059,6 +1059,9 @@ type fakeDeviceRequest struct {
 	// binding is the session binding it was started with; a poll must then
 	// carry fakeBindingSecret.
 	binding string
+	// locked marks a pre-approved request whose device code has spent its
+	// wrong-secret budget.
+	locked bool
 }
 
 // fakeBindingSecret is the binding secret of fakeBinding: 32 zero bytes, and
@@ -1174,6 +1177,11 @@ func (f fakeDevices) PollDeviceLogin(_ context.Context, deviceCode, bindingSecre
 		return nil, &handlers.APIError{Status: 404, Code: "not_found", Message: "Device login request not found"}
 	}
 	if r.binding != "" && bindingSecret != fakeBindingSecret {
+		// As the service does: the budget answers a wrong secret only, and
+		// never refuses the right one.
+		if r.locked {
+			return nil, &handlers.APIError{Status: 429, Code: "rate_limited", Message: "Too many wrong binding secrets for this sign-in. Try again later.", RetryAfter: 900}
+		}
 		return nil, &handlers.APIError{Status: 403, Code: handlers.DeviceBindingMismatchCode, Message: "The binding secret does not match the binding this request was started with"}
 	}
 	view := &handlers.DeviceLoginPollView{Status: r.Status, PollAfter: 5, Opened: r.opened && r.Status == auth.DeviceLoginStatusPending}
@@ -1271,6 +1279,7 @@ func fixtureDevices() fakeDevices {
 		"dev-canceled": canceled, "br-canceled": canceled,
 		"dev-approved": approved,
 		"dev-bound":    bound,
+		"dev-locked":   {Status: auth.DeviceLoginStatusApproved, Purpose: auth.DeviceLoginPurposeLogin, ExpiresAt: exp, approvedBy: 1, binding: fakeBinding, locked: true},
 		"1357-2468":    bound,
 		"dev-handoff":  handoff,
 		"br-remote":    remotePending,
