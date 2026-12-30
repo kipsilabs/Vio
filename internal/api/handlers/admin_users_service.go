@@ -468,7 +468,8 @@ func (h *AdminHandler) ListAdminAccountProfiles(ctx context.Context, id int) ([]
 
 func (h *AdminHandler) resolveProfileAvatar(ctx context.Context, ref string) (source, url string) {
 	if h.ProfileAvatars == nil {
-		return resolveProfileAvatar(ctx, nil, 0, ref)
+		var none *profileavatar.Avatars
+		return none.URL(ctx, ref)
 	}
 	return h.ProfileAvatars.ResolveAvatar(ctx, ref)
 }

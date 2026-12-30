@@ -172,15 +172,41 @@ func (h *AuthHandler) CurrentLoginSession(ctx context.Context, userID int, sessi
 	return session, nil
 }
 
-// RevokeSession revokes one of the caller's sessions. v1 DELETE
-// /auth/sessions/{id} and v2 deleteSession both call it.
+// SessionLimitedToItself reports whether the caller's login session may see
+// and end only itself (auth.LimitedToItself); false for an API-key caller.
+func (h *AuthHandler) SessionLimitedToItself(ctx context.Context, sessionID string) (bool, error) {
+	limited, err := h.service.SessionLimitedToItself(ctx, sessionID)
+	if err != nil {
+		return false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
+	}
+	return limited, nil
+}
+
+// RevokeSession revokes one of the caller's sessions for v2 deleteSession,
+// from the login session the request authenticated with (none for an API
+// key): a session limited to itself may end only itself.
 func (h *AuthHandler) RevokeSession(ctx context.Context, sessionID string, userID int) error {
+	return h.RevokeSessionChecked(ctx, sessionID, userID, nil)
+}
+
+// RevokeSessionChecked is RevokeSession with auth.Service's further check on
+// the caller's own session; v2 deleteSession calls it. The check's error is
+// answered as an internal error here, so a caller that refuses through it
+// keeps its own answer.
+func (h *AuthHandler) RevokeSessionChecked(ctx context.Context, sessionID string, userID int, check func(*models.AuthSession) error) error {
 	if sessionID == "" {
 		return apiError(http.StatusBadRequest, "bad_request", "Session ID is required")
 	}
-	if err := h.service.RevokeSession(ctx, sessionID, userID); err != nil {
+	callerSessionID := ""
+	if claims := apimw.GetClaims(ctx); claims != nil {
+		callerSessionID = claims.SessionID
+	}
+	if err := h.service.RevokeSessionChecked(ctx, callerSessionID, sessionID, userID, check); err != nil {
 		if auth.IsSessionNotFound(err) {
 			return apiError(http.StatusNotFound, "not_found", "Session not found")
+		}
+		if errors.Is(err, auth.ErrSessionOutOfReach) {
+			return apiError(http.StatusForbidden, "permission_denied", "A sign-in made with a device code, by another app or through demo sign-in can end only its own session.")
 		}
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
