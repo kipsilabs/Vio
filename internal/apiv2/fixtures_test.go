@@ -2190,46 +2190,6 @@ func fixtureMultipart(field, filename, contentType, data string) string {
 // profileOwner is the member account acting as its unlocked owner profile.
 func profileOwner() map[string]string { return with(bearer(memberToken), "X-Profile-Id", "p-owner") }
 
-// fixtureWrappedAdminInsights satisfies the AdminInsights dependency for the
-// server Wrapped invitation fixture; fork fixtures do not exercise Insights reads.
-type fixtureWrappedAdminInsights struct{}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsActivity(context.Context, handlers.AdminInsightsWindowQuery, bool) (*handlers.AdminInsightsActivity, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsPeople(context.Context, handlers.AdminInsightsPeopleQuery, bool) (*handlers.AdminInsightsPeople, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsDevices(context.Context, handlers.AdminInsightsDevicesQuery, bool) (*handlers.AdminInsightsDevices, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsBandwidth(context.Context, handlers.AdminInsightsBandwidthQuery, bool) (*handlers.AdminInsightsBandwidth, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsTitles(context.Context, handlers.AdminInsightsTitlesQuery, bool) (*handlers.AdminInsightsTitles, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsTitle(context.Context, handlers.AdminInsightsTitleQuery) (*handlers.AdminInsightsTitle, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsLibrary(context.Context, handlers.AdminInsightsWindowQuery, bool) (*handlers.AdminInsightsLibrary, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsProblems(context.Context, handlers.AdminInsightsProblemsQuery, bool) (*handlers.AdminInsightsProblems, error) {
-	return nil, nil
-}
-
-func (fixtureWrappedAdminInsights) ReadAdminInsightsAI(context.Context, handlers.AdminInsightsAIQuery) (*handlers.AdminInsightsAI, error) {
-	return nil, nil
-}
-
 // fixtureDeps is the pilot wiring (parity gates plus the pilot fakes) with a
 // fixed cursor key, so the pagination cursor in list_progress_ok is stable,
 // plus a limiter that refuses the rate_limited case's path with a fixed
@@ -2335,7 +2295,7 @@ func fixtureDeps() Dependencies {
 	deps.NotInterested = &fakeNotInterested{marks: notInterestedRows(), missing: map[string]bool{"movie:hidden": true}}
 	deps.Ratings = &fakeRatings{ratings: ratingRows(), hidden: map[string]bool{"movie:hidden": true}}
 	deps.History = newFakeHistory()
-	deps.AdminInsights = fixtureWrappedAdminInsights{}
+	deps.AdminInsights = &fakeAdminInsights{}
 	deps.Wrapped = fakeWrapped{}
 	deps.Watch = &fakeWatch{}
 	deps.Trickplay = &fakeTrickplay{}
