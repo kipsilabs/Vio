@@ -128,6 +128,10 @@ const (
 	remotePlaybackToken = "tok-remote-playback"
 	// grantedAppToken is member 1's session another app's key opened.
 	grantedAppToken = "tok-granted-app"
+	// keylessAppToken is a granted-app session whose device key row is gone.
+	keylessAppToken = "tok-keyless-app"
+	// liveGrantedAppToken is an unexpired granted-app session token.
+	liveGrantedAppToken = "tok-live-granted-app"
 	// deviceLoginToken is member 1's session a device signed in by code
 	// opened: no kind of its own, so it passes like a password session.
 	deviceLoginToken = "tok-device-login"

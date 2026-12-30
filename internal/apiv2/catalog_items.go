@@ -1314,6 +1314,22 @@ func withQueryBodyLocations(output *CatalogBrowseOutput, err error) (*CatalogBro
 	return output, err
 }
 
+// catalogItemDetail answers the detail page of item id as viewer sees it.
+func (reg *Registry) catalogItemDetail(ctx context.Context, svc CatalogItemService, viewer handlers.ItemViewer, id string) (*CatalogItemDetailOutput, error) {
+	detail, err := readViewerWithLibraryFallback(viewer, func(v handlers.ItemViewer) (*catalogpkg.ItemDetail, error) {
+		viewer = v
+		return svc.ItemDetail(ctx, v, id)
+	})
+	if err != nil {
+		return nil, serviceProblem(err)
+	}
+	out := catalogItemDetailOf(detail, reg.ratingSelection(ctx))
+	if detail != nil {
+		out.Collections = NonNil(reg.itemCollections(ctx, detail, viewer.Access))
+	}
+	return &CatalogItemDetailOutput{Body: out}, nil
+}
+
 func (reg *Registry) getCatalogItem(ctx context.Context, in *CatalogItemDeviceInput) (*CatalogItemDetailOutput, error) {
 	svc, p := reg.catalogItems()
 	if p != nil {
