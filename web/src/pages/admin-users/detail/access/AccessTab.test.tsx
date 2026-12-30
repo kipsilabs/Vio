@@ -119,6 +119,7 @@ const GROUPS: AccessGroup[] = [
     max_profiles: 2,
     allowed_permissions: [PERMISSION_MARKER_EDIT],
     requests_allowed: false,
+    conditional_live_streams: -1,
     is_default: false,
     member_count: 0,
     created_at: "2026-07-01T12:00:00Z",
