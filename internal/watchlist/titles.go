@@ -199,7 +199,7 @@ type TitleTMDB interface {
 // Pass the notification-wrapped provider so a promoted series queues an
 // interest recompute.
 type promotionStore interface {
-	AddToWatchlistAt(ctx context.Context, profileID, mediaItemID string, addedAt time.Time) (bool, error)
+	AddPromotedWatchlistEntry(ctx context.Context, profileID, mediaItemID string, addedAt time.Time, source string) (bool, error)
 	GetWatchlistEntry(ctx context.Context, profileID, mediaItemID string) (*userstore.WatchlistEntry, error)
 	ListWatchlistByMediaItems(ctx context.Context, profileID string, mediaItemIDs []string) (map[string]bool, error)
 }
@@ -247,15 +247,9 @@ type Titles struct {
 	effects  Effects
 	now      func() time.Time
 
-	checkSlots chan struct{}
-	checks     sync.WaitGroup
-	// addUnderLock runs the library watchlist write while the title lock is
-	// held. A one-connection pool can't, so it writes first and then locks;
-	// a remove racing that promotion can leave the item on the library
-	// watchlist.
-	addUnderLock bool
-	// promoteSlots bounds the promotions holding a transaction while they
-	// wait for a second connection, so they can never take the whole pool.
+	checkSlots   chan struct{}
+	checks       sync.WaitGroup
+	binder       userstore.SessionBinder
 	promoteSlots chan struct{}
 }
 
@@ -263,25 +257,15 @@ type Titles struct {
 // provider. tmdbClient may be nil, which disables repair; effects may be nil.
 func NewTitles(pool *pgxpool.Pool, items TitleCatalog, stores userstore.UserStoreProvider, tmdbClient TitleTMDB, effects Effects) *Titles {
 	t := &Titles{
-		repo:       &titlesRepo{pool: pool},
-		catalog:    items,
-		tmdb:       tmdbClient,
-		effects:    effects,
-		now:        func() time.Time { return time.Now().UTC() },
-		checkSlots: make(chan struct{}, maxConcurrentChecks),
+		repo:         &titlesRepo{pool: pool},
+		catalog:      items,
+		tmdb:         tmdbClient,
+		effects:      effects,
+		now:          func() time.Time { return time.Now().UTC() },
+		checkSlots:   make(chan struct{}, maxConcurrentChecks),
+		promoteSlots: make(chan struct{}, maxConcurrentPromotions),
 	}
-	promotions := maxConcurrentPromotions
-	t.addUnderLock = true
-	if pool != nil {
-		// Each promotion holds up to two connections; half the pool leaves the
-		// rest for everything else.
-		maxConns := int(pool.Config().MaxConns)
-		promotions = min(maxConcurrentPromotions, max(1, maxConns/2))
-		// With one connection the library write could never get the second
-		// connection it needs while the lock's transaction holds the first.
-		t.addUnderLock = maxConns >= 2
-	}
-	t.promoteSlots = make(chan struct{}, promotions)
+	t.binder, _ = stores.(userstore.SessionBinder)
 	if stores != nil {
 		t.storeFor = func(ctx context.Context, userID int) (promotionStore, error) {
 			return stores.ForUser(ctx, userID)
@@ -457,11 +441,11 @@ func (s *Titles) libraryMatchesIDs(ctx context.Context, mediaType string, ids []
 // side effects for. A profile with no entries costs one index
 // probe.
 func (s *Titles) PromoteProfile(ctx context.Context, v Viewer) ([]string, error) {
-	addedAt, aliases, err := s.repo.profileEntries(ctx, v.UserID, v.ProfileID)
-	if err != nil || len(addedAt) == 0 {
+	versions, aliases, err := s.repo.profileEntries(ctx, v.UserID, v.ProfileID)
+	if err != nil || len(versions) == 0 {
 		return nil, err
 	}
-	return s.promote(ctx, v, addedAt, aliases)
+	return s.promote(ctx, v, versions, aliases)
 }
 
 // PromoteItem promotes the viewer's entries whose title carries any of the
@@ -477,11 +461,11 @@ func (s *Titles) PromoteItem(ctx context.Context, v Viewer, contentID string) ([
 	for i, a := range itemAliases {
 		providers[i], providerIDs[i] = a.Provider, a.ProviderID
 	}
-	addedAt, aliases, err := s.repo.profileEntriesMatching(ctx, v.UserID, v.ProfileID, mediaType, providers, providerIDs)
-	if err != nil || len(addedAt) == 0 {
+	versions, aliases, err := s.repo.profileEntriesMatching(ctx, v.UserID, v.ProfileID, mediaType, providers, providerIDs)
+	if err != nil || len(versions) == 0 {
 		return nil, err
 	}
-	return s.promote(ctx, v, addedAt, aliases)
+	return s.promote(ctx, v, versions, aliases)
 }
 
 // promote moves each resolved entry onto the library watchlist. Under the
@@ -492,7 +476,7 @@ func (s *Titles) PromoteItem(ctx context.Context, v Viewer, contentID string) ([
 // when the library entry is new to the user: its add inserted it, or it
 // carries the entry's added_at because a node died between the add and the
 // delete. An item that was already on the library watchlist fires nothing.
-func (s *Titles) promote(ctx context.Context, v Viewer, addedAt map[int64]time.Time, aliases []titleAlias) ([]string, error) {
+func (s *Titles) promote(ctx context.Context, v Viewer, versions map[int64]string, aliases []titleAlias) ([]string, error) {
 	if s.catalog == nil || s.storeFor == nil {
 		return nil, nil
 	}
@@ -548,7 +532,7 @@ func (s *Titles) promote(ctx context.Context, v Viewer, addedAt map[int64]time.T
 			continue
 		}
 		contentID := contentIDs[0]
-		moved, newToUser, err := s.promoteOne(ctx, store, v, titleID, contentID, addedAt[titleID])
+		moved, newToUser, err := s.promoteOne(ctx, store, v, titleID, contentID, versions[titleID])
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -567,42 +551,55 @@ func (s *Titles) promote(ctx context.Context, v Viewer, addedAt map[int64]time.T
 // promoteOne moves one entry under its title lock. moved reports that this
 // call deleted the entry; newToUser that the library entry is the promotion's
 // own rather than one the profile already had.
-func (s *Titles) promoteOne(ctx context.Context, store promotionStore, v Viewer, titleID int64, contentID string, entryAddedAt time.Time) (moved, newToUser bool, err error) {
+func (s *Titles) promoteOne(ctx context.Context, store promotionStore, v Viewer, titleID int64, contentID, version string) (moved, newToUser bool, err error) {
 	select {
 	case s.promoteSlots <- struct{}{}:
 	case <-ctx.Done():
 		return false, false, ctx.Err()
 	}
 	defer func() { <-s.promoteSlots }()
-	// addedAt is the moved entry's time: the caller's read before the title
-	// lock, or the entry as it is under the lock.
-	addToLibrary := func(ctx context.Context, addedAt time.Time) (bool, error) {
-		inserted, err := store.AddToWatchlistAt(ctx, v.ProfileID, contentID, addedAt)
+	source := promotionSource(titleID, version)
+	addToLibrary := func(conn *pgx.Conn, addedAt time.Time) (bool, error) {
+		// Reuse the title transaction for stores on this pool. Acquiring a
+		// second connection here would block forever on a pool of one.
+		shared := false
+		if s.binder != nil {
+			if bound, ok := s.binder.BindSession(s.repo.pool, conn, v.UserID); ok {
+				store = bound
+				shared = true
+			}
+		}
+		if !shared {
+			// Different pending titles can resolve to the same item. Order
+			// their promotions even if a SQLite removal separates the inserts.
+			if _, err := conn.Exec(ctx, `SELECT pg_advisory_xact_lock($1::integer,
+				hashtext('watchlist-promotion:' || $2 || ':' || $3))`, v.UserID, v.ProfileID, contentID); err != nil {
+				return false, fmt.Errorf("locking watchlist promotion: %w", err)
+			}
+		}
+		inserted, err := store.AddPromotedWatchlistEntry(ctx, v.ProfileID, contentID, addedAt, source)
 		if err != nil {
 			return false, fmt.Errorf("adding promoted watchlist item: %w", err)
 		}
-		if inserted {
-			return true, nil
+		if !inserted {
+			existing, err := store.GetWatchlistEntry(ctx, v.ProfileID, contentID)
+			if err != nil {
+				return false, fmt.Errorf("reading promoted watchlist item: %w", err)
+			}
+			if existing == nil || existing.Version != source {
+				return false, nil
+			}
 		}
-		existing, err := store.GetWatchlistEntry(ctx, v.ProfileID, contentID)
-		if err != nil {
-			return false, fmt.Errorf("reading promoted watchlist item: %w", err)
+		if !shared {
+			// A SQLite batch may have removed an earlier entry. Replace its
+			// date and aliases in this promotion's transaction, also on retry.
+			if err := ForgetPromotion(ctx, conn, v.UserID, v.ProfileID, contentID); err != nil {
+				return false, err
+			}
 		}
-		return existing != nil && sameStoredTime(existing.AddedAt, addedAt), nil
+		return true, nil
 	}
-	if !s.addUnderLock {
-		// Skip an entry a remove already took, so the window in which a
-		// remove can race the write shrinks to the moments before the lock.
-		if present, err := s.repo.entryExists(ctx, v.UserID, v.ProfileID, titleID); err != nil || !present {
-			return false, false, err
-		}
-		added, err := addToLibrary(ctx, entryAddedAt)
-		if err != nil {
-			return false, false, err
-		}
-		return s.repo.promoteEntry(ctx, v.UserID, v.ProfileID, titleID, contentID, func(context.Context, time.Time) (bool, error) { return added, nil })
-	}
-	return s.repo.promoteEntry(ctx, v.UserID, v.ProfileID, titleID, contentID, addToLibrary)
+	return s.repo.promoteEntry(ctx, v.UserID, v.ProfileID, titleID, contentID, version, addToLibrary)
 }
 
 // sameStoredTime reports whether a user store timestamp is t. Stores keep

@@ -20,7 +20,7 @@ import (
 // SQLite store keeps it.
 type arrivalMemoryWatchlist map[string]time.Time
 
-func (m arrivalMemoryWatchlist) AddToWatchlistAt(_ context.Context, _, mediaItemID string, addedAt time.Time) (bool, error) {
+func (m arrivalMemoryWatchlist) AddPromotedWatchlistEntry(_ context.Context, _, mediaItemID string, addedAt time.Time, _ string) (bool, error) {
 	if _, ok := m[mediaItemID]; ok {
 		return false, nil
 	}

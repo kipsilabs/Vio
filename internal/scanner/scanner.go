@@ -3333,21 +3333,27 @@ func (s *Scanner) processFile(
 			return actionUnchanged, nil, nil
 		}
 
-		// Metadata-only fast path: when the only thing that changed is the
-		// derived identity/grouping (root or content-group-key reassignment),
-		// the media bytes are untouched and existing probe data is still valid.
-		// Rewrite just the identity columns in place — no ffprobe, no OSHash,
-		// no probe-column churn. This decouples identity/grouping-scheme changes
-		// from probing: a library-wide group-key scheme bump (see #319) converges
-		// the stored keys on the next scan without a full-library ffprobe storm.
-		if identityOnlyFastPathEligible(existing, updateReasons) {
+		// Metadata-only fast path: sidecar and grouping changes leave the
+		// video's own probe, hash and markers valid. Rewrite just the identity
+		// and sidecar columns in place — no ffprobe, no OSHash, no probe-column
+		// churn.
+		if withSubtitles, ok := metadataOnlyUpdate(existing, updateReasons); ok {
 			mf := models.MediaFile{
 				MediaFolderID: folder.ID,
 				FilePath:      filePath,
 			}
 			populateScanIdentity(&mf, filePath, folder.Type, assignment, groupAssignment, existing)
+			update := s.fileRepo.UpdateIdentity
+			if withSubtitles {
+				subs, err := externalSubsToStore()
+				if err != nil {
+					return 0, nil, err
+				}
+				mf.ExternalSubtitles = subs
+				update = s.fileRepo.UpdateIdentityAndExternalSubtitles
+			}
 			applied, persistErr := persistIdentityUpdate(&mf,
-				func(file models.MediaFile) (int, error) { return s.fileRepo.UpdateIdentity(ctx, file) },
+				func(file models.MediaFile) (int, error) { return update(ctx, file) },
 				func(file *models.MediaFile) error { return s.enqueueMetadataWork(ctx, folder, file) },
 			)
 			switch {
@@ -3358,8 +3364,7 @@ func (s *Scanner) processFile(
 			default:
 				// The row vanished between the scan-state snapshot and this
 				// write (concurrent delete). Fall through to the full path,
-				// whose upsert re-ingests the file in this scan — the old
-				// behavior before the fast path existed.
+				// whose upsert re-ingests the file in this scan.
 			}
 		}
 
@@ -3625,41 +3630,28 @@ func populateScanIdentity(
 	}
 }
 
-// identityOnlyUpdateReasons reports whether every update reason is a pure
-// identity/grouping reclassification (root or content-group-key reassignment)
-// that can be persisted without re-probing the media bytes. Any other reason —
-// size/mtime change, a reappeared file, missing-probe repair, or a subtitle
-// sidecar change — needs the full update path that re-reads the file. Returns
-// false for an empty slice (nothing to update).
-func identityOnlyUpdateReasons(reasons []string) bool {
-	if len(reasons) == 0 {
-		return false
+// metadataOnlyUpdate reports whether to write the subtitle list and whether
+// the scan can use a metadata update. A full upsert clears extra linkage when
+// a file becomes primary content and fills a missing OSHash and its markers.
+func metadataOnlyUpdate(existing *scanStateFile, reasons []string) (withSubtitles, ok bool) {
+	if len(reasons) == 0 || existing.ExtraID != "" || existing.FileHash == "" {
+		return false, false
 	}
 	for _, reason := range reasons {
 		switch reason {
 		case "group_assignment_changed", "root_assignment_changed":
+		case "external_subtitle_changed", "external_subtitle_missing":
+			// A standing rejection suppresses the probe_repair reason.
+			// Keep the chance to confirm or clear it on a sidecar rescan.
+			if existing.ProbeFailedAt != nil || existing.ProbeUpdatedAt == nil {
+				return false, false
+			}
+			withSubtitles = true
 		default:
-			return false
+			return false, false
 		}
 	}
-	return true
-}
-
-// identityOnlyFastPathEligible reports whether an existing row may take the
-// metadata-only update path (UpdateIdentity, no probe) for the given reasons.
-// Beyond the reasons being pure identity/grouping reassignments, the row
-// itself must not need the full path's side effects:
-//
-//   - A row still linked as an extra is being reclassified as primary content
-//     (extras never reach processFile); only the full upsert clears the extra
-//     linkage so the file can re-enter matching.
-//   - A row without an OSHash needs the full path once — it backfills the hash
-//     and fetches the hash-keyed S3 intro/credits markers, which no later scan
-//     reason would ever repair.
-func identityOnlyFastPathEligible(existing *scanStateFile, reasons []string) bool {
-	return identityOnlyUpdateReasons(reasons) &&
-		existing.ExtraID == "" &&
-		existing.FileHash != ""
+	return withSubtitles, true
 }
 
 // scanStateUpdateReasons lists why a scan must write an existing file's row.

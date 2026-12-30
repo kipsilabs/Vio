@@ -4024,6 +4024,9 @@ func (s *DetailService) buildSeasonDetail(ctx context.Context, season *models.Se
 	}
 	detail.PosterURL = s.PresignImageURL(ctx, season.PosterPath, "poster", string(filter.ImageSizeFor(imagesize.SlotPoster)))
 	detail.BackdropURL = s.PresignImageURL(ctx, backdropPath, "backdrop", string(filter.ImageSizeFor(imagesize.SlotBackdrop)))
+	// The stored paths of the images shown, which seed the Jellyfin-compatible
+	// image tags: the season's own poster, and the backdrop above.
+	detail.PosterPath, detail.BackdropPath = season.PosterPath, backdropPath
 	return detail, nil
 }
 

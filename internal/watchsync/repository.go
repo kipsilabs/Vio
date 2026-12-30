@@ -1884,11 +1884,28 @@ func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, event 
 	return conns, nil
 }
 
+// A target list may predate another worker's claim. Check the row again
+// in both writes so a late event cannot erase a lease or a terminal receipt.
 const reservedScrobbleActions = `'stop_confirming','stop_retry','stop_confirmed',
 	'party_start_pending','party_start_sending','party_stop_pending','party_stop_sending','party_stop_abandoned'`
 
+var errScrobbleSuperseded = errors.New("scrobble superseded by a pending or completed operation")
+
+func (r *PostgresRepository) canDispatchScrobble(ctx context.Context, sessionID string, conn Connection) (bool, error) {
+	var current bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM watch_provider_connections c
+		LEFT JOIN watch_provider_scrobble_sessions p ON p.connection_id=c.id AND p.playback_session_id=$1
+		WHERE c.id=$2 AND c.provider_account_id=$3 AND c.scrobble_enabled
+		  AND (c.rate_limited_until IS NULL OR c.rate_limited_until<=now())
+		  AND (p.party_provider_account_id IS NULL OR p.party_provider_account_id=c.provider_account_id)
+		  AND (p.last_action IS NULL OR p.last_action NOT IN (`+reservedScrobbleActions+`))
+	)`, sessionID, conn.ID, conn.ProviderAccountID).Scan(&current)
+	return current, err
+}
+
 func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event ScrobbleEvent, connectionID string, action string) error {
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		INSERT INTO watch_provider_scrobble_sessions (
 			playback_session_id, connection_id, media_item_id, provider_item_key, kind,
 			imdb_id, tmdb_id, tvdb_id, series_imdb_id, series_tmdb_id, series_tvdb_id,
@@ -1918,6 +1935,7 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 			last_action = EXCLUDED.last_action,
 			last_error = '',
 			updated_at = now()
+		WHERE watch_provider_scrobble_sessions.last_action NOT IN (`+reservedScrobbleActions+`)
 	`, event.PlaybackSessionID, connectionID, event.MediaItemID, event.ProviderItemKey, event.Kind,
 		event.IMDbID, event.TMDBID, event.TVDBID, event.SeriesIMDbID, event.SeriesTMDBID,
 		event.SeriesTVDBID, event.SeasonNumber, event.EpisodeNumber, event.HistoryID,
@@ -1925,11 +1943,14 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 	if err != nil {
 		return fmt.Errorf("upsert scrobble session: %w", err)
 	}
+	if tag.RowsAffected() == 0 {
+		return errScrobbleSuperseded
+	}
 	return nil
 }
 
 func (r *PostgresRepository) UpdateScrobbleSession(ctx context.Context, playbackSessionID string, connectionID string, action string, progress float64, historyID string, lastError string, stopSentAt *time.Time) error {
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE watch_provider_scrobble_sessions
 		SET last_action = $3,
 			last_progress = $4,
@@ -1938,9 +1959,25 @@ func (r *PostgresRepository) UpdateScrobbleSession(ctx context.Context, playback
 			stop_sent_at = COALESCE($7, stop_sent_at),
 			updated_at = now()
 		WHERE playback_session_id = $1 AND connection_id = $2::uuid
+			AND last_action NOT IN (`+reservedScrobbleActions+`)
+			-- The failure of an event says nothing about a later one, which
+			-- may be a finished play's stop.
+			AND ($6 = '' OR last_action = $3)
 	`, playbackSessionID, connectionID, action, progress, historyID, lastError, stopSentAt)
 	if err != nil {
 		return fmt.Errorf("update scrobble session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// Some clients only report a final event. Preserve delivery when
+		// no Start exists, but never send over a reserved operation.
+		var exists bool
+		if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM watch_provider_scrobble_sessions
+			WHERE playback_session_id=$1 AND connection_id=$2::uuid)`, playbackSessionID, connectionID).Scan(&exists); err != nil {
+			return fmt.Errorf("check scrobble session: %w", err)
+		}
+		if exists {
+			return errScrobbleSuperseded
+		}
 	}
 	return nil
 }

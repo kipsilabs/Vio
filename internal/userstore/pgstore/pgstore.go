@@ -16,13 +16,20 @@ import (
 type PostgresUserStore struct {
 	pool   *pgxpool.Pool
 	userID int
-	// db begins transactions on the pool (or the connection a bound session
-	// holds, once binding exists); the preference-settings transaction runs on it.
-	db *pgxpool.Pool
+	// db runs the profile reads, the profile update, the preference-settings
+	// transaction, profile delete, watchlist entry read and promotion insert.
+	// It is the pool or the connection held by the caller (BindSession).
+	db storeExecutor
 	// adminDefaults is the administrator's defaults reader the settings read
 	// routes resolve with, so an edit is judged on the same effective value
 	// (nil resolves every default from the contract).
 	adminDefaults settingsresolve.ServerSettings
+}
+
+// storeExecutor is the pool or one connection held by the caller.
+type storeExecutor interface {
+	preferenceSettingsExecutor
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // Compile-time interface check.

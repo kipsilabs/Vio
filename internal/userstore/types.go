@@ -373,6 +373,7 @@ type WatchlistEntry struct {
 	ProfileID   string
 	MediaItemID string
 	AddedAt     string
+	Version     string
 }
 
 // NotInterestedEntry is a movie or series a profile marked Not interested.

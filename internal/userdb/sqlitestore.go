@@ -461,6 +461,14 @@ func (s *SQLiteUserStore) AddToWatchlistAt(_ context.Context, profileID, mediaIt
 	return AddToWatchlistAt(s.db, profileID, mediaItemID, addedAt)
 }
 
+func (s *SQLiteUserStore) AddPromotedWatchlistEntry(_ context.Context, profileID, mediaItemID string, addedAt time.Time, _ string) (bool, error) {
+	return AddToWatchlistAt(s.db, profileID, mediaItemID, addedAt)
+}
+
+func (s *SQLiteUserStore) RemoveObservedWatchlistEntry(ctx context.Context, profileID, mediaItemID, _ string) (bool, error) {
+	return RemoveFromWatchlist(ctx, s.db, profileID, mediaItemID)
+}
+
 func (s *SQLiteUserStore) RemoveFromWatchlist(ctx context.Context, profileID, mediaItemID string) (bool, error) {
 	return RemoveFromWatchlist(ctx, s.db, profileID, mediaItemID)
 }
