@@ -1653,9 +1653,6 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 	// item-level phase: an Identify, and a refresh whose local files conflict
 	// with an admin's Identify choice.
 	skipLocalProvider := req.Mode == ModeIdentify
-	// confirmedTMDBID is the TMDB ID of an initial match that TMDB itself
-	// returned in this run, so its details are unlikely to reject it.
-	var confirmedTMDBID string
 
 	switch req.Mode {
 	case ModeInitialMatch:
@@ -2044,7 +2041,6 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		if matched && winner != nil {
 			maps.Copy(replacedProviderIDKeys,
 				applyCandidateProviderIDConsensus(accumulatedIDs, winner, quarantinedProviderIDKeys))
-			confirmedTMDBID = winner.ConfirmedProviderIDs["tmdb"]
 		}
 
 	case ModeIdentify:
@@ -2274,14 +2270,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 	// localMetadataUnreadable marks the levels where a fill-empty pass went on
 	// without a local sidecar it could not read (withLocalMetadataUnreadable).
 	var localMetadataUnreadable localArtworkLevel
-	var early map[*PluginProvider]*earlyDetails
-	defer func() {
-		for _, lookup := range early { // A run can end before it uses one.
-			lookup.stop()
-			<-lookup.done
-		}
-	}()
-	for i, p := range itemChain {
+	for _, p := range itemChain {
 		mp, ok := p.(MetadataProvider)
 		if !ok {
 			continue
@@ -2294,7 +2283,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		if isIdentityHinter && skipLocalProvider {
 			continue
 		}
-		metadataReq := MetadataRequest{
+		result, err := mp.GetMetadata(ctx, MetadataRequest{
 			ProviderIDs:               accumulatedIDs,
 			ContentType:               contentType,
 			Language:                  req.Language,
@@ -2305,13 +2294,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			PrimarySidecarSearchPaths: primarySidecarSearchPaths,
 			GroupTitle:                groupTitle,
 			GroupYear:                 groupYear,
-		}
-		plugin, isPlugin := p.(*PluginProvider)
-		// Local providers come first in the chain and can still change the IDs.
-		if isPlugin && early == nil && confirmedTMDBID != "" && contentType == matchContentTypeMovie && onlyTMDBID(accumulatedIDs) {
-			early = startEarlyDetails(ctx, itemChain[i+1:], metadataReq)
-		}
-		result, err := early[plugin].orAsk(ctx, mp, metadataReq)
+		})
 		if keepStoredValuesOnLocalReadError(req.Mode, err) {
 			return nil, fmt.Errorf("metadata: %s: %w", p.Slug(), err)
 		}

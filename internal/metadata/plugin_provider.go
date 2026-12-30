@@ -74,10 +74,7 @@ type PluginProvider struct {
 	// declared (rating_sources); GetMetadata keeps them alongside Silo's
 	// built-in sources.
 	declaredRatingSources map[string]struct{}
-	// bulkLookupLimit is how many concurrent lookups the capability can combine
-	// into one upstream request (bulk_lookup_limit), or 0.
-	bulkLookupLimit int
-	clientFactory   pluginMetadataClientFactory
+	clientFactory         pluginMetadataClientFactory
 }
 
 func NewPluginProvider(settings map[string]string, resolver pluginMetadataResolver) (*PluginProvider, error) {

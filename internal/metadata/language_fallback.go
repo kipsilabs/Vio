@@ -402,7 +402,7 @@ func (s *MetadataService) fetchFallbackText(
 		}
 	}
 	if len(episodeSeasons) > 0 {
-		if fetched.episodes, err = fetchFallbackEpisodes(fetchCtx, s.providerRPCLimiter(), sources.episode, providerIDs, language, episodeSeasons, req.clearsUnsentValues()); err != nil {
+		if fetched.episodes, err = fetchFallbackEpisodes(fetchCtx, sources.episode, providerIDs, language, episodeSeasons, req.clearsUnsentValues()); err != nil {
 			return nil, err
 		}
 	}
@@ -553,54 +553,24 @@ func collectFallbackSeasons(out map[int]SeasonResult, seasons []SeasonResult, la
 	}
 }
 
-// fetchFallbackEpisodes asks for every (season, provider) pair at once, within
-// maxConcurrentEpisodeFetches and the limit sem shares, and collects the answers
-// in season and chain order. A Reset to Provider asks in turn, because it stops
-// at the first provider that doesn't answer.
-func fetchFallbackEpisodes(ctx context.Context, sem chan struct{}, chain []Provider, providerIDs map[string]string, language string, seasonNumbers []int, reset bool) (map[episodeResultKey]EpisodeResult, error) {
-	type episodeFetch struct {
-		provider EpisodeProvider
-		season   int
-		episodes []EpisodeResult
-		err      error
-	}
-	var fetches []episodeFetch
+func fetchFallbackEpisodes(ctx context.Context, chain []Provider, providerIDs map[string]string, language string, seasonNumbers []int, reset bool) (map[episodeResultKey]EpisodeResult, error) {
+	out := make(map[episodeResultKey]EpisodeResult)
 	for _, seasonNumber := range seasonNumbers {
 		for _, p := range remoteTextProviders(chain) {
-			if ep, ok := seriesEpisodeFetcher(p, providerIDs); ok {
-				fetches = append(fetches, episodeFetch{provider: ep, season: seasonNumber})
+			ep, ok := p.(EpisodeProvider)
+			if !ok {
+				continue
 			}
-		}
-	}
-	ask := func(f *episodeFetch) {
-		f.episodes, f.err = f.provider.GetEpisodes(ctx, EpisodesRequest{ProviderIDs: providerIDs, SeasonNumber: f.season, Language: language})
-	}
-	if !reset {
-		runIndexed(len(fetches), maxConcurrentEpisodeFetches, func(i int) {
-			release, err := acquireProviderRPCSlot(ctx, sem)
+			episodes, err := ep.GetEpisodes(ctx, EpisodesRequest{ProviderIDs: providerIDs, SeasonNumber: seasonNumber, Language: language})
 			if err != nil {
-				fetches[i].err = err
-				return
+				if failure := resetProviderFailure(reset, p, language+" fallback episodes", err); failure != nil {
+					return nil, failure
+				}
+				logFallbackFetchError(ctx, p, language, "episodes", err)
+				continue
 			}
-			defer release()
-			ask(&fetches[i])
-		})
-	}
-
-	out := make(map[episodeResultKey]EpisodeResult)
-	for i := range fetches {
-		f := &fetches[i]
-		if reset {
-			ask(f)
+			collectFallbackEpisodes(out, episodes, language)
 		}
-		if f.err != nil {
-			if failure := resetProviderFailure(reset, f.provider, language+" fallback episodes", f.err); failure != nil {
-				return nil, failure
-			}
-			logFallbackFetchError(ctx, f.provider, language, "episodes", f.err)
-			continue
-		}
-		collectFallbackEpisodes(out, f.episodes, language)
 	}
 	return out, nil
 }
