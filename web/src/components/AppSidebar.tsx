@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import ViewTransitionLink from "@/components/ViewTransitionLink";
@@ -11,10 +11,20 @@ import {
   UNCATEGORIZED_APP_GROUP,
   type AppNavLink,
 } from "@/components/AppSidebar.logic";
-import { VioBrand } from "@/components/VioBrand";
+import { SiloBrand } from "@/components/SiloBrand";
 import { findLibraryType } from "@/components/admin/libraries/libraryTypes";
 import { useAuth } from "@/hooks/useAuth";
-import { useT } from "@/i18n";
+import { useLiveTVAvailable } from "@/hooks/queries/tv";
+import { useIntentPrefetch } from "@/hooks/useIntentPrefetch";
+import { speculationAllowed } from "@/lib/intentPrefetch";
+import {
+  ensureExtraMessages,
+  loadAdminTranslations,
+  requestAdminMessages,
+  requestExtraMessages,
+  useT,
+} from "@/i18n";
+import { getAppLocale } from "@/lib/appLocale";
 import { useSidebarEntrance, type SidebarSwap } from "@/hooks/useSidebarSwap";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
@@ -27,6 +37,8 @@ import { useNotificationCapability } from "@/hooks/queries/notificationWebhooks"
 import { usePluginSettingsList } from "@/hooks/queries/pluginSettings";
 import { useCriticalContentLoaded } from "@/lib/startupPriority";
 import { useMyMediaRequests, useRequestFeatureStatus } from "@/hooks/queries/useRequests";
+import { canReportIssues } from "@/api/v2/issues";
+import { useIssueStatus } from "@/hooks/queries/issues";
 import { useSidebarPins, useToggleSidebarPin } from "@/hooks/queries/sidebarPins";
 import { menuItemPinRef, usePinLabel } from "@/hooks/queries/pinLabels";
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
@@ -56,6 +68,7 @@ import {
   Heart,
   List,
   Clock,
+  Flag,
   FolderOpen,
   LogOut,
   UserCircle,
@@ -63,6 +76,7 @@ import {
   Settings,
   Sparkles,
   CalendarDays,
+  Tv,
   Home,
   UsersRound,
   ChevronDown,
@@ -77,6 +91,7 @@ import { useUICustomization } from "@/hooks/useUICustomization";
 import { menuItemKey } from "@/lib/uiCustomization";
 import { Direction } from "radix-ui";
 import { getInitial } from "@/lib/text";
+import { LIVE_PATH } from "@/lib/tv/paths";
 
 // Same icons the admin library-type picker shows; Library only for a type the
 // picker does not know.
@@ -198,12 +213,29 @@ interface AppSidebarProps {
 /**
  * The menu's Settings item opens the settings shell on its first page. Loading
  * their code when the menu opens means the click lands on a drawn page rather
- * than a blank frame while the chunks arrive.
+ * than a blank frame while the chunks arrive. Opening the menu is not choosing
+ * Settings, so Save-Data and 2G skip it (`speculationAllowed`).
  */
 function preloadSettings() {
+  requestExtraMessages();
   void import("@/pages/SettingsLayout");
   void import("@/components/settings/UserSettingsSidebar");
   void import("@/pages/settings/PlaybackSettings");
+}
+
+/**
+ * The admin area's code and text, warmed when the Admin link shows intent. The
+ * returned promise settles once the code and both catalogs have, so the
+ * prefetch slot stays taken until then.
+ */
+function preloadAdmin(): Promise<unknown> {
+  requestAdminMessages();
+  requestExtraMessages();
+  return Promise.allSettled([
+    import("@/components/AdminLayout"),
+    loadAdminTranslations(getAppLocale().catalog),
+    ensureExtraMessages(),
+  ]);
 }
 
 interface ResolvedPrimaryMenuLink {
@@ -240,12 +272,16 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
       canSwitchProfile(household.data.length, household.maxProfiles));
   const displayName = profile?.name ?? user?.username ?? t("web.shell.profile.fallbackName");
   const showAdminNav = useIsActingAdmin();
+  const adminIntent = useIntentPrefetch(showAdminNav ? "/admin" : null, preloadAdmin, "intent");
   const { data: libraries } = useUserLibraries();
   const { pins } = useSidebarPins();
   const { togglePin, canToggle } = useToggleSidebarPin();
   const { primaryMenu } = useUICustomization();
-  const { data: pluginSettings } = usePluginSettingsList();
-  const requestStatus = useRequestFeatureStatus();
+  // Keep optional navigation reads behind Home's first cards. The route
+  // itself can still request its capabilities immediately.
+  const criticalContentLoaded = useCriticalContentLoaded();
+  const { data: pluginSettings } = usePluginSettingsList(criticalContentLoaded);
+  const requestStatus = useRequestFeatureStatus({ enabled: criticalContentLoaded });
   const requestsEnabled = requestStatus.data?.requests_enabled === true;
   // A profile blocked from requests keeps the hub only to see and cancel the
   // requests it made itself, so the link shows only when it has some. For
@@ -253,19 +289,24 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
   const profileRequestsBlocked = profile?.requests_allowed === false;
   const ownRequests = useMyMediaRequests(
     { limit: 1 },
-    { enabled: requestsEnabled && profileRequestsBlocked, pollDownloads: false },
+    {
+      enabled: criticalContentLoaded && requestsEnabled && profileRequestsBlocked,
+      pollDownloads: false,
+    },
   );
   const showRequestsNav =
     requestsEnabled && (!profileRequestsBlocked || (ownRequests.data?.length ?? 0) > 0);
+  const showIssuesNav = canReportIssues(useIssueStatus({ enabled: criticalContentLoaded }).data);
+  // Hidden until the capability says TV channels are on and this profile may
+  // use them, so the entry never shows and then goes.
+  const { available: showLiveTVNav } = useLiveTVAvailable({ enabled: Boolean(profile) });
   // Optimistic while loading (the setting defaults to on, so hiding until the
   // capability resolves would flash); hidden when the admin kill switch is off
   // or the server has no notifications API (worker modes → query errors).
-  const notificationCapability = useNotificationCapability();
+  const notificationCapability = useNotificationCapability(criticalContentLoaded);
   const showNotificationsNav = notificationCapability.isError
     ? false
     : (notificationCapability.data?.in_app.enabled ?? true);
-  // The badge waits for the page's first content (see startupPriority).
-  const criticalContentLoaded = useCriticalContentLoaded();
   const { data: unreadNotifications } = useUnreadNotificationCount(
     Boolean(profile) && showNotificationsNav && criticalContentLoaded,
   );
@@ -400,7 +441,8 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
       }
     });
   }, [libraries, pinLabel, primaryMenu, t]);
-  const showDiscoverNav = primaryMenuLinks === null || showRequestsNav || showNotificationsNav;
+  const showDiscoverNav =
+    primaryMenuLinks === null || showRequestsNav || showLiveTVNav || showNotificationsNav;
 
   const catalogState = useMemo(
     () =>
@@ -441,6 +483,21 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
   const sidebarExpanded = isSidebarExpanded(collapsed, hovered, profileMenuOpen);
   const showLabels = sidebarExpanded;
   const railCollapsed = isSidebarRailCollapsed(collapsed, sidebarExpanded);
+  // While the rail is hover-expanded over a title's page, leaving that page
+  // keeps the sidebar at full width: nothing slides. Chrome that follows the
+  // sidebar's collapse (app.css, `.follows-sidebar-collapse`) reads this to
+  // skip its hold, or it would start at the rail's edge and slide over the
+  // already-wide sidebar. A layout effect, so the attribute is still set on
+  // the frame the offset snaps.
+  const overlayExpanded = collapsed && sidebarExpanded;
+  useLayoutEffect(() => {
+    if (!overlayExpanded) return;
+    const root = document.documentElement;
+    root.dataset.sidebarOverlayExpanded = "true";
+    return () => {
+      delete root.dataset.sidebarOverlayExpanded;
+    };
+  }, [overlayExpanded]);
   const [librariesExpanded, setLibrariesExpanded] = useState(true);
   const [expandedLibraries, setExpandedLibraries] = useState<Set<number>>(
     () =>
@@ -533,6 +590,8 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
     // moving overflow frame that narrows it to the 64px rail. The right border lives on a
     // border box, so the border rides along and lands exactly on the rail edge.
     <aside
+      // Arrowing into the sidebar lands on the current page's entry.
+      data-nav-group
       data-collapsed={railCollapsed ? "true" : undefined}
       className="border-sidebar-border/70 sidebar-surface fixed start-0 top-0 bottom-0 z-40 w-[260px] overflow-hidden border-e"
       onMouseEnter={handleMouseEnter}
@@ -560,13 +619,13 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
             aria-hidden={!showLabels}
             className={`sidebar-fade absolute start-5 ${showLabels ? "opacity-100" : "opacity-0"}`}
           >
-            <VioBrand variant="wordmark" className="h-12 w-[112px]" />
+            <SiloBrand variant="wordmark" className="h-12 w-[112px]" />
           </span>
           <span
             aria-hidden={showLabels}
             className={`sidebar-fade absolute start-3.5 ${showLabels ? "opacity-0" : "opacity-100"}`}
           >
-            <VioBrand variant="mark" className="h-9 w-9" />
+            <SiloBrand variant="mark" className="h-9 w-9" />
           </span>
         </ViewTransitionLink>
 
@@ -896,6 +955,25 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
                     </ViewTransitionLink>
                   </li>
                 ) : null}
+                {showLiveTVNav && (
+                  <li>
+                    <ViewTransitionLink
+                      to={LIVE_PATH}
+                      onClick={onNavigate}
+                      className={navLinkClass(LIVE_PATH)}
+                      aria-current={isActive(LIVE_PATH) ? "page" : undefined}
+                    >
+                      {isActive(LIVE_PATH) && (
+                        <span
+                          className="absolute start-0 top-1/2 h-[18px] w-[3px] -translate-y-1/2 rounded-e-sm"
+                          style={{ background: "var(--primary)" }}
+                        />
+                      )}
+                      <Tv className="h-[18px] w-[18px] shrink-0" />
+                      <SidebarLabel show={showLabels}>{t("web.tv.title")}</SidebarLabel>
+                    </ViewTransitionLink>
+                  </li>
+                )}
                 {showNotificationsNav && (
                   <li>
                     <ViewTransitionLink
@@ -1040,6 +1118,25 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
                   <SidebarLabel show={showLabels}>{t("web.shell.sidebar.history")}</SidebarLabel>
                 </ViewTransitionLink>
               </li>
+              {showIssuesNav && (
+                <li>
+                  <ViewTransitionLink
+                    to="/issues"
+                    onClick={onNavigate}
+                    className={navLinkClass("/issues")}
+                    aria-current={isActive("/issues") ? "page" : undefined}
+                  >
+                    {isActive("/issues") && (
+                      <span
+                        className="absolute start-0 top-1/2 h-[18px] w-[3px] -translate-y-1/2 rounded-e-sm"
+                        style={{ background: "var(--primary)" }}
+                      />
+                    )}
+                    <Flag className="h-[18px] w-[18px] shrink-0" />
+                    <SidebarLabel show={showLabels}>{t("web.issues.sidebar.label")}</SidebarLabel>
+                  </ViewTransitionLink>
+                </li>
+              )}
             </ul>
           </div>
 
@@ -1077,6 +1174,7 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
             <Link
               to="/admin"
               onClick={onNavigate}
+              {...adminIntent}
               className={navLinkClass("/admin")}
               aria-current={isActive("/admin") ? "page" : undefined}
             >
@@ -1091,7 +1189,7 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
               if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
               hoverTimerRef.current = null;
               setProfileMenuOpen(open);
-              if (open) preloadSettings();
+              if (open && speculationAllowed()) preloadSettings();
               if (!open && !collapsed) return;
               setHovered(open);
             }}
