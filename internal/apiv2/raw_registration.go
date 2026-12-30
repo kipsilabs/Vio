@@ -23,6 +23,10 @@ type RawOperation struct {
 	// WildcardParam names a terminal path parameter that captures nested paths.
 	// OpenAPI retains {name}; Chi receives its corresponding /* route.
 	WildcardParam string
+	// TimingAllowOrigin lets a player page on another origin read the
+	// connection's protocol from Resource Timing, so it does not send parallel
+	// ranges over HTTP/2 or HTTP/3. CORS itself covers every route (cors.go).
+	TimingAllowOrigin bool
 	// QuietLog writes the request's access line at debug level unless the
 	// answer is a refusal for the rate limit (429) or a server fault (5xx
 	// other than 503). For images a page asks for by the dozen, which the
@@ -140,6 +144,11 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	if reg.hasDeclaredRoute(op.Method, rawRouterPath(op.Path, raw.WildcardParam)) {
 		fail("duplicate raw route")
 	}
+	if op.SameOrigin {
+		// Neither the CORS exclusion nor the Fetch Metadata gate covers raw
+		// routes, so accepting the flag here would fail open.
+		fail("SameOrigin is for structured operations")
+	}
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
@@ -203,11 +212,23 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 		r, w := humachi.Unwrap(ctx)
 		handler.ServeHTTP(w, r.WithContext(ctx.Context()))
 	}
-	for _, middleware := range []func(huma.Context, func(huma.Context)){observeIdentity, classGate(reg.deps), observeOperation} {
+	middlewares := []func(huma.Context, func(huma.Context)){observeIdentity, classGate(reg.deps), observeOperation}
+	if raw.TimingAllowOrigin {
+		// Last wraps outermost.
+		middlewares = append(middlewares, exposeTiming)
+	}
+	for _, middleware := range middlewares {
 		next := serve
 		serve = func(ctx huma.Context) { middleware(ctx, next) }
 	}
 	reg.api.Adapter().Handle(&routeOp, serve)
+}
+
+// exposeTiming runs outside the authorization gate, so a refusal carries the
+// header too.
+func exposeTiming(ctx huma.Context, next func(huma.Context)) {
+	ctx.SetHeader("Timing-Allow-Origin", "*")
+	next(ctx)
 }
 
 func rawRouterPath(documentPath, wildcard string) string {

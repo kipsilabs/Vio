@@ -16,6 +16,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/netaccess"
 )
 
 // The rest of the auth domain: provider discovery, token refresh, the
@@ -246,7 +247,7 @@ func registerAuthSessions(reg *Registry) {
 	setup.Description = "Its preflight is not granted and its answers carry no CORS headers, so a page on another origin can neither send it JSON nor read the answer. A request whose Sec-Fetch-Site names another site is refused with 403 permission_denied before anything else is judged, and a body whose media type is not JSON is refused with 415: a page someone visits cannot claim a server that has no administrator yet."
 	// Setup already completed is 409 conflict (v1: 401 setup_complete).
 	setup.Errors = []int{http.StatusConflict}
-	Register(reg, Operation{Operation: setup, RetrySafety: RetrySafetyNonRetryable, Class: ClassPublic, ServiceBacked: true, RateLimitBucket: setupDomain}, reg.setupServer)
+	Register(reg, Operation{Operation: setup, RetrySafety: RetrySafetyNonRetryable, Class: ClassPublic, ServiceBacked: true, RateLimitBucket: setupDomain, SameOrigin: true}, reg.setupServer)
 	Register(reg, Operation{
 		Operation: humaOp(http.MethodGet, Prefix+"/auth/signup", "getSignupStatus", "auth",
 			"Report whether public invited signup is enabled."),
@@ -270,6 +271,12 @@ func registerAuthSessions(reg *Registry) {
 func (reg *Registry) listAuthProviders(ctx context.Context, _ *struct{}) (*AuthProviderCollectionOutput, error) {
 	if reg.deps.Sessions == nil {
 		return nil, unavailable(loginDomain)
+	}
+	if r := requestFrom(ctx); r != nil && crossSiteBrowserRequest(r) {
+		// A page on another origin learns nothing about the device that sent
+		// the request: no network provider, no owner's name, and no peer
+		// lookup to time. Its sign-in would be refused anyway (SameOrigin).
+		ctx = netaccess.WithPath(ctx, netaccess.Path{})
 	}
 	discovery, err := reg.deps.Sessions.DiscoverProviders(ctx)
 	if err != nil {
