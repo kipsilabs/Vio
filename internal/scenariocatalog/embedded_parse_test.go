@@ -5,7 +5,7 @@ import "testing"
 func TestOperationClassFromEmbeddedDocument(t *testing.T) {
 	for id, want := range map[string]string{
 		"getSetupStatus":          "public",
-		"listPersonalAPIKeys":     "authenticated",
+		"listPersonalAPIKeys":     "profile_scoped",
 		"getAdminSystemResources": "acting_admin",
 		"getProfileSectionFlags":  "profile_scoped",
 	} {

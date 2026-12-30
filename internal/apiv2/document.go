@@ -647,6 +647,7 @@ func registerAll(reg *Registry) {
 	registerAdminProfileSections(reg)
 	registerAdminProfiles(reg)
 	registerAdminProfileSetEdits(reg)
+	registerAdminProfileCatalog(reg)
 	registerAdminAccessGroups(reg)
 	registerPreferences(reg)
 	registerHome(reg)
