@@ -212,12 +212,28 @@ func fakeEpisode(n int) handlers.EpisodeView {
 	return ep
 }
 
-func (f *fakeCatalog) ItemUnavailableEpisodes(context.Context, handlers.ItemViewer, string) ([]handlers.EpisodeView, error) {
-	panic("unused")
+func (f *fakeCatalog) ItemUnavailableEpisodes(_ context.Context, _ handlers.ItemViewer, id string) ([]handlers.EpisodeView, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if id != "series:signal-harbor-S01" {
+		return nil, notFoundItem()
+	}
+	missing := handlers.EpisodeView{ContentID: "episode:signal-harbor-s01e08", SeasonNumber: 1, EpisodeNumber: 8, Title: "The Last Beacon", AirDate: "2022-03-25"}
+	upcoming := handlers.EpisodeView{ContentID: "episode:signal-harbor-s01e10", SeasonNumber: 1, EpisodeNumber: 10, Title: "Next Week", AirDate: "2099-01-07"}
+	return []handlers.EpisodeView{missing, upcoming}, nil
 }
 
-func (f *fakeCatalog) SeasonRequestTitle(context.Context, handlers.ItemViewer, string) (mediarequests.SeasonRequestTitle, error) {
-	panic("unused")
+func (f *fakeCatalog) SeasonRequestTitle(_ context.Context, _ handlers.ItemViewer, id string) (mediarequests.SeasonRequestTitle, error) {
+	if f.err != nil {
+		return mediarequests.SeasonRequestTitle{}, f.err
+	}
+	number := map[string]int{"series:signal-harbor-S01": 1, "series:signal-harbor-S02": 2}[id]
+	if number == 0 {
+		return mediarequests.SeasonRequestTitle{}, notFoundItem()
+	}
+	year, tvdb := 2022, 900000042
+	return mediarequests.SeasonRequestTitle{SeriesContentID: "series:signal-harbor", Season: number, TMDBID: 900000041, TVDBID: &tvdb, IMDbID: "tt900000043", Title: "Signal Harbor", Year: &year}, nil
 }
 
 func (f *fakeCatalog) ItemEpisodes(_ context.Context, _ handlers.ItemViewer, id string) ([]handlers.EpisodeView, error) {
