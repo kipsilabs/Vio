@@ -445,6 +445,7 @@ export interface UpdateItemMetadataRequest {
   studios?: string[];
   networks?: string[];
   countries?: string[];
+  custom_tags?: string[];
   release_date?: string | null;
   first_air_date?: string | null;
   last_air_date?: string | null;

@@ -2,10 +2,6 @@ import { useCallback, useState } from "react";
 import { joinList } from "@/lib/appLocale";
 import type { ItemDetail } from "@/api/types";
 import { useToggleFavorite } from "@/hooks/queries/favorites";
-import { episodeName } from "@/lib/episodeCardLabels";
-import { issueTargetOfItem } from "@/lib/issueText";
-import { useCatchUpAction } from "./useCatchUpAction";
-import { useDetailWatchedActions } from "./useDetailWatchedActions";
 import { useDeleteRating, useSetRating } from "@/hooks/queries/ratings";
 import { useToggleWatchlist } from "@/hooks/queries/watchlist";
 import { canMarkNotInterested, useToggleNotInterested } from "@/hooks/queries/notInterested";
@@ -16,15 +12,19 @@ import {
   useTitleAllowanceProfiles,
 } from "@/hooks/queries/titleAllowances";
 import { useT } from "@/i18n";
+import { episodeName } from "@/lib/episodeCardLabels";
 
 import ActionBar, { type ActionBarProps } from "./ActionBar";
+import { issueTargetOfItem } from "@/lib/issueText";
+import { useCatchUpAction } from "./useCatchUpAction";
+import { useDetailWatchedActions } from "./useDetailWatchedActions";
 
 type UserActionProps =
   | "isWatched"
   | "watchedLabel"
   | "onToggleWatched"
   | "isUpdatingWatched"
-  | "onResetProgress"
+  | "onMarkUnwatched"
   | "onToggleFavorite"
   | "isFavorite"
   | "onToggleWatchlist"
@@ -56,7 +56,6 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
   const { mutate: toggleNotInterested } = useToggleNotInterested(item.content_id);
   const { mutate: setRating } = useSetRating(item.content_id);
   const { mutate: deleteRating } = useDeleteRating(item.content_id);
-
   const handleToggleFavorite = useCallback(
     () => toggleFavorite(isFavorite),
     [isFavorite, toggleFavorite],

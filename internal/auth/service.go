@@ -79,10 +79,12 @@ type TokenPair struct {
 	ExpiresIn    int // seconds until access token expires
 	// SessionID is the login session the pair authenticates.
 	SessionID string
-	// User is the account read while an OAuth completion opens its session.
-	// Other token-pair paths return their account separately.
+	// User is the account read while an OAuth completion opens its session,
+	// or while Refresh checks the session. Other token-pair paths return
+	// their account separately.
 	User *models.User
-	// GrantedApp marks a pair whose session another app's key opened.
+	// GrantedApp marks a refreshed session another app's key opened (a key
+	// enrolled through a grant), set by Refresh.
 	GrantedApp bool
 }
 
@@ -122,9 +124,6 @@ type Service struct {
 	order        []string
 	pluginSource PluginProviderSource
 	accounts     *AccountProvisioner
-	// withdrawer withdraws the direct-connection entries of a key session
-	// the app-key switch ended at renewal; nil until SetSessionWithdrawer.
-	withdrawer SessionWithdrawer
 	// recheck re-checks sessions opened through an external provider at
 	// refresh; nil skips it.
 	recheck *ProviderRecheck
@@ -138,8 +137,12 @@ type Service struct {
 	signInFolds signInFoldCache
 	// sessionsRevoked runs after a password change signed the account out
 	// of its other sessions; see OnSessionsRevoked.
-	sessionsRevoked      func(ctx context.Context, userID int)
+	sessionsRevoked      func(ctx context.Context, userID int, keptSessionID string)
 	authProvidersChanged func(context.Context)
+	// withdrawer withdraws the direct-connection entries of a key session
+	// that renewal ended because the app key switch is off, after that
+	// commits; nil until SetSessionWithdrawer.
+	withdrawer SessionWithdrawer
 }
 
 // PluginProviderSource supplies the current auth-plugin providers. The
@@ -221,12 +224,14 @@ func (s *Service) Login(ctx context.Context, username, password, deviceName, ip 
 }
 
 // DemoLogin signs a visitor in to the public demo account: the account
-// demo.username names while demo.enabled is on. The session is an ordinary
-// login session, the one a visitor who typed the account's password gets, so
-// demo mode restricts it as it restricts them. It returns ErrDemoLoginDisabled
-// while demo mode is off, and ErrDemoLoginNotConfigured when demo.username is
-// empty or names an account that is missing, disabled, an administrator, or
-// holding a temporary password.
+// demo.username names while demo.enabled is on. The session records that
+// demo sign-in opened it (models.SessionOpenedDemo): demo mode restricts it
+// as it restricts a visitor who typed the account's password, and, since the
+// visitor presented no credential, it can never create lasting access to the
+// account, during the demo or after it (SessionOrigin.Allows). It returns
+// ErrDemoLoginDisabled while demo mode is off, and ErrDemoLoginNotConfigured
+// when demo.username is empty or names an account that is missing, disabled,
+// an administrator, or holding a temporary password.
 func (s *Service) DemoLogin(ctx context.Context, deviceName, ip string) (*TokenPair, *models.User, error) {
 	if s.settings == nil || s.users == nil || s.sessions == nil {
 		return nil, nil, ErrDemoLoginDisabled
@@ -271,6 +276,7 @@ func (s *Service) DemoLogin(ctx context.Context, deviceName, ip string) (*TokenP
 			DeviceName: deviceName,
 			IPAddress:  ip,
 			ExpiresAt:  time.Now().Add(s.jwt.RefreshExpiry()),
+			OpenedVia:  models.SessionOpenedDemo,
 		})
 	})
 	if errors.Is(err, ErrDemoLoginNotConfigured) {
@@ -583,10 +589,15 @@ func (s *Service) SetPluginProviderSource(src PluginProviderSource) {
 	s.pluginSource = src
 }
 
+// SetSessionWithdrawer wires what runs for a key session that renewal ended
+// because the app key switch is off, once that has committed.
+func (s *Service) SetSessionWithdrawer(w SessionWithdrawer) { s.withdrawer = w }
+
 // OnSessionsRevoked registers fn to run after ChangePassword signed the
 // account out of its other sessions, so every replica drops the
-// Jellyfin-compatible sessions it holds in memory.
-func (s *Service) OnSessionsRevoked(fn func(ctx context.Context, userID int)) {
+// Jellyfin-compatible sessions it holds in memory. fn receives the login
+// session that made the change, the one session that stays signed in.
+func (s *Service) OnSessionsRevoked(fn func(ctx context.Context, userID int, keptSessionID string)) {
 	s.sessionsRevoked = fn
 }
 
@@ -759,6 +770,7 @@ func (s *Service) OpenIdentitySession(ctx context.Context, db OAuthSessionDB, c 
 		IPAddress:  c.IP,
 		ExpiresAt:  time.Now().Add(s.jwt.RefreshExpiry()),
 		IdentityID: identityRef(c.IdentityID),
+		OpenedVia:  models.SessionOpenedProvider,
 	}
 	if err := s.sessions.createWithQuerier(ctx, db, session); err != nil {
 		return nil, fmt.Errorf("creating session: %w", err)
@@ -806,9 +818,9 @@ func lockOAuthIdentity(ctx context.Context, db OAuthSessionDB, userID int, ident
 	// lock held here, and it ended the account's sessions: this one must not
 	// open after it.
 	var refused bool
-	err = db.QueryRow(ctx, `SELECT last_check_status = ANY($4) OR pending_refusal = ANY($4) FROM plugin_auth_identities
-		WHERE id = $1 AND user_id = $2 AND plugin_installation_id = $3 FOR UPDATE`,
-		identityID, userID, installationID, refusalStatuses).Scan(&refused)
+	err = db.QueryRow(ctx, `SELECT `+identityRefusedSQL("i")+` FROM plugin_auth_identities i
+		WHERE i.id = $1 AND i.user_id = $2 AND i.plugin_installation_id = $3 FOR UPDATE`,
+		identityID, userID, installationID).Scan(&refused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotPermitted
 	}
@@ -996,6 +1008,7 @@ func (s *Service) loginWithProvider(
 		DeviceName: deviceName,
 		IPAddress:  ip,
 		ExpiresAt:  time.Now().Add(s.jwt.RefreshExpiry()),
+		OpenedVia:  models.SessionOpenedPassword,
 	}
 
 	if providerID == LocalProviderID {
@@ -1125,6 +1138,7 @@ func (s *Service) SetupInitialUser(
 			DeviceName: deviceName,
 			IPAddress:  ip,
 			ExpiresAt:  time.Now().Add(s.jwt.RefreshExpiry()),
+			OpenedVia:  models.SessionOpenedPassword,
 		}
 		if err := s.sessions.createWithQuerier(ctx, tx, session); err != nil {
 			return err
@@ -1328,6 +1342,7 @@ func (s *Service) StartImpersonation(ctx context.Context, adminUserID, targetUse
 		ExpiresAt:              startedAt.Add(s.jwt.RefreshExpiry()),
 		ImpersonatorUserID:     &impersonatorUserID,
 		ImpersonationStartedAt: &startedAt,
+		OpenedVia:              models.SessionOpenedImpersonation,
 	}
 
 	if err := s.sessions.createWithQuerier(ctx, tx, session); err != nil {
@@ -1427,7 +1442,17 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*TokenPair,
 	if session.IsRemotePlayback() {
 		refreshed = remotePlaybackClaims(refreshed, session)
 	}
+	grantedApp, err := s.sessions.OpenedByGrantedApp(ctx, session)
+	if err != nil {
+		return nil, sessionCheckUnavailable("reading the session's key", err)
+	}
+	if grantedApp {
+		refreshed.SessionKind = SessionKindGrantedApp
+	}
 	pair, err := s.generateTokenPair(refreshed)
+	if err == nil {
+		pair.User, pair.GrantedApp = user, grantedApp
+	}
 	if err == nil && session.ImpersonatorUserID == nil && !session.IsRemotePlayback() {
 		// A device that keeps its session refreshed shows where the account
 		// signs in from, so a new device there is not locked out with
@@ -1453,13 +1478,10 @@ type sessionStanding struct {
 
 // checkSessionStanding applies the checks a login session must pass before
 // tokens are issued from it: the session and account are live, an
-// impersonating administrator still holds the role, and a session opened
+// impersonating administrator still holds the role, a session a key opened
+// finds the app key switch on (AppKeySwitchOn), and a session opened
 // through an external provider passes the provider re-check under its outage
 // policy. Errors follow Refresh's contract.
-// SetSessionWithdrawer wires what runs for a key session that renewal ended
-// because the app-key switch is off (direct-connection entry withdrawal).
-func (s *Service) SetSessionWithdrawer(w SessionWithdrawer) { s.withdrawer = w }
-
 func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*sessionStanding, error) {
 	session, err := s.sessions.GetByID(ctx, sessionID)
 	if err != nil {
@@ -1508,27 +1530,52 @@ func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*
 		}
 	}
 
-	now := time.Now()
-	newExpiry := now.Add(s.jwt.RefreshExpiry())
+	newExpiry, rechecked, err := s.providerExpiry(ctx, session, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	// A session with an absolute end (a remote-playback handoff) never
+	// slides past it; the database trigger holds the same limit for every
+	// other writer.
+	if session.AbsoluteExpiresAt != nil && session.AbsoluteExpiresAt.Before(newExpiry) {
+		newExpiry = *session.AbsoluteExpiresAt
+	}
+	return &sessionStanding{session: session, user: user, expiry: newExpiry, rechecked: rechecked}, nil
+}
 
-	// A session opened through an external provider is re-checked with the
-	// provider once its identity's last answer is older than the re-check
-	// interval (docs/architecture/external-sign-in.md). One whose identity is
-	// gone (unlinked, plugin removed) can no longer be re-checked at all.
+// errProviderChainEnded is the ErrSessionRevoked of a session past its
+// absolute age: the provider can't re-check it and last vouched more than
+// refresh_token_expiry ago. Opening a session by app key tells it apart from
+// a refusal.
+var errProviderChainEnded = fmt.Errorf("%w: the provider has not vouched for the person recently enough", ErrSessionRevoked)
+
+// providerExpiry is the furthest session may run under its provider chain,
+// from now: refresh_token_expiry for a session the provider vouches for or
+// that has none, and at most refresh_token_expiry after the provider last
+// vouched (providerAnchor) for one the provider can no longer re-check. A
+// session opened through an external provider is re-checked with the
+// provider once its identity's last answer is older than the re-check
+// interval (docs/architecture/external-sign-in.md); one whose identity is
+// gone (unlinked, plugin removed) can no longer be re-checked at all. It
+// answers ErrSessionRevoked for a session that can no longer refresh and
+// reports whether the provider was consulted. Refresh and opening a session
+// by app key (keyProviderExpiry) both decide with it.
+func (s *Service) providerExpiry(ctx context.Context, session *models.AuthSession, now time.Time) (time.Time, bool, error) {
+	newExpiry := now.Add(s.jwt.RefreshExpiry())
 	absoluteAge := session.IdentityID == nil && session.ProviderSince != nil && session.ImpersonatorUserID == nil
 	rechecked := session.IdentityID != nil && session.ImpersonatorUserID == nil && s.recheck != nil
 	if rechecked {
 		verdict, err := s.recheck.check(ctx, session)
 		if err != nil {
 			if errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrProviderUnavailable) {
-				return nil, err
+				return time.Time{}, rechecked, err
 			}
 			if errors.Is(err, errAnswerNotApplied) {
 				// Not an outage: retrying would ask the provider again and
 				// fail the same way, so the token is refused as before.
-				return nil, fmt.Errorf("re-checking provider identity: %w", err)
+				return time.Time{}, rechecked, fmt.Errorf("re-checking provider identity: %w", err)
 			}
-			return nil, sessionCheckUnavailable("re-checking provider identity", err)
+			return time.Time{}, rechecked, sessionCheckUnavailable("re-checking provider identity", err)
 		}
 		absoluteAge = verdict == verdictAbsoluteAge
 	}
@@ -1538,20 +1585,14 @@ func (s *Service) checkSessionStanding(ctx context.Context, sessionID string) (*
 		// did, and refresh no longer slides it.
 		limit := providerAnchor(session).Add(s.jwt.RefreshExpiry())
 		if !limit.After(now) {
-			return nil, ErrSessionRevoked
+			return time.Time{}, rechecked, errProviderChainEnded
 		}
 		newExpiry = limit
-		if session.ExpiresAt.Before(limit) {
+		if !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(limit) {
 			newExpiry = session.ExpiresAt
 		}
 	}
-	// A session with an absolute end (a remote-playback handoff) never
-	// slides past it; the database trigger holds the same limit for every
-	// other writer.
-	if session.AbsoluteExpiresAt != nil && session.AbsoluteExpiresAt.Before(newExpiry) {
-		newExpiry = *session.AbsoluteExpiresAt
-	}
-	return &sessionStanding{session: session, user: user, expiry: newExpiry, rechecked: rechecked}, nil
+	return newExpiry, rechecked, nil
 }
 
 // RenewPluginAccess re-issues a plugin access token from claims, a valid
@@ -1659,9 +1700,9 @@ func (s *Service) ChangePassword(ctx context.Context, userID int, sessionID, cur
 		return fmt.Errorf("updating password: %w", err)
 	}
 	if signOutOtherSessions && s.sessionsRevoked != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		s.sessionsRevoked(cleanupCtx, userID)
+		RunSessionCleanup(ctx, userID, func(ctx context.Context, id int) {
+			s.sessionsRevoked(ctx, id, sessionID)
+		})
 	}
 	return nil
 }
@@ -1700,14 +1741,7 @@ func (s *Service) GetSessionsPage(ctx context.Context, userID int, after *Sessio
 // CurrentLoginSession returns the caller's live session independently of the
 // page position, so an older current session need not be paged into view.
 func (s *Service) CurrentLoginSession(ctx context.Context, userID int, sessionID string) (*models.AuthSession, error) {
-	session, err := s.sessions.GetByID(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if session.UserID != userID || session.RevokedAt != nil || !session.ExpiresAt.After(time.Now()) {
-		return nil, ErrSessionNotFound
-	}
-	return session, nil
+	return s.sessions.LiveSession(ctx, userID, sessionID)
 }
 
 // LoginSessionActive reports whether a login session is live: not revoked
@@ -1775,46 +1809,6 @@ func (s *Service) generateTokenPair(claims Claims) (*TokenPair, error) {
 		ExpiresIn:    s.jwt.accessExpiresIn(claims),
 		SessionID:    claims.SessionID,
 	}, nil
-}
-
-// errProviderChainEnded is the ErrSessionRevoked of a session past its
-// absolute age: the provider can't re-check it and last vouched more than
-// refresh_token_expiry ago. Opening a session by app key tells it apart from
-// a refusal.
-var errProviderChainEnded = fmt.Errorf("%w: the provider has not vouched for the person recently enough", ErrSessionRevoked)
-
-// providerExpiry is the furthest session may run under its provider chain,
-// from now: refresh_token_expiry for a session the provider vouches for or
-// that has none, and at most refresh_token_expiry after the provider last
-// vouched (providerAnchor) for one the provider can no longer re-check.
-func (s *Service) providerExpiry(ctx context.Context, session *models.AuthSession, now time.Time) (time.Time, bool, error) {
-	newExpiry := now.Add(s.jwt.RefreshExpiry())
-	absoluteAge := session.IdentityID == nil && session.ProviderSince != nil && session.ImpersonatorUserID == nil
-	rechecked := session.IdentityID != nil && session.ImpersonatorUserID == nil && s.recheck != nil
-	if rechecked {
-		verdict, err := s.recheck.check(ctx, session)
-		if err != nil {
-			if errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrProviderUnavailable) {
-				return time.Time{}, rechecked, err
-			}
-			if errors.Is(err, errAnswerNotApplied) {
-				return time.Time{}, rechecked, fmt.Errorf("re-checking provider identity: %w", err)
-			}
-			return time.Time{}, rechecked, sessionCheckUnavailable("re-checking provider identity", err)
-		}
-		absoluteAge = verdict == verdictAbsoluteAge
-	}
-	if absoluteAge {
-		limit := providerAnchor(session).Add(s.jwt.RefreshExpiry())
-		if !limit.After(now) {
-			return time.Time{}, rechecked, errProviderChainEnded
-		}
-		newExpiry = limit
-		if !session.ExpiresAt.IsZero() && session.ExpiresAt.Before(limit) {
-			newExpiry = session.ExpiresAt
-		}
-	}
-	return newExpiry, rechecked, nil
 }
 
 // providerAnchor is when the provider last vouched for session's chain: its

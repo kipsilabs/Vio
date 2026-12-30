@@ -1,4 +1,6 @@
 import type { Query, QueryClient } from "@tanstack/react-query";
+import { ApiClientError } from "@/api/client";
+import { V2ProblemError } from "@/api/v2/request";
 import { API_READ_TIMEOUT_MS } from "@/api/requestDeadline";
 import type {
   HomeSectionItemsResponse,
@@ -270,7 +272,7 @@ function queryKeyStartsWith(queryKey: readonly unknown[], prefix: readonly unkno
 // Only these shapes are narrowed by itemId. episodeKeys.byItem is left out on
 // purpose: it is invalidated only through watchedKeys, and mapping it here
 // would change which episode lists a refresh touches.
-function getQueryKeyItemId(queryKey: readonly unknown[]): string | undefined {
+export function getQueryKeyItemId(queryKey: readonly unknown[]): string | undefined {
   if (!Array.isArray(queryKey) || queryKey.length < 2) return undefined;
   if (
     queryKey[0] === "items" &&
@@ -330,7 +332,11 @@ function listedChildIds(data: unknown): string[] {
 // cached seasons are related even when nothing cached links the item to them;
 // the series' other episodes are not, since one episode's change doesn't move
 // them.
-function relatedItemIds(queryClient: QueryClient, itemId: string, seriesId?: string): Set<string> {
+export function relatedItemIds(
+  queryClient: QueryClient,
+  itemId: string,
+  seriesId?: string,
+): Set<string> {
   // Index season identities before the links, then walk them, so a
   // series with many cached seasons and episodes costs two cache scans,
   // not one per item.
@@ -794,4 +800,31 @@ export function scheduleMediaSurfaceInvalidation(
   );
 
   clientInvalidations.set(key, { timer, deadline, options: mergedOptions });
+}
+
+/**
+ * True when an API error is a terminal 404: the resource does not exist, so
+ * retrying or re-fetching it cannot succeed. Recognises both the v2 error type
+ * (`V2ProblemError`, what `v2(...)` throws today) and the legacy
+ * `ApiClientError`, and keys on the status rather than the class alone so a
+ * non-404 of either type is still treated as retryable.
+ */
+export function isTerminalNotFoundError(error: unknown): boolean {
+  if (error instanceof ApiClientError) return error.status === 404;
+  if (error instanceof V2ProblemError) return error.status === 404;
+  return false;
+}
+
+export function isTerminalItemDetailNotFound(query: {
+  queryKey: readonly unknown[];
+  state?: { status?: string; error?: unknown };
+}): boolean {
+  if (query.state?.status !== "error") return false;
+  if (!isTerminalNotFoundError(query.state.error)) return false;
+  const key = query.queryKey;
+  return (
+    Array.isArray(key) &&
+    ((key[0] === "catalog" && key[1] === "items" && key[3] === "detail") ||
+      (key[0] === "items" && key[1] === "detail"))
+  );
 }

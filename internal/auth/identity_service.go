@@ -24,8 +24,6 @@ var ErrScopedKeyAdminIdentity = errors.New("a scoped API key may not change an a
 // account's own list and unlink, and the administrator's link and unlink.
 type IdentityService struct {
 	pool *pgxpool.Pool
-	// onScopeChanged tells per-account caches that an unlink moved an
-	// account to another access group; nil when nothing listens.
 	// withdrawer withdraws the direct-connection entries of the sessions an
 	// unlink ended, after it commits; nil until SetSessionWithdrawer.
 	withdrawer SessionWithdrawer

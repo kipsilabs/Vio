@@ -317,8 +317,8 @@ func (r *ProviderRecheck) recheck(ctx context.Context, identity *LinkedIdentity,
 	// The hook drops cached sessions (jellycompat) when login sessions end.
 	// API keys and Audiobookshelf sessions are checked against the database,
 	// so an unsupported answer's credential bound needs no hook.
-	if out.revoked && r.resolver.onSessionsRevoked != nil {
-		r.resolver.onSessionsRevoked(ctx, out.userID)
+	if out.revoked {
+		RunSessionCleanup(ctx, out.userID, r.resolver.onSessionsRevoked)
 	}
 	if out.scopeChanged && r.resolver.onScopeChanged != nil {
 		r.resolver.onScopeChanged(ctx, []int{out.userID})
@@ -729,14 +729,19 @@ func (r *ProviderRecheck) applyAnswer(ctx context.Context, tx pgx.Tx, identity *
 			// them), and an account whose primary provider still vouches for
 			// it keeps what that provider opened: the refusal ends only the
 			// sessions opened through the identity.
-			if _, err := tx.Exec(ctx, `UPDATE device_login_requests SET status = $3, updated_at = NOW()
-				WHERE approved_identity_id = $1 AND approved_by_user_id = $2 AND status = $4`,
-				identity.ID, identity.UserID, DeviceLoginStatusDenied, DeviceLoginStatusApproved); err != nil {
-				return fmt.Errorf("withdrawing provider device sign-in approvals: %w", err)
+			// Sessions in id order, then the requests: session rows before
+			// request rows, as every path takes them.
+			if err := lockSessionsInOrder(ctx, tx, `s.identity_id = $1 AND s.user_id = $2 AND s.revoked_at IS NULL`, identity.ID, identity.UserID); err != nil {
+				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE auth_sessions SET revoked_at = NOW()
 				WHERE identity_id = $1 AND user_id = $2 AND revoked_at IS NULL`, identity.ID, identity.UserID); err != nil {
 				return fmt.Errorf("revoking provider sessions: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE device_login_requests SET status = $3, updated_at = NOW()
+				WHERE approved_identity_id = $1 AND approved_by_user_id = $2 AND status = $4`,
+				identity.ID, identity.UserID, DeviceLoginStatusDenied, DeviceLoginStatusApproved); err != nil {
+				return fmt.Errorf("withdrawing provider device sign-in approvals: %w", err)
 			}
 			// A Jellyfin-compatible session does not record the identity it
 			// signed in through, so every one the account holds ends.
@@ -748,6 +753,12 @@ func (r *ProviderRecheck) applyAnswer(ctx context.Context, tx pgx.Tx, identity *
 				auditInstallationID, identity.InstallationID, auditUserID, identity.UserID, auditCheckStatus, checkStatus,
 				"break_glass", user.BreakGlass, "primary_identity", authority.defers}})
 			return nil
+		}
+		// App keys would open new sessions, so they are revoked too, before
+		// the sessions: key rows are always locked before the sessions they
+		// opened (revokeAccountKeysTx), as deleting an identity locks them.
+		if _, err := revokeAccountKeysTx(ctx, tx, identity.UserID); err != nil {
+			return err
 		}
 		if err := RevokeSignInsInTransaction(ctx, tx, identity.UserID); err != nil {
 			return err

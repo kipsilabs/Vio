@@ -67,6 +67,8 @@ type SettingsContractCapabilities struct {
 	SupportsAtomicShortcuts  bool     `json:"supports_atomic_shortcuts" doc:"Whether navigation shortcut list mutations are atomic" example:"true"`
 	SupportsDeviceRename     bool     `json:"supports_device_rename" doc:"Whether updateDevice can give a device a custom name, which listDevices returns as custom_name" example:"true"`
 	SupportsOverlayImages    bool     `json:"supports_overlay_images" doc:"Whether this server keeps a card overlay image library: getOverlayConfig lists it and card overlay documents may name its images" example:"true"`
+	SupportsCustomOverlays   bool     `json:"supports_custom_overlays" required:"false" doc:"Whether this server supports server-defined custom card overlays listed by getOverlayConfig and profile overrides in ui.custom_card_overlays. Servers that predate them omit this; read an absent value as false" example:"true"`
+	SupportsBatchedWrites    bool     `json:"supports_batched_writes,omitempty" required:"false" doc:"Whether updateSettingValues (PUT /api/v2/settings/values/batch) is served to atomically write or clear up to 200 setting entries in one transaction" example:"true"`
 }
 
 // SettingsContractCapabilitiesOutput is the getSettingsContractCapabilities
@@ -446,6 +448,8 @@ func (reg *Registry) getSettingsContractCapabilities(ctx context.Context, _ *Cap
 		SupportsAtomicShortcuts:  view.SupportsAtomicShortcuts,
 		SupportsDeviceRename:     reg.deps.DeviceSettings != nil,
 		SupportsOverlayImages:    reg.deps.OverlayImages != nil,
+		SupportsCustomOverlays:   reg.deps.CustomOverlays != nil,
+		SupportsBatchedWrites:    reg.deps.SettingValues != nil,
 	}}, nil
 }
 

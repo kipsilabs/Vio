@@ -6,22 +6,27 @@ import {
   downloadKeys,
   episodeKeys,
   libraryKeys,
-  requestKeys,
   profileKeys,
   recKeys,
+  requestKeys,
   sectionKeys,
   watchCompanionKeys,
 } from "@/hooks/queries/keys";
 import { invalidateMediaSurfaceQueries } from "@/hooks/queries/mediaSurfaceRefresh";
+import { noteAccessChange } from "@/lib/accessChanges";
 import { bumpHomeRefreshSignal, refreshSectionsForCatalogEvent } from "@/pages/homeSurfaceRefresh";
 
 export interface CatalogInvalidationOptions {
   itemId?: string;
+  /** Every item a coalesced batch named, even when the sweep itself widens. */
+  itemIds?: Iterable<string>;
   libraryId?: number;
   allowDashboardRefetch: boolean;
   /** Off for the event stream, whose stats refreshes are spaced further apart. */
   includeAdminStats?: boolean;
   includeLibraryLists?: boolean;
+  /** Refresh catalog lists even while a list page is on its first read. */
+  skipFirstReadHold?: boolean;
   /**
    * The change comes from the catalog event stream, so Home and the library
    * pages may finish loading before they refresh (refreshSectionsForCatalogEvent).
@@ -53,10 +58,12 @@ export function invalidateCatalogState(
 ) {
   const {
     itemId,
+    itemIds,
     libraryId,
     allowDashboardRefetch,
     includeAdminStats = true,
     includeLibraryLists = true,
+    skipFirstReadHold,
     fromEventStream,
   } = options;
   // Library-scoped sweeps leave home section queries out (see
@@ -72,10 +79,17 @@ export function invalidateCatalogState(
     itemId,
     libraryId,
     itemMayBeNew: true,
+    skipFirstReadHold,
   }).then(() => {
     if (fromEventStream) refreshSectionsForCatalogEvent(queryClient, libraryId);
     else bumpHomeRefreshSignal(queryClient);
   });
+  // A corrected match can give a series another TMDB ID, and a season edit
+  // another number, which the request its season page offers names: read the
+  // request states of the series and seasons named again.
+  const named = new Set(itemIds);
+  if (itemId) named.add(itemId);
+  if (named.size > 0) void rereadSeasonStates(queryClient, named);
   if (includeLibraryLists) {
     void queryClient.invalidateQueries({
       queryKey: adminKeys.libraries(),
@@ -93,23 +107,46 @@ export function invalidateCatalogState(
 }
 
 /**
+ * Drops the Watch Companion's text and reads it again: recaps, earlier episodes and Just said
+ * lines quote episodes the viewer may no longer see, and a failed read then leaves none of it.
+ * The capability read stays, so an open panel stays open.
+ */
+export function resetWatchCompanionText(queryClient: QueryClient) {
+  for (const queryKey of [
+    watchCompanionKeys.reads(),
+    watchCompanionKeys.earlier(),
+    watchCompanionKeys.justSaid(),
+  ]) {
+    void queryClient.resetQueries({ queryKey });
+  }
+}
+
+/**
  * Refetches everything the viewer's access decides: which libraries and titles
  * they see (home, browse, search, details, people, collections, calendar) and
- * what they may do with them (requests, downloads). Runs when the events
+ * what they may do with them (requests, downloads, and the profile list that
+ * carries the household manager's per-profile limits). Runs when the events
  * socket reports that the account's access group, permissions, playback
- * quality or role changed.
+ * quality, role or a profile's access limits changed.
  */
 export function invalidateAccessDependentState(
   queryClient: QueryClient,
   options: Pick<CatalogInvalidationOptions, "allowDashboardRefetch">,
 ) {
+  // A failed refresh may otherwise keep rows from the previous access rules.
+  void queryClient.resetQueries({ queryKey: recKeys.discover() });
   // A prefetched picker can still be off screen when access changes.
   void queryClient.resetQueries({ queryKey: recKeys.tasteSeedItems() });
+  resetWatchCompanionText(queryClient);
+  // Ask's answer lives in the player, not in a query. Not part of the reset above: a gap alone
+  // does not drop an answer the viewer has paid for.
+  noteAccessChange();
   // Lists showing titles the viewer may no longer see refresh now, without
   // waiting for a page still on its first read.
   invalidateCatalogState(queryClient, {
     allowDashboardRefetch: options.allowDashboardRefetch,
     includeLibraryLists: true,
+    skipFirstReadHold: true,
   });
   for (const queryKey of [
     collectionKeys.all,
@@ -226,6 +263,7 @@ function resolveBatch(batch: PendingCatalogInvalidation): CatalogInvalidationOpt
   return {
     includeAdminStats: false,
     itemId: !batch.hasItemUnscopedEvent && batch.itemIds.size === 1 ? onlyItemId : undefined,
+    itemIds: batch.itemIds,
     libraryId: !batch.hasUnscopedEvent && batch.libraryIds.size === 1 ? onlyLibraryId : undefined,
     allowDashboardRefetch: batch.allowDashboardRefetch,
     includeLibraryLists: batch.includeLibraryLists,
@@ -239,19 +277,4 @@ function resolveBatch(batch: PendingCatalogInvalidation): CatalogInvalidationOpt
  */
 export function userStateChangeAffectsSectionMembership(change: string | undefined): boolean {
   return change !== "progress";
-}
-
-/**
- * Drops the Watch Companion's text and reads it again: recaps, earlier episodes and Just said
- * lines quote episodes the viewer may no longer see, and a failed read then leaves none of it.
- * The capability read stays, so an open panel stays open.
- */
-export function resetWatchCompanionText(queryClient: QueryClient) {
-  for (const queryKey of [
-    watchCompanionKeys.reads(),
-    watchCompanionKeys.earlier(),
-    watchCompanionKeys.justSaid(),
-  ]) {
-    void queryClient.resetQueries({ queryKey });
-  }
 }

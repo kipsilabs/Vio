@@ -69,36 +69,6 @@ func localPasswordLoginAllowed(ctx context.Context, db rowQuerier) (bool, error)
 	return readBoolSetting(ctx, db, config.AuthLocalPasswordLoginSettingKey, true)
 }
 
-// LocalPasswordRefusal is localPasswordPolicy for values already read: the
-// server-wide switch (LocalPasswordLoginSwitch) and whether a network
-// identity provider refuses the account (NetworkRefusedAccounts), so a list
-// of accounts reads each once. nil when the account may sign in with a local
-// password on this server.
-func LocalPasswordRefusal(user *models.User, switchOn, networkRefused bool) error {
-	switch {
-	case user.BreakGlass:
-		return nil
-	case !switchOn:
-		return ErrLocalLoginDisabled
-	case networkRefused:
-		return ErrNotPermitted
-	}
-	return nil
-}
-
-// LocalPasswordLoginSwitch reads the server-wide auth.local_password_login
-// switch.
-func LocalPasswordLoginSwitch(ctx context.Context, db rowQuerier) (bool, error) {
-	return localPasswordLoginAllowed(ctx, db)
-}
-
-// LockServerSettingsInTransaction takes the server-settings lock in tx, so
-// a caller that must check or change settings-dependent state atomically
-// with a write serializes with settings changes.
-func LockServerSettingsInTransaction(ctx context.Context, tx pgx.Tx) error {
-	return lockServerSettings(ctx, tx)
-}
-
 // EnsureLocalPasswordLoginAllowedInTransaction serializes local account
 // creation with settings changes, so a refused signup cannot spend an invite.
 func EnsureLocalPasswordLoginAllowedInTransaction(ctx context.Context, tx pgx.Tx) error {
@@ -202,6 +172,14 @@ func (r *UserRepository) EnableAccountLocalLogin(ctx context.Context, login, tem
 	return r.GetByID(ctx, user.ID)
 }
 
+// LockServerSettingsInTransaction takes the settings lock for the rest of
+// tx. An invitation claim takes it before any invitation row: a claim locks
+// other invitations' rows too (superseding a link invitation's address), so
+// the settings lock first is the one order every claim shares.
+func LockServerSettingsInTransaction(ctx context.Context, tx pgx.Tx) error {
+	return lockServerSettings(ctx, tx)
+}
+
 // lockServerSettings takes the advisory lock every server_settings mutation
 // holds, so a break-glass change and a local-login setting change cannot
 // validate against each other's stale state.
@@ -268,7 +246,14 @@ func CheckLocalLoginSettingChange(ctx context.Context, db dbQuerier, before, aft
 			return ErrBreakGlassRequired
 		}
 	}
-	return requireSignInProvider(ctx, db, after.PublicURL)
+	if err := requireSignInProvider(ctx, db, after.PublicURL); err != nil || !turningOff {
+		return err
+	}
+	// Turning it off is also refused while it would leave an account with
+	// app keys as its only way in, or take away a last way in that is its
+	// keys (*AccountsAtRiskError, naming them), judged on the public URL the
+	// same write leaves.
+	return refuseAccountsAtRisk(ctx, db, ChangeLocalPasswordsOff, SignInSettings{localOn: false, publicURL: after.PublicURL})
 }
 
 // requireSignInProvider answers ErrSignInProviderRequired unless a provider
@@ -378,7 +363,8 @@ const (
 	// administrator does.
 	LocalPasswordOffAdminLink = "admin_link"
 	// LocalPasswordOffBlocking: the account would be left with app keys as
-	// its only sign-in, so the switch change is refused.
+	// its only way in, or with no way in, so turning local passwords off is
+	// refused while it is listed (localPasswordsOffBlocksSQL).
 	LocalPasswordOffBlocking = "blocking"
 )
 
@@ -434,10 +420,10 @@ type LocalPasswordOffPage struct {
 	BlockingTotal int
 }
 
-// localPasswordOffSQL answers LocalPasswordOffAccounts in one query: $1 is
-// whether email matching is on, $2 whether the email_match group is asked
-// for, $3 and $4 the last row of the previous page, $5 the row limit, $6
-// the installations that can sign people in (signInProviders).
+// localPasswordOffSQL answers LocalPasswordOffAccounts in one query over
+// localPasswordOffAffectedSQL: $1 is whether email matching is on, $2 the
+// group asked for, $3 and $4 the last row of the previous page, $5 the row
+// limit, $6 the installations that can sign people in (signInProviders).
 func localPasswordOffSQL() string {
 	return `WITH affected AS (` + localPasswordOffAffectedSQL("$1", "$6") + `),
 		grouped AS (
@@ -462,18 +448,16 @@ func localPasswordOffSQL() string {
 		ORDER BY a.username, a.id`
 }
 
-// LocalPasswordOffAccounts answers who loses their way in when local
-// password sign-in is turned off: enabled accounts that can sign in with a
-// password today (passwordSignsInSQL), are not break-glass
-// (localPasswordPolicy exempts those), and have no linked identity at an
-// provider that can sign people in (signInProviders, the guard's rule: no
-// network provider, and an OpenID Connect one only with a public URL).
-// Each is grouped by whether email auto-match can link it at its first
-// provider sign-in,
-// with the rule account resolution applies (emailMatchCandidateSQL); a link
-// to a network provider elsewhere does not stop that match. Both group
-// totals and the page come from one query, ordered by username (empty for
-// an account without one), then ID.
+// LocalPasswordOffAccounts answers who turning local password sign-in off
+// affects, from localPasswordOffAffectedSQL: the accounts that lose password
+// sign-in (enabled, a password that signs in today, not break-glass, and no
+// linked identity at a provider that can sign people in, by the guard's
+// rule), grouped by whether email auto-match can link them at their first
+// provider sign-in (emailMatchCandidateSQL; a link to a network provider
+// elsewhere does not stop that match); and the accounts that block the
+// write, group blocking, because they would be left with app keys as their
+// only way in, or none. All three totals and the page come from one query,
+// ordered by username (empty for an account without one), then ID.
 func (s *IdentityService) LocalPasswordOffAccounts(ctx context.Context, q LocalPasswordOffQuery) (LocalPasswordOffPage, error) {
 	var page LocalPasswordOffPage
 	if q.Group != LocalPasswordOffEmailMatch && q.Group != LocalPasswordOffAdminLink && q.Group != LocalPasswordOffBlocking {
