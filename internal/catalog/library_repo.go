@@ -749,7 +749,7 @@ func deleteOrphanedItemsAndImageDirs(ctx context.Context, tx pgx.Tx, orphanIDs [
 	if err != nil {
 		return nil, nil, err
 	}
-	args := []any{orphanIDs, folderID}
+	args := []any{orphanIDs}
 	keepFile := `mf.missing_since IS NULL`
 	if scope != nil {
 		// A scoped scan can judge older missing parts in its library, but it
@@ -757,9 +757,12 @@ func deleteOrphanedItemsAndImageDirs(ctx context.Context, tx pgx.Tx, orphanIDs [
 		if !scope.Full {
 			keepFile += ` OR mf.media_folder_id <> $2`
 		}
-		if keep, keepArgs := scope.keepFilesSQL(len(args) + 1); keep != "" {
+		if keep, keepArgs := scope.keepFilesSQL(3); keep != "" {
 			keepFile += ` OR (mf.media_folder_id = $2 AND (` + keep + `))`
+			args = append(args, folderID)
 			args = append(args, keepArgs...)
+		} else if !scope.Full {
+			args = append(args, folderID)
 		}
 	}
 	rows, err := tx.Query(ctx, `
