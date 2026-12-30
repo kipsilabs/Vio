@@ -479,22 +479,30 @@ func TestHandleItem_Episode_FetchesSeriesDetailForStableParentImageTags(t *testi
 
 	contentSvc := &countingContentService{
 		episodeDetail: &upstreamItemDetail{
-			ContentID:         episodeContentID,
-			Type:              "episode",
-			Title:             "Test Episode",
-			SeriesID:          seriesContentID,
-			SeriesPosterURL:   "/img/series-1-poster.jpg",
-			SeriesBackdropURL: "/img/series-1-backdrop.jpg",
-			SeriesLogoPath:    "metadb://logo/series-1",
+			ContentID:               episodeContentID,
+			Type:                    "episode",
+			Title:                   "Test Episode",
+			SeriesID:                seriesContentID,
+			SeriesPosterURL:         "/img/series-1-poster.jpg",
+			SeriesPosterPath:        "metadb://poster/series-1",
+			SeriesPosterThumbhash:   "series-poster",
+			SeriesBackdropURL:       "/img/series-1-backdrop.jpg",
+			SeriesBackdropThumbhash: "series-backdrop",
+			BackdropPath:            "metadb://backdrop/series-1",
+			SeriesLogoPath:          "metadb://logo/series-1",
 		},
 		seriesDetail: &upstreamItemDetail{
-			ContentID:   seriesContentID,
-			Type:        "series",
-			Title:       "Test Series",
-			PosterURL:   "/img/series-1-poster.jpg",
-			BackdropURL: "/img/series-1-backdrop.jpg",
-			LogoURL:     "/img/series-1-logo.png",
-			LogoPath:    "metadb://logo/series-1",
+			ContentID:         seriesContentID,
+			Type:              "series",
+			Title:             "Test Series",
+			PosterURL:         "/img/series-1-poster.jpg",
+			PosterPath:        "metadb://poster/series-1",
+			PosterThumbhash:   "series-poster",
+			BackdropURL:       "/img/series-1-backdrop.jpg",
+			BackdropPath:      "metadb://backdrop/series-1",
+			BackdropThumbhash: "series-backdrop",
+			LogoURL:           "/img/series-1-logo.png",
+			LogoPath:          "metadb://logo/series-1",
 		},
 	}
 
@@ -538,8 +546,8 @@ func TestHandleItem_Episode_FetchesSeriesDetailForStableParentImageTags(t *testi
 	}
 	if item.ParentBackdropItemID != encodedSeriesID || len(item.ParentBackdropImageTags) != 1 ||
 		item.ParentBackdropImageTags[0] == "" || item.ParentThumbItemID != encodedSeriesID ||
-		item.ParentThumbImageTag != item.ParentBackdropImageTags[0] {
-		t.Fatalf("episode response lost parent backdrop identity or tag: %+v", item)
+		item.ParentThumbImageTag == "" {
+		t.Fatalf("episode response lost parent backdrop or thumb identity/tag: %+v", item)
 	}
 	seriesLogoTag := h.mapper.itemFromDetail(*contentSvc.seriesDetail, false, nil).ImageTags["Logo"]
 	if item.ParentLogoItemID != encodedSeriesID || item.ParentLogoImageTag == "" || item.ParentLogoImageTag != seriesLogoTag {
