@@ -3259,7 +3259,7 @@ func (h *ItemsHandler) requestCanViewFilePaths(r *http.Request) bool {
 // permissions, after the access group's mask, include metadata curation.
 func (h *ItemsHandler) canViewFilePaths(ctx context.Context) bool {
 	claims := apimw.GetClaims(ctx)
-	if claims == nil {
+	if claims == nil || claims.IsGrantedApp() {
 		return false
 	}
 	if claims.Role == "admin" {

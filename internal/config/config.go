@@ -263,24 +263,24 @@ func setDefaults() *configRaw {
 // Validate checks that all required fields are set and values are valid.
 
 type ServerConfig struct {
-	Listen    string
-	Mode      string
-	LogLevel  string
-	LogFormat string
-	LogQuiet  string
-	PublicURL string
+	Listen    string `yaml:"listen"`
+	Mode      string `yaml:"mode"`
+	LogLevel  string `yaml:"log_level"`
+	LogFormat string `yaml:"log_format"`
+	LogQuiet  string `yaml:"log_quiet"`
+	PublicURL string `yaml:"public_url"`
 	// LANDiscovery advertises the API server on the local network with
 	// DNS-SD (see internal/landiscovery). Settings key server.lan_discovery.
-	LANDiscovery bool
+	LANDiscovery bool `yaml:"-"`
 	// LocalURL is the API server's local-network address for signed-in
 	// clients. Settings key server.local_url; empty when unset.
-	LocalURL string
+	LocalURL string `yaml:"-"`
 }
 
 // DatabaseConfig holds the primary PostgreSQL connection settings.
 type DatabaseConfig struct {
-	URL            string
-	MaxConnections int
+	URL            string `yaml:"url"`
+	MaxConnections int    `yaml:"max_connections"`
 }
 
 // S3BucketSettings holds the common configuration needed to access a bucket.
@@ -337,10 +337,10 @@ type ScannerConfig struct {
 
 // MatcherConfig holds metadata matching settings.
 type MatcherConfig struct {
-	Workers                        int
-	BatchSize                      int
-	EnableTVSeriesRootQueue        bool
-	EnableTVSeriesGroupQueueLegacy bool
+	Workers                        int  `yaml:"workers"`
+	BatchSize                      int  `yaml:"batch_size"`
+	EnableTVSeriesRootQueue        bool `yaml:"enable_tv_series_root_queue"`
+	EnableTVSeriesGroupQueueLegacy bool `yaml:"enable_tv_series_group_queue"`
 }
 
 // TVSeriesRootQueueEnabled reports whether TV series root matching is on.
@@ -352,16 +352,16 @@ func (c MatcherConfig) TVSeriesRootQueueEnabled() bool {
 
 // PlaybackConfig holds transcoding and playback settings.
 type PlaybackConfig struct {
-	FFmpegPath              string
-	TranscodeDir            string
-	SegmentRetentionSeconds int
-	HWAccel                 string
+	FFmpegPath              string `yaml:"ffmpeg_path"`
+	TranscodeDir            string `yaml:"transcode_dir"`
+	SegmentRetentionSeconds int    `yaml:"segment_retention_seconds"`
+	HWAccel                 string `yaml:"hw_accel"`
 	// SoftwareFallback is the fork's flag that lets a hardware transcode start
 	// fall back to software when the hardware encoder fails.
-	SoftwareFallback string
+	SoftwareFallback string `yaml:"software_fallback"`
 	// MaxVirtualFailoverAttempts bounds how many alternate virtual sources a
 	// start may rotate through before it fails.
-	MaxVirtualFailoverAttempts int
+	MaxVirtualFailoverAttempts int `yaml:"max_virtual_failover_attempts"`
 	// HWDevice is the GPU render device for hardware transcodes. A single
 	// path pins every GPU workload to that device; a comma-separated list
 	// (e.g. "/dev/dri/renderD128,/dev/dri/renderD129") balances workloads
@@ -374,31 +374,31 @@ type PlaybackConfig struct {
 	// identical paths on every node; devices absent on a node fall out of
 	// that node's rotation. The admin hw-accel endpoint reports each node's
 	// inventory so the UI can flag divergence.
-	HWDevice                     string
-	ChapterThumbnailWorkers      int
-	ChapterThumbnailExecution    string
-	ChapterThumbnailNodeCapacity int
+	HWDevice                     string `yaml:"hw_device"`
+	ChapterThumbnailWorkers      int    `yaml:"chapter_thumbnail_workers"`
+	ChapterThumbnailExecution    string `yaml:"chapter_thumbnail_execution"`
+	ChapterThumbnailNodeCapacity int    `yaml:"chapter_thumbnail_node_capacity"`
 	// SubtitleSyncNodeCapacity is how many media sampling runs (subtitle sync
 	// speech decoding) one transcode node admits at once, across every API
 	// server that sends it work (subtitles.sync_node_capacity).
-	SubtitleSyncNodeCapacity int
+	SubtitleSyncNodeCapacity int `yaml:"-"`
 	// TrickplayNodeCapacity is how many seek-preview runs one transcode node
 	// admits at once, across every API server that sends it work
 	// (playback.trickplay_node_capacity).
-	TrickplayNodeCapacity int
-	TranscodeEnabled      bool
-	TranscodePreset       string
-	Routing               PlaybackRoutingPolicy
+	TrickplayNodeCapacity int                   `yaml:"-"`
+	TranscodeEnabled      bool                  `yaml:"transcode_enabled"`
+	TranscodePreset       string                `yaml:"-"`
+	Routing               PlaybackRoutingPolicy `yaml:"-"`
 	// KeyframePlaylist is playback.copy_keyframe_playlist: copy-remux HLS
 	// packaged as fMP4 from one complete keyframe-planned playlist (#1466).
 	// A native MPEG-TS copy always asks for one (KeyframePlaylistFor).
-	KeyframePlaylist bool
+	KeyframePlaylist bool `yaml:"-"`
 	// AutomaticBandwidthProbeOff is playback.bandwidth_probe_automatic turned
 	// off, so a zero config keeps automatic speed tests on.
-	AutomaticBandwidthProbeOff bool
+	AutomaticBandwidthProbeOff bool `yaml:"-"`
 	// BandwidthProbeMaxAgeDays is playback.bandwidth_probe_max_age_days; 0
 	// means DefaultBandwidthProbeMaxAgeDays.
-	BandwidthProbeMaxAgeDays int
+	BandwidthProbeMaxAgeDays int `yaml:"-"`
 }
 
 // BandwidthProbeMaxAge is how long a connection speed reading lasts.
@@ -420,16 +420,16 @@ func (c PlaybackConfig) KeyframePlaylistFor(copyVideoMPEGTS bool) bool {
 // RedisConfig holds Redis connection settings.
 type RedisConfig struct {
 	// URL names one Redis server or a Sentinel deployment; see ParseRedisURL.
-	URL string
+	URL string `yaml:"url"`
 	// DB is the redis.db setting. When it is not empty it replaces the
 	// database number in URL; see Options.
-	DB string
+	DB string `yaml:"-"`
 }
 
 // RateLimitConfig holds rate limiting infrastructure settings.
 type RateLimitConfig struct {
-	Enabled bool
-	Backend string // "memory" or "redis"
+	Enabled bool   `yaml:"enabled"`
+	Backend string `yaml:"backend"` // "memory" or "redis"
 }
 
 // AuthConfig holds authentication and token settings.
@@ -628,8 +628,8 @@ type ClientIPConfig struct {
 }
 
 type ArtworkConfig struct {
-	StorageBackend string
-	LocalPath      string
+	StorageBackend string `yaml:"storage_backend"`
+	LocalPath      string `yaml:"local_path"`
 }
 
 // Config is the top-level configuration for Silo.

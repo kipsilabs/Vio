@@ -54,7 +54,7 @@ require (
 	github.com/sony/sonyflake/v2 v2.2.0
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/theupdateframework/go-tuf/v2 v2.4.2-0.20260407074541-7e8f69f906ef
-	github.com/wneessen/go-mail v0.7.3
+	github.com/wneessen/go-mail v0.8.2
 	github.com/zishang520/socket.io/v2 v2.5.0
 	go.n16f.net/thumbhash v1.1.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.0

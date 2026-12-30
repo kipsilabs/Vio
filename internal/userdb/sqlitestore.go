@@ -373,6 +373,12 @@ func (s *SQLiteUserStore) RemoveHistoryItems(_ context.Context, profileID string
 	return RemoveHistoryItems(s.db, profileID, mediaItemIDs, removedAt)
 }
 
+// RemoveHistoryWithBookmarks has no party bookmarks to clean in the SQLite
+// store; the account's party state lives in Postgres.
+func (s *SQLiteUserStore) RemoveHistoryWithBookmarks(ctx context.Context, profileID string, mediaItemIDs, _ []string, removedAt time.Time) error {
+	return s.RemoveHistoryItems(ctx, profileID, mediaItemIDs, removedAt)
+}
+
 func (s *SQLiteUserStore) ClearWatchedState(_ context.Context, profileID string, mediaItemIDs []string, clearedAt time.Time) error {
 	return ClearWatchedState(s.db, profileID, mediaItemIDs, clearedAt)
 }

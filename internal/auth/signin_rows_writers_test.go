@@ -62,7 +62,7 @@ var signInRowWriters = map[string]string{
 	// then device sign-in requests and sessions (SET NULL).
 	"internal/plugins/installation.go:deleteOnce": "the uninstall",
 
-	"internal/auth/admin_users.go:MutateAdminAccount":                          identitiesFirst,
+	"internal/auth/admin_users.go:MutateAdminAccountIn":                        identitiesFirst,
 	"internal/auth/password_reset.go:revokeSignInsInTransaction":               identitiesFirst,
 	"internal/auth/device_login.go:withdrawDeviceSignInApprovalsInTransaction": identitiesFirst,
 	"internal/auth/session.go:RevokeAsAdmin":                                   identitiesFirst,
@@ -78,7 +78,7 @@ var signInRowWriters = map[string]string{
 	"internal/auth/app_key_repository.go:revokeIdentityKeysTx":                 identitiesFirst,
 	"internal/auth/app_key_repository.go:endDeviceKeySessions":                 identitiesFirst,
 
-	"internal/auth/session.go:createWithQuerier":                    oneRow,
+	"internal/auth/session.go:insertSession":                        oneRow,
 	"internal/auth/device_login.go:markOpened":                      oneRow,
 	"internal/auth/device_login.go:Cancel":                          oneRow,
 	"internal/auth/device_login.go:Deny":                            oneRow,
@@ -100,11 +100,9 @@ var signInRowWriters = map[string]string{
 	"internal/auth/session.go:DeleteExpired":      neverWaits,
 	"internal/auth/device_login.go:DeleteExpired": neverWaits,
 
-	"internal/auth/user_delete.go:Delete":                         newAccount,
-	"internal/auth/app_key_switch.go:endKeySessionsTx":            sessionsInOrder,
-	"internal/auth/session.go:RevokeAllByUser":                    unused,
-	"internal/auth/session.go:RevokeAllByImpersonator":            unused,
-	"internal/userstore/pgstore/profiles.go:DeleteProfileAudited": knownGap,
+	"internal/auth/user_delete.go:Delete":                        newAccount,
+	"internal/auth/app_key_switch.go:endKeySessionsTx":           sessionsInOrder,
+	"internal/userstore/pgstore/profiles.go:deleteProfileRowsTx": identitiesFirst,
 
 	// The scenario executor seeds a scratch database between scenarios; no
 	// plugin uninstall runs while it truncates and recreates the fixtures.

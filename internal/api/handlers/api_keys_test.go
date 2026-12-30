@@ -204,14 +204,20 @@ type fakePersonalAPIKeyStore struct {
 	after  *auth.APIKeyPageKey
 }
 
-func (s *fakePersonalAPIKeyStore) Delete(_ context.Context, id int64, userID int) error {
+func (s *fakePersonalAPIKeyStore) UserAPIKeysEnabled(context.Context) (bool, error) {
+	return true, nil
+}
+func (s *fakePersonalAPIKeyStore) CreatePersonal(context.Context, int, auth.APIKeyActingProfile, string, string, []string) (*models.APIKey, error) {
+	return nil, nil
+}
+func (s *fakePersonalAPIKeyStore) DeleteForProfile(_ context.Context, id int64, userID int, _ string) error {
 	s.keyID, s.userID = id, userID
 	return auth.ErrAPIKeyNotFound
 }
 func (s *fakePersonalAPIKeyStore) DeleteByAdmin(context.Context, int64) error {
 	panic("unfiltered delete")
 }
-func (s *fakePersonalAPIKeyStore) ListByUserAdminPage(_ context.Context, userID int, after *auth.APIKeyPageKey, limit int) ([]*models.APIKeyMetadataWithUser, bool, error) {
+func (s *fakePersonalAPIKeyStore) ListByUserProfilePage(_ context.Context, userID int, _ string, after *auth.APIKeyPageKey, limit int) ([]*models.APIKeyMetadataWithUser, bool, error) {
 	s.userID, s.after, s.limit = userID, after, limit
 	return []*models.APIKeyMetadataWithUser{}, false, nil
 }

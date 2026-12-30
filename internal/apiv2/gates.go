@@ -54,17 +54,22 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 		op := ctx.Operation()
 		class, _ := op.Metadata[metaClass].(Class)
 		permission, _ := op.Metadata[metaPermission].(string)
+		libraryScoped, _ := op.Metadata[metaLibraryScoped].(bool)
 		demoRestricted, _ := op.Metadata[metaDemoRestricted].(bool)
 		profileOptional, _ := op.Metadata[metaProfileOptional].(bool)
 		household, _ := op.Metadata[metaHouseholdGate].(bool)
 		bucket, _ := op.Metadata[metaRateLimitBucket].(string)
-		chain, missing := gateChain(deps, class, permission, demoRestricted, profileOptional, household, bucket)
+		mediaDelivery := streamReferenceOperations[op.OperationID]
+		chain, missing := gateChain(deps, class, permission, demoRestricted, profileOptional, household, bucket, mediaDelivery, libraryScoped)
 		if class != ClassPublic && len(chain) > 0 && missing == "" {
 			origins, _ := op.Metadata[metaOriginDecisions].(OriginDecisions)
 			withOrigin := make([]func(http.Handler) http.Handler, 0, len(chain)+1)
 			withOrigin = append(withOrigin, chain[0], originGate(origins))
 			withOrigin = append(withOrigin, chain[1:]...)
 			chain = withOrigin
+		}
+		if mediaDelivery && missing == "" {
+			chain = streamReferenceGateChain(deps, chain)
 		}
 		if op.OperationID == notificationApplePushDisplayOperation {
 			chain, missing = notificationDisplayGateChain(deps)
@@ -111,7 +116,14 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 // request without X-Profile-Id on a household with a limited profile is
 // refused before any permission gate or handler sees it. The second result
 // names the first gate the wiring lacks.
-func gateChain(deps Dependencies, class Class, permission string, demoRestricted, profileOptional, household bool, bucket string) ([]func(http.Handler) http.Handler, string) {
+func gateChain(deps Dependencies, class Class, permission string, demoRestricted, profileOptional, household bool, bucket string, mediaDeliveryAndLibrary ...bool) ([]func(http.Handler) http.Handler, string) {
+	mediaDelivery, libraryScoped := false, false
+	if len(mediaDeliveryAndLibrary) > 0 {
+		mediaDelivery = mediaDeliveryAndLibrary[0]
+	}
+	if len(mediaDeliveryAndLibrary) > 1 {
+		libraryScoped = mediaDeliveryAndLibrary[1]
+	}
 	if class == ClassPublic {
 		// A public operation with a named budget runs the per-endpoint
 		// limiter and nothing else; a missing limiter leaves it unlimited,
@@ -142,9 +154,13 @@ func gateChain(deps Dependencies, class Class, permission string, demoRestricted
 	if household && deps.HouseholdProfile == nil {
 		return nil, "household profile gate"
 	}
+	viewerAccessGate := deps.ViewerAccess.RequireViewerAccess
+	if mediaDelivery {
+		viewerAccessGate = deps.ViewerAccess.RequireMediaViewerAccess
+	}
 	switch class {
 	case ClassProfileScoped:
-		chain = append(chain, deps.ViewerAccess.RequireViewerAccess)
+		chain = append(chain, viewerAccessGate)
 		if !profileOptional {
 			chain = append(chain, apimw.RequireProfile)
 		} else if household {
@@ -154,13 +170,16 @@ func gateChain(deps Dependencies, class Class, permission string, demoRestricted
 		if deps.ActingAdmin == nil {
 			return nil, "acting admin"
 		}
-		chain = append(chain, deps.ViewerAccess.RequireViewerAccess, apimw.RequireActingAdminWith(deps.ActingAdmin))
+		chain = append(chain, viewerAccessGate, apimw.RequireActingAdminWith(deps.ActingAdmin))
 	case ClassPermissionGated:
 		gate := deps.PermissionGates[permission]
+		if libraryScoped {
+			gate = deps.PermissionLibraryGates[permission]
+		}
 		if gate == nil {
 			return nil, "permission " + permission
 		}
-		chain = append(chain, deps.ViewerAccess.RequireViewerAccess)
+		chain = append(chain, viewerAccessGate)
 		if household {
 			chain = append(chain, deps.HouseholdProfile)
 		}
@@ -346,8 +365,7 @@ func (d *denialWriter) problem() *Problem {
 	case apimw.CodePasswordChangeRequired:
 		// Clients route to the password change on this type rather than
 		// treating the refusal as a missing permission.
-		p = NewProblem(TypePasswordChangeRequired,
-			"The account holds a temporary password; change it, then refresh the session.")
+		p = passwordChangeRequiredProblem()
 	case legacyForbiddenCode, legacyDemoRestrictedCode:
 		p = NewProblem(TypePermissionDenied, safeDetail(legacy.Message, "The caller is not permitted to perform this operation."))
 	case TypeNotFound.ID:
@@ -373,6 +391,10 @@ func (d *denialWriter) problem() *Problem {
 		} else {
 			p = p.WithRetryAfter(apimw.CredentialCheckRetryAfterSeconds)
 		}
+	case apimw.CodePlaybackSessionEnded:
+		// A stream reference whose session was stopped: the same answer the
+		// delivery handlers give that session, not a sign-in problem.
+		p = NewProblem(TypePlaybackSessionEnded, "The playback session has ended.")
 	case legacyBadRequestCode:
 		p = badRequestProblem(d.reason)
 	case TypeInternalError.ID:

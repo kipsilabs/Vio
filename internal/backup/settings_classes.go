@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/plugins"
+	"github.com/Silo-Server/silo-server/internal/tv"
 )
 
 // SettingKind is how a restore treats one server setting. Every setting
@@ -40,7 +41,7 @@ const (
 var serverSpecificSettings = append(strings.Fields(`
 	server.identity_id server.public_url server.local_url server.web_media_url
 	database. redis. userdb. storage. artwork. s3. backup. setup.
-	auth.jwt_secret audiobooks.abs.jwt_secret
+	auth.jwt_secret auth.stream_signing_keys audiobooks.abs.jwt_secret
 	ratelimit.
 	catalog.search.provider catalog.search.meilisearch.url catalog.search.meilisearch.api_key
 	catalog.search.meilisearch.index
@@ -59,7 +60,7 @@ var serverSpecificSettings = append(strings.Fields(`
 
 // restoredSettings are the keys and prefixes restored as the backup has
 // them.
-var restoredSettings = strings.Fields(`
+var restoredSettings = append(strings.Fields(`
 	server.lan_discovery server.log_level server.log_quiet
 	branding. theme. overlays. defaults. ui.admin_theme_vars
 	opslog. policy. auth. password_reset. media_servers.
@@ -69,7 +70,7 @@ var restoredSettings = strings.Fields(`
 	ai. subtitle_ai. metadata_ai. email. discord. notifications.
 	jellyfin_compat. audiobookshelf_compat. recommendations.
 	watchsync. taskmanager. autoscan. virtual_library.
-`)
+`), tv.SettingTimeshiftWindowSeconds, tv.SettingScratchMaxBytes, tv.SettingLineupCacheMiB, tv.SettingShowSourceGroups, tv.SettingLiveTieBreak)
 
 // Reasons a switch setting is restored as the backup has it.
 const (
@@ -113,6 +114,7 @@ var restoredFlagSettings = map[string]string{
 	"scanner.empty_trash_after_scan":                       "catalog upkeep",
 	"scanner.realtime_monitoring":                          whyLocal,
 	"subtitles.auto_sync":                                  whyLocal,
+	tv.SettingShowSourceGroups:                             "presentation",
 	"virtual_library.discover_before_playback":             whyTuning,
 	"virtual_library.enable_quality_profiles":              whyTuning,
 	"virtual_library.enabled":                              whyLocal,

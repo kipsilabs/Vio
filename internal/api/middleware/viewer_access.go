@@ -91,6 +91,17 @@ func (m *ViewerAccessMiddleware) ResolveIfPresent(next http.Handler) http.Handle
 
 // RequireViewerAccess resolves viewer scope from auth + profile headers.
 func (m *ViewerAccessMiddleware) RequireViewerAccess(next http.Handler) http.Handler {
+	return m.requireViewerAccess(next, false)
+}
+
+// RequireMediaViewerAccess resolves viewer scope for media delivery routes
+// without loading browsing-only viewer preferences (Next Up, card overlays,
+// disabled libraries, metadata language).
+func (m *ViewerAccessMiddleware) RequireMediaViewerAccess(next http.Handler) http.Handler {
+	return m.requireViewerAccess(next, true)
+}
+
+func (m *ViewerAccessMiddleware) requireViewerAccess(next http.Handler, skipPreferences bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims := GetClaims(r.Context())
 		if claims == nil {
@@ -98,6 +109,7 @@ func (m *ViewerAccessMiddleware) RequireViewerAccess(next http.Handler) http.Han
 			return
 		}
 
+		var resolvedPolicy access.ResolvedUserPolicy
 		profileID := r.Header.Get("X-Profile-Id")
 		input := access.ResolveInput{
 			UserID:       claims.UserID,
@@ -112,6 +124,8 @@ func (m *ViewerAccessMiddleware) RequireViewerAccess(next http.Handler) http.Han
 				claims.TokenType == auth.TokenTypeApplePushDisplay ||
 				claims.TokenType == auth.TokenTypeDirectDownloadLink ||
 				claims.TokenType == auth.TokenTypeStreamReference,
+			SkipViewerPreferences: skipPreferences,
+			EffectivePolicyOut:    &resolvedPolicy,
 		}
 
 		scope, err := m.resolver.Resolve(r.Context(), input)
@@ -158,6 +172,9 @@ func (m *ViewerAccessMiddleware) RequireViewerAccess(next http.Handler) http.Han
 		}
 
 		ctx := access.SetScope(r.Context(), scope)
+		if resolvedPolicy.Resolved {
+			ctx = access.SetResolvedUserPolicy(ctx, resolvedPolicy)
+		}
 		if profileID != "" {
 			ctx = SetProfileID(ctx, profileID)
 		}

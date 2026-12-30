@@ -228,14 +228,14 @@ func TestSmallNodeAcceptsOnlyWhatItCanHold(t *testing.T) {
 // ErrBusy and decodes nothing, and is accepted once the budget is released.
 func TestDecodeBudgetBoundsSourcesInFlight(t *testing.T) {
 	budget := useDecodeBudget(t, int64(1)<<30)
-	previousWait := maxDecodeWait
-	maxDecodeWait = time.Millisecond
-	t.Cleanup(func() { maxDecodeWait = previousWait })
-
 	release, err := budget.reserve(bimg.ImageSize{Width: int(budget.pixels), Height: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
+	previousWait := maxDecodeWait
+	maxDecodeWait = time.Millisecond
+	t.Cleanup(func() { maxDecodeWait = previousWait })
+
 	data := largeTestJPEG(t, 320, 180)
 	if _, err := GenerateVariants(data, []int{300}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("with the budget held: err = %v, want ErrBusy", err)

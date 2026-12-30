@@ -53,6 +53,7 @@ const (
 	metaClass           = "silo.class"
 	metaQuietLog        = "silo.quiet_log"
 	metaPermission      = "silo.permission"
+	metaLibraryScoped   = "silo.library_scoped"
 	metaDemoRestricted  = "silo.demo_restricted"
 	metaSameOrigin      = "silo.same_origin"
 	metaProfileOptional = "silo.profile_optional"
@@ -377,6 +378,7 @@ func Register[I, O any](reg *Registry, op Operation, handler func(context.Contex
 	}
 	op.Metadata[metaClass] = op.Class
 	op.Metadata[metaPermission] = op.Permission
+	op.Metadata[metaLibraryScoped] = op.LibraryScoped
 	op.Metadata[metaDemoRestricted] = op.DemoRestricted
 	recordOriginDecisions(&op)
 	op.Metadata[metaSameOrigin] = op.SameOrigin

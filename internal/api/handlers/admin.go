@@ -1534,8 +1534,7 @@ func (h *AdminHandler) HandleListUserProfiles(w http.ResponseWriter, r *http.Req
 // might sign the user out.
 func updateMayRequireSessionRevocation(input models.UpdateUserInput) bool {
 	return input.Password != nil ||
-		input.Enabled != nil ||
-		(input.Role != nil && *input.Role == roleAdmin)
+		input.Enabled != nil
 }
 
 // updateRequiresSessionRevocation reports whether an account update signs the
@@ -1556,9 +1555,6 @@ func updateRequiresSessionRevocation(current *models.User, input models.UpdateUs
 		return updateMayRequireSessionRevocation(input)
 	}
 	if input.Enabled != nil && *input.Enabled != current.Enabled {
-		return true
-	}
-	if input.Role != nil && *input.Role == roleAdmin && current.Role != roleAdmin {
 		return true
 	}
 	return false
