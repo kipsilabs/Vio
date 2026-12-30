@@ -412,11 +412,15 @@ WHERE key = 'ui.card_presentation'
 		}
 	}
 	if version < 39 {
-		if _, err := tx.ExecContext(context.Background(), `ALTER TABLE user_devices ADD COLUMN client_version TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("migration v39 failed: %w", err)
-		}
-		if _, err := tx.ExecContext(context.Background(), `ALTER TABLE user_devices ADD COLUMN client_build TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("migration v39 failed: %w", err)
+		// A fresh user_devices table already has the columns. The Postgres
+		// store adds the same columns in 20261222141011_record_client_app_build.sql.
+		for _, column := range []string{"client_version", "client_build"} {
+			if columnExists(tx, "user_devices", column) {
+				continue
+			}
+			if _, err := tx.ExecContext(context.Background(), "ALTER TABLE user_devices ADD COLUMN "+column+" TEXT NOT NULL DEFAULT ''"); err != nil {
+				return fmt.Errorf("migration v39 failed: %w", err)
+			}
 		}
 		if _, err := tx.ExecContext(context.Background(), "PRAGMA user_version = 39"); err != nil {
 			return err
