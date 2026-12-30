@@ -1581,6 +1581,7 @@ func libraryOf(v handlers.LibraryView) Library {
 		ChapterThumbnailsEnabled:   v.ChapterThumbnailsEnabled,
 		ChapterThumbnailsSupported: v.ChapterThumbnailsSupported,
 		IntroDetectionEnabled:      v.IntroDetectionEnabled,
+		DialogueProcessingEnabled:  v.DialogueProcessingEnabled,
 		TrickplayEnabled:           v.TrickplayEnabled,
 		TrickplaySupported:         v.TrickplaySupported,
 		BoxSetsEnabled:             v.BoxSetsEnabled,
