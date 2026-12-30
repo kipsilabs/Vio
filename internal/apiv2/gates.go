@@ -59,6 +59,13 @@ func classGate(deps Dependencies) func(huma.Context, func(huma.Context)) {
 		household, _ := op.Metadata[metaHouseholdGate].(bool)
 		bucket, _ := op.Metadata[metaRateLimitBucket].(string)
 		chain, missing := gateChain(deps, class, permission, demoRestricted, profileOptional, household, bucket)
+		if class != ClassPublic && len(chain) > 0 && missing == "" {
+			origins, _ := op.Metadata[metaOriginDecisions].(OriginDecisions)
+			withOrigin := make([]func(http.Handler) http.Handler, 0, len(chain)+1)
+			withOrigin = append(withOrigin, chain[0], originGate(origins))
+			withOrigin = append(withOrigin, chain[1:]...)
+			chain = withOrigin
+		}
 		if op.OperationID == notificationApplePushDisplayOperation {
 			chain, missing = notificationDisplayGateChain(deps)
 		}
@@ -214,11 +221,21 @@ func runChain(ctx huma.Context, next func(huma.Context), chain []func(http.Handl
 func demoGate(settings apimw.DemoSettingsReader) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !demoAllows(r.Context(), settings) {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+				next.ServeHTTP(w, r)
+				return
+			}
+			restricted, err := demoRestricted(r.Context(), settings)
+			if err == nil && !restricted {
 				next.ServeHTTP(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", mediaTypeJSON)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"internal_error","message":"An unexpected error occurred."}`))
+				return
+			}
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"demo_restricted","message":"This action is not available in demo mode."}`))
 		})

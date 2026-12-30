@@ -1,6 +1,5 @@
 import {
   type Dispatch,
-  lazy,
   type ReactNode,
   type RefObject,
   type SetStateAction,
