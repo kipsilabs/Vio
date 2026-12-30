@@ -90,19 +90,21 @@ func (f *fakeLibraryAdmin) UpdateLibrary(_ context.Context, id, userID int, req 
 		return handlers.LibraryView{}, f.err
 	}
 	f.lastUpdate, f.lastUpdateID, f.lastUserID = &req, id, userID
-	for _, v := range f.libraries {
-		if v.ID == id {
-			if req.Name != nil {
-				v.Name = *req.Name
-			}
-			if req.RealtimeMonitoring != nil {
-				v.RealtimeMonitoring = *req.RealtimeMonitoring
-			}
-			if req.DialogueProcessingEnabled != nil {
-				v.DialogueProcessingEnabled = *req.DialogueProcessingEnabled
-			}
-			return v, nil
+	for i := range f.libraries {
+		if f.libraries[i].ID != id {
+			continue
 		}
+		v := &f.libraries[i]
+		if req.Name != nil {
+			v.Name = *req.Name
+		}
+		if req.RealtimeMonitoring != nil {
+			v.RealtimeMonitoring = *req.RealtimeMonitoring
+		}
+		if req.DialogueProcessingEnabled != nil {
+			v.DialogueProcessingEnabled = *req.DialogueProcessingEnabled
+		}
+		return *v, nil
 	}
 	return handlers.LibraryView{}, notFoundLibrary()
 }
