@@ -163,7 +163,7 @@ export default function ItemDetail() {
     isFetching,
     error: itemError,
     refetch,
-  } = useCatalogItemDetail(pickedSeason ? seriesId : id, libraryId, state?.episodeSeriesId);
+  } = useCatalogItemDetail(pickedSeason ? seriesId : id, libraryId, undefined, state?.episodeSeriesId);
   const itemNotFound = isNotFoundProblem(itemError);
   // A 404 outranks cached detail. A refetch that finds the item gone, or out
   // of the viewer's reach, leaves the old item in the cache, and that page
