@@ -38,12 +38,22 @@ func TestRelayToTranscodeNodeAcknowledgesOnlyFullDownstreamResponse(t *testing.T
 			var acknowledgements atomic.Int32
 			seenRange := make(chan string, 1)
 			node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/health" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
 				switch r.Method {
 				case http.MethodGet:
 					if r.Header.Get(transcodeproxy.RequestHeader) != "1" {
 						t.Error("segment request omitted proxy marker")
 					}
-					seenRange <- r.Header.Get("Range")
+					select {
+					case seenRange <- r.Header.Get("Range"):
+					default:
+						t.Errorf("unexpected extra node GET %q", r.URL.Path)
+						http.Error(w, "unexpected extra node GET", http.StatusTooManyRequests)
+						return
+					}
 					w.Header().Set(transcodeproxy.GenerationHeader, generation)
 					http.ServeContent(w, r, "seg_00007.ts", time.Time{}, strings.NewReader(body))
 				case http.MethodPost:
