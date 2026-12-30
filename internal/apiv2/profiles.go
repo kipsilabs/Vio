@@ -207,6 +207,7 @@ func registerProfiles(reg *Registry) {
 		Class:           ClassProfileScoped,
 		ProfileOptional: true,
 		ServiceBacked:   true,
+		Origins:         grantedWhoItIs,
 	}, reg.listProfiles)
 
 	create := humaOp(http.MethodPost, Prefix+"/profiles", "createProfile", "profiles",
@@ -228,6 +229,7 @@ func registerProfiles(reg *Registry) {
 		RetrySafety:    RetrySafetyNonRetryable,
 		ServiceBacked:  true,
 		Audited:        true,
+		Origins:        grantedRefusedHousehold,
 	}, reg.createProfile)
 
 	update := humaOp(http.MethodPatch, Prefix+"/profiles/{id}", "updateProfile", "profiles",
@@ -255,6 +257,7 @@ func registerProfiles(reg *Registry) {
 		RetrySafety:    RetrySafetyNonRetryable,
 		ServiceBacked:  true,
 		Audited:        true,
+		Origins:        grantedRefusedHousehold,
 	}, reg.updateProfile)
 
 	del := humaOp(http.MethodDelete, Prefix+"/profiles/{id}", "deleteProfile", "profiles",
@@ -276,6 +279,7 @@ func registerProfiles(reg *Registry) {
 		RetrySafety:    RetrySafetyNonRetryable,
 		ServiceBacked:  true,
 		Audited:        true,
+		Origins:        grantedRefusedHousehold,
 	}, reg.deleteProfile)
 
 	Register(reg, Operation{
@@ -286,6 +290,7 @@ func registerProfiles(reg *Registry) {
 		Class:           ClassProfileScoped,
 		ProfileOptional: true,
 		ServiceBacked:   true,
+		Origins:         grantedOwnStreamsList,
 	}, reg.listHouseholdSessions)
 
 	verify := humaOp(http.MethodPost, Prefix+"/profiles/{id}/verify-pin", "verifyProfilePIN", "profiles",
@@ -302,6 +307,7 @@ func registerProfiles(reg *Registry) {
 		ProfileOptional: true,
 		RetrySafety:     RetrySafetyNonRetryable,
 		ServiceBacked:   true,
+		Origins:         grantedVerifyPIN,
 	}, reg.verifyProfilePIN)
 
 	upload := humaOp(http.MethodPut, Prefix+"/profiles/{id}/avatar", "uploadProfileAvatar", "profiles",
@@ -320,6 +326,7 @@ func registerProfiles(reg *Registry) {
 		RetrySafety:    RetrySafetyNonRetryable,
 		ServiceBacked:  true,
 		MaxBodyBytes:   maxAvatarFormBytes,
+		Origins:        grantedRefusedHousehold,
 	}, reg.uploadProfileAvatar)
 
 	Register(reg, Operation{
@@ -336,6 +343,7 @@ func registerProfiles(reg *Registry) {
 		DemoRestricted: true,
 		RetrySafety:    RetrySafetyNonRetryable,
 		ServiceBacked:  true,
+		Origins:        grantedRefusedHousehold,
 	}, reg.deleteProfileAvatar)
 }
 
@@ -471,11 +479,21 @@ func (reg *Registry) listHouseholdSessions(ctx context.Context, _ *struct{}) (*P
 	if claims == nil {
 		return nil, NewProblem(TypeAuthenticationRequired, "Authentication is required.")
 	}
-	rows, err := reg.deps.Profiles.ListHouseholdSessions(ctx, handlers.HouseholdSessionsQuery{
+	q := handlers.HouseholdSessionsQuery{
 		UserID:          claims.UserID,
 		ActiveProfileID: profileFrom(ctx),
 		VerifyProfile:   verifyHouseholdProfile(ctx),
-	})
+	}
+	// Another app the person allowed sees only the streams its own login
+	// session started: the others belong to the person's devices.
+	reaches, p := reg.sessionReachesOtherDevices(ctx)
+	if p != nil {
+		return nil, p
+	}
+	if !reaches {
+		q.OnlyLoginSessionID = claims.SessionID
+	}
+	rows, err := reg.deps.Profiles.ListHouseholdSessions(ctx, q)
 	if err != nil {
 		return nil, profileProblem(err)
 	}
@@ -573,6 +591,7 @@ func (reg *Registry) verifyProfilePIN(ctx context.Context, in *ProfilePINCheckIn
 	}
 	result, err := reg.deps.Profiles.VerifyPIN(ctx, handlers.ProfileVerifyPINCommand{
 		UserID: claims.UserID, SessionID: claims.SessionID, ProfileID: string(in.ID), PIN: in.Body.PIN,
+		GrantedApp: claims.IsGrantedApp(), GrantedAppKeyID: claims.GrantedAppKeyID,
 	})
 	if err != nil {
 		return nil, profileProblem(err)
