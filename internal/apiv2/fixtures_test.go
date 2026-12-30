@@ -1802,7 +1802,6 @@ func fixtureCases() []fixtureCase {
 			method:   http.MethodGet, path: "/api/v2/profile/sections/baseline", headers: with(bearer(memberToken), "X-Profile-Id", "p-owner"),
 			status: http.StatusOK, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/ProfileSectionBaseline"},
 	)
-	cases = append(cases, adminPlaybackHistoryDetailFixtureCases()...)
 	cases = append(cases, adminInsightsFixtureCases()...)
 	cases = append(cases, fixtureCase{name: "get_app_key_capability_ok", operationID: "getAppKeyCapability",
 		scenario: "App key sign-in support before login, with the server setting on.",

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
-	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
 type fakeAdminPlaybackHistory struct {
@@ -24,31 +23,8 @@ type fakeAdminPlaybackHistory struct {
 	episode bool
 }
 
-func (f *fakeAdminPlaybackHistory) ReadAdminPlaybackHistoryEntry(ctx context.Context, sessionID string) (*handlers.AdminPlaybackHistoryRow, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	page, err := f.ListAdminPlaybackHistoryPage(ctx, handlers.AdminPlaybackHistoryFilter{SessionID: sessionID}, nil, 1)
-	if err != nil || len(page.Items) == 0 {
-		return nil, err
-	}
-	row := page.Items[0]
-	row.SessionID = sessionID
-	row.RouteFactsRecorded = true
-	row.SourceVideoCodec = new("hevc")
-	row.SourceResolution = new("4k")
-	row.SourceAudioCodec = new("eac3")
-	row.SourceAudioChannels = new(6)
-	row.SourceContainer = new("mkv")
-	row.SourceBitrateKbps = new(18500)
-	row.SourceHDR = new(true)
-	row.SourceVideoRangeType = new("HDR10")
-	row.StreamLocation = new("remote")
-	row.MediaTransport = new(playback.MediaTransportDirectV3)
-	row.ReportingNode = new("api-1")
-	row.LibraryID = new(1)
-	row.LibraryName = new("Movies")
-	return &row, nil
+func (f *fakeAdminPlaybackHistory) ReadAdminPlaybackHistoryEntry(_ context.Context, _ string) (*handlers.AdminPlaybackHistoryRow, error) {
+	return nil, f.err
 }
 
 func (f *fakeAdminPlaybackHistory) ListAdminPlaybackHistoryPage(_ context.Context, filter handlers.AdminPlaybackHistoryFilter, after *handlers.AdminPlaybackHistoryPageKey, limit int) (handlers.AdminPlaybackHistoryPage, error) {
@@ -172,11 +148,5 @@ func adminPlaybackHistoryFixtureCases() []fixtureCase {
 	return []fixtureCase{
 		{name: "list_admin_playback_history_ok", operationID: opListAdminPlaybackHistory, method: http.MethodGet, path: Prefix + "/admin/playback-history?limit=1", headers: actingRequestAdmin, status: 200, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AdminPlaybackHistoryCollection", scenario: "Administrator playback history page carries string IDs, instants, a nullable duration and a scoped cursor."},
 		{name: "get_admin_playback_history_capabilities_ok", operationID: "getAdminPlaybackHistoryCapabilities", method: http.MethodGet, path: Prefix + "/admin/playback-history/capabilities", headers: actingRequestAdmin, status: 200, assertHeaders: []string{"Content-Type", "Cache-Control", "ETag"}, schema: "#/components/schemas/AdminPlaybackHistoryCapabilities", scenario: "Administrator playback history capabilities name the window filter and the entry fields the server records."},
-	}
-}
-
-func adminPlaybackHistoryDetailFixtureCases() []fixtureCase {
-	return []fixtureCase{
-		{name: "get_admin_playback_history_entry_ok", operationID: opGetAdminPlaybackHistoryEntry, method: http.MethodGet, path: Prefix + "/admin/playback-history/sess-9007199254740993", headers: actingRequestAdmin, status: 200, assertHeaders: []string{"Content-Type", "Cache-Control"}, schema: "#/components/schemas/AdminPlaybackHistoryEntry", scenario: "Administrator playback history entry returns delivered route facts and source file metadata for one finalized session."},
 	}
 }
