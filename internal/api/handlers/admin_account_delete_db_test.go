@@ -19,8 +19,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
-func avdbAccountPrefix(userID int) string { return "profile-avatars/" + strconv.Itoa(userID) + "/" }
-
 // Deleting an account removes the artwork of every personal collection its
 // profiles had; the foreign-key cascade that removes the rows cannot. Another account's collection keeps its artwork.
 func TestAdminAccountDeleteRemovesCollectionArtworkDB(t *testing.T) {
