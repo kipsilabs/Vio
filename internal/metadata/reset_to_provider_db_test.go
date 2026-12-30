@@ -66,6 +66,9 @@ func TestResetToProvider_SeasonAndEpisodeRows(t *testing.T) {
 				if _, err := pool.Exec(t.Context(), `UPDATE media_items SET default_metadata_language = 'de' WHERE content_id = $1`, seriesID); err != nil {
 					t.Fatal(err)
 				}
+				if _, err := pool.Exec(t.Context(), `UPDATE episodes SET default_metadata_language = 'de' WHERE series_id = $1`, seriesID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			expiresAt := time.Now().Add(time.Hour)
 			f.service.chainCache = map[string]chainCacheEntry{}

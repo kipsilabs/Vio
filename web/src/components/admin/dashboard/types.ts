@@ -30,6 +30,15 @@ export type WidgetId =
   | "scan-activity"
   | "recent-errors"
   | "recent-activity"
+  | "api-clients"
+  | "insights-plays"
+  | "insights-viewing-hours"
+  | "insights-weekday"
+  | "insights-hour-of-day"
+  | "insights-active-people"
+  | "insights-library-coverage"
+  | "recent-errors"
+  | "recent-activity"
   | "api-clients";
 
 /**

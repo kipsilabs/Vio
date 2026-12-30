@@ -52,6 +52,8 @@ export default function SeriesContent({
   showAdvisoryAge,
 }: {
   item: ItemDetail & { type: "series" };
+  /** Accepted for the upstream watch-page selection handoff; the fork renders episodes from the URL id. */
+  selection?: unknown;
   /** The episode the URL already names while its detail loads. */
   pendingEpisodeId?: string;
   /**

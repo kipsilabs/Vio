@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -58,6 +59,24 @@ func (s *MetadataService) fallbackLanguageFor(requested string) string {
 func isForeignText(text, language, requested string) bool {
 	language, requested = baseMetadataLanguage(language), baseMetadataLanguage(requested)
 	return strings.TrimSpace(text) != "" && language != "" && requested != "" && language != requested
+}
+
+// storedTextLanguage is the language column stored next to text in a row whose
+// own language is rowLanguage: empty unless the text is in another one.
+func storedTextLanguage(text, language, rowLanguage string) string {
+	// Bokmål text is a Norwegian library's own (titleLanguage).
+	textBase, _ := titleLanguage(language)
+	rowBase, _ := titleLanguage(rowLanguage)
+	if textBase == rowBase || !isForeignText(text, language, rowLanguage) {
+		return ""
+	}
+	return baseMetadataLanguage(language)
+}
+
+// labelItemText settles the item's text languages for the row's language.
+func labelItemText(item *models.MediaItem) {
+	item.OverviewLanguage = storedTextLanguage(item.Overview, item.OverviewLanguage, item.DefaultMetadataLanguage)
+	item.TaglineLanguage = storedTextLanguage(item.Tagline, item.TaglineLanguage, item.DefaultMetadataLanguage)
 }
 
 // itemTitleMissing reports whether the item has no title in requested: none,
@@ -251,6 +270,20 @@ func (f *fallbackText) blockingStoredText(text string, number int) string {
 		return strings.TrimSpace(text)
 	}
 	return realStoredText(text, number)
+}
+
+// seasonAnswered reports whether a season has text in requested. A stand-in
+// title is none.
+func seasonAnswered(season SeasonResult, requested string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	return (seasonBaseText(&season).hasTitle() && !textMissing(season.Title, season.TitleLanguage, requested)) ||
+		!textMissing(season.Overview, season.OverviewLanguage, requested)
+}
+
+// episodeAnswered is seasonAnswered for an episode, whose title from the
+// library's own files stands even when it is only a number.
+func episodeAnswered(episode EpisodeResult, requested string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	return ((episode.titleLocal || episodeBaseText(&episode).hasTitle()) && !textMissing(episode.Title, episode.TitleLanguage, requested)) ||
+		!textMissing(episode.Overview, episode.OverviewLanguage, requested)
 }
 
 // fetchedChildGaps narrows the child gaps to those the policy fetches: any
@@ -706,6 +739,44 @@ func (f *fallbackText) applyToChildren(seasons []SeasonResult, episodes []Episod
 		fillChildText(&episode.Overview, &episode.OverviewLanguage, textMissing(episode.Overview, episode.OverviewLanguage, requested),
 			found.Overview, stored.Overview, f.language)
 	}
+}
+
+// fillOtherLanguageRow prepares the fallback text found for a row whose stored
+// text is in storedLanguage, another than the requested one. answered reports
+// whether text has any in the requested language. Without that and without
+// fallback text the row stays as it is (yieldBaseText).
+func (f *fallbackText) fillOtherLanguageRow(text, found, stored childBaseText, storedLanguage string, answered bool) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	if !answered && *found.title == "" && *found.overview == "" {
+		return
+	}
+	if baseMetadataLanguage(storedLanguage) == f.language {
+		// Text in the fallback language stays where the fetch brought none,
+		// since later refreshes may not ask again.
+		if *found.title == "" && stored.hasTitle() {
+			*found.title = *stored.title
+		}
+		if !isForeignText(*stored.overview, stored.overviewLanguage, f.language) {
+			*found.overview = cmp.Or(*found.overview, *stored.overview)
+		}
+	}
+	if !answered && *found.title != "" && !text.hasTitle() {
+		// A stand-in is no title next to the fallback language's.
+		*text.title = ""
+	}
+}
+
+// differentEpisodes reports whether the provider IDs tell a stored episode from
+// a fetched one with its number: the refresh is about to renumber the series.
+func differentEpisodes(stored, fetched EpisodeResult) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	if sharesProviderID(stored.ProviderIDs, fetched.ProviderIDs) {
+		return false
+	}
+	for provider, id := range fetched.ProviderIDs {
+		if id != "" && stored.ProviderIDs[provider] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // fillChildText replaces missing text with fallback text. Without any, text

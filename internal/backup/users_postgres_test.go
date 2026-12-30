@@ -1414,6 +1414,9 @@ func TestFreshBackupComparesSameDB(t *testing.T) {
 		{ID: "o3", ProfileID: main, Scope: "home", SectionID: "gone-" + s.suffix, Hidden: true},
 	})
 	dbExec(t, f.pool, `UPDATE user_settings SET value = $2 WHERE user_id = $1 AND key = 'section_overrides:home:'`, s.alice, string(layout))
+	// An On Now row of her own on Home, after the admin section.
+	dbExec(t, f.pool, `INSERT INTO tv_home_rows (id, user_id, profile_id, title, source, item_limit, after_section) VALUES ($1, $2, $3, 'Now', 'favorites', 10, $4)`,
+		"seed-on-now-"+s.suffix, s.alice, main, s.section)
 	source, err := backupUnderLock(t, f.svc, KindManual)
 	if err != nil {
 		t.Fatal(err)

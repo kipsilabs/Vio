@@ -107,7 +107,7 @@ func (f *fakeRecommendations) SimilarUsersCards(_ context.Context, _ int, _ stri
 	return f.cards(limit)
 }
 
-func (f *fakeRecommendations) TasteProfile(_ context.Context, _ int, _ string) recommendations.TasteProfileSummary {
+func (f *fakeRecommendations) TasteProfile(context.Context, int, string, catalogpkg.AccessFilter) recommendations.TasteProfileSummary {
 	if f.emptyTaste {
 		return recommendations.TasteProfileSummary{}
 	}

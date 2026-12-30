@@ -415,6 +415,12 @@ verify-local-paths:
 verify-case-collisions:
 	go run ./scripts/ci/casecollisions
 
+# Type-check the macOS node and its installer's tests, which Linux never
+# compiles. `make build-node-darwin` builds the real binary.
+.PHONY: verify-darwin-node
+verify-darwin-node: embed-stub
+	go run ./scripts/ci/darwincheck
+
 # Check deliberate fork divergences against regressions and upstream merges.
 verify-fork-invariants:
 	scripts/check-fork-invariants.sh

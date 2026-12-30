@@ -15,6 +15,7 @@ import (
 // listAdminPlaybackHistory uses.
 type AdminPlaybackHistoryService interface {
 	ListAdminPlaybackHistoryPage(context.Context, handlers.AdminPlaybackHistoryFilter, *handlers.AdminPlaybackHistoryPageKey, int) (handlers.AdminPlaybackHistoryPage, error)
+	ReadAdminPlaybackHistoryEntry(context.Context, string) (*handlers.AdminPlaybackHistoryRow, error)
 }
 
 // AdminPlaybackHistoryListInput is the listAdminPlaybackHistory query: the v1
@@ -30,29 +31,39 @@ type AdminPlaybackHistoryListInput struct {
 	EndedBefore string `query:"ended_before" format:"date-time" doc:"Only attempts that ended strictly before this instant (exclusive), so windows that share a bound never list an attempt twice"`
 }
 
+type AdminPlaybackHistoryEntryInput struct {
+	SessionID string `path:"session_id" maxLength:"256" doc:"Playback session identifier"`
+}
+
+// AdminPlaybackHistoryEntryOutput wraps one finalized playback attempt.
+type AdminPlaybackHistoryEntryOutput struct {
+	Body AdminPlaybackHistoryEntry
+}
+
 // AdminPlaybackHistoryEntry is one finalized playback attempt as an
 // administrator sees it: the account and profile that played, the item and
 // file, the recorded timing, and the client and device that played it.
 type AdminPlaybackHistoryEntry struct {
-	SessionID       string   `json:"session_id" doc:"Playback session identifier; unique per attempt"`
-	UserID          ID       `json:"user_id"`
-	Username        string   `json:"username" doc:"Empty when the account no longer exists"`
-	ProfileID       string   `json:"profile_id"`
-	ProfileName     string   `json:"profile_name" doc:"Profile display name at the time of playback; the profile id when none was recorded"`
-	MediaItemID     string   `json:"media_item_id" doc:"Catalog content id; empty when the attempt was not attributed to an item"`
-	MediaFileID     ID       `json:"media_file_id"`
-	MediaTitle      string   `json:"media_title" doc:"Episode or item title; empty when the item is no longer in the catalog"`
-	MediaType       string   `json:"media_type" doc:"episode, or the catalog item type; empty when unknown"`
-	PlayMethod      string   `json:"play_method"`
-	StartedAt       Instant  `json:"started_at"`
-	EndedAt         Instant  `json:"ended_at"`
-	WatchedSeconds  float64  `json:"watched_seconds" doc:"Position the play ended at, in seconds. Not how long it was watched: a play resumed partway through reports the resume point plus what was watched; played_seconds is the watch time"`
-	DurationSeconds *float64 `json:"duration_seconds" nullable:"true" doc:"Media duration when known"`
-	Completed       bool     `json:"completed"`
-	PlayedSeconds   *float64 `json:"played_seconds" nullable:"true" doc:"Seconds of the media watched by normal playback, excluding pauses, seeks and buffering; null when the play has no watch-time measurement, which includes every play recorded before it existed"`
-	SeriesTitle     string   `json:"series_title" doc:"Series title for an episode; empty otherwise"`
-	SeasonNumber    *int     `json:"season_number" nullable:"true" doc:"Episode season; null when not an episode"`
-	EpisodeNumber   *int     `json:"episode_number" nullable:"true" doc:"Episode number; null when not an episode"`
+	SessionID          string   `json:"session_id" doc:"Playback session identifier; unique per attempt"`
+	UserID             ID       `json:"user_id"`
+	Username           string   `json:"username" doc:"Empty when the account no longer exists"`
+	ProfileID          string   `json:"profile_id"`
+	ProfileName        string   `json:"profile_name" doc:"Profile display name at the time of playback; the profile id when none was recorded"`
+	MediaItemID        string   `json:"media_item_id" doc:"Catalog content id; empty when the attempt was not attributed to an item"`
+	MediaFileID        ID       `json:"media_file_id"`
+	MediaTitle         string   `json:"media_title" doc:"Episode or item title; empty when the item is no longer in the catalog"`
+	MediaType          string   `json:"media_type" doc:"episode, or the catalog item type; empty when unknown"`
+	PlayMethod         string   `json:"play_method"`
+	StartedAt          Instant  `json:"started_at"`
+	EndedAt            Instant  `json:"ended_at"`
+	WatchedSeconds     float64  `json:"watched_seconds" doc:"Position the play ended at, in seconds. Not how long it was watched: a play resumed partway through reports the resume point plus what was watched; played_seconds is the watch time"`
+	EndPositionSeconds float64  `json:"end_position_seconds" doc:"Position the play ended at, in seconds: how far into the media it got, not how long it was watched. A play resumed partway through ends past its resume point; played_seconds is the watch time"`
+	DurationSeconds    *float64 `json:"duration_seconds" nullable:"true" doc:"Media duration when known"`
+	Completed          bool     `json:"completed"`
+	PlayedSeconds      *float64 `json:"played_seconds" nullable:"true" doc:"Seconds of the media watched by normal playback, excluding pauses, seeks and buffering; null when the play has no watch-time measurement, which includes every play recorded before it existed"`
+	SeriesTitle        string   `json:"series_title" doc:"Series title for an episode; empty otherwise"`
+	SeasonNumber       *int     `json:"season_number" nullable:"true" doc:"Episode season; null when not an episode"`
+	EpisodeNumber      *int     `json:"episode_number" nullable:"true" doc:"Episode number; null when not an episode"`
 
 	Measured             bool     `json:"measured" doc:"Whether the play has a watch-time measurement; played_seconds, start_position_seconds, paused_seconds, measured_since and measured_until are null without one"`
 	StartPositionSeconds *float64 `json:"start_position_seconds" nullable:"true" doc:"First position, in seconds, the measurement saw: where the play began or resumed"`
@@ -104,6 +115,8 @@ type AdminPlaybackHistoryCapabilities struct {
 
 const opListAdminPlaybackHistory = "listAdminPlaybackHistory"
 
+const opGetAdminPlaybackHistoryEntry = "getAdminPlaybackHistoryEntry"
+
 // adminPlaybackHistoryCompletedAll is the completed filter value that lists every attempt.
 const adminPlaybackHistoryCompletedAll = "all"
 
@@ -131,6 +144,24 @@ func registerAdminPlaybackHistory(reg *Registry) {
 			out.Body.EndReasonValues[i] = string(reason)
 		}
 		return out, nil
+	})
+	detailOp := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/playback-history/{session_id}", opGetAdminPlaybackHistoryEntry, "admin", "Read one finalized playback attempt with its delivered route facts and source file specs."), Class: ClassActingAdmin, ServiceBacked: true}
+	Register(reg, detailOp, func(ctx context.Context, in *AdminPlaybackHistoryEntryInput) (*AdminPlaybackHistoryEntryOutput, error) {
+		if reg.deps.AdminPlaybackHistory == nil {
+			return nil, unavailable("administration")
+		}
+		sessionID := strings.TrimSpace(in.SessionID)
+		if sessionID == "" {
+			return nil, NewProblem(TypeValidationFailed, "Session ID is required.")
+		}
+		row, err := reg.deps.AdminPlaybackHistory.ReadAdminPlaybackHistoryEntry(ctx, sessionID)
+		if err != nil {
+			return nil, NewProblem(TypeInternalError, "Unable to read playback history entry.")
+		}
+		if row == nil {
+			return nil, NewProblem(TypeNotFound, "Playback history entry not found.")
+		}
+		return &AdminPlaybackHistoryEntryOutput{Body: adminPlaybackHistoryEntryOf(*row)}, nil
 	})
 	op := Operation{Operation: humaOp(http.MethodGet, Prefix+"/admin/playback-history", opListAdminPlaybackHistory, "admin", "List finalized playback attempts across every account and profile, newest ended first. Each page is one consistent read; later pages read the live log."), Class: ClassActingAdmin, ServiceBacked: true}
 	Register(reg, op, func(ctx context.Context, in *AdminPlaybackHistoryListInput) (*AdminPlaybackHistoryCollectionOutput, error) {
@@ -214,7 +245,7 @@ func adminPlaybackHistoryEntryOf(row handlers.AdminPlaybackHistoryRow) AdminPlay
 		ProfileID: row.ProfileID, ProfileName: row.ProfileName, MediaItemID: row.MediaItemID,
 		MediaFileID: IDFromInt(int64(row.MediaFileID)), MediaTitle: row.MediaTitle, MediaType: row.MediaType,
 		PlayMethod: row.PlayMethod, StartedAt: NewInstant(row.StartedAt), EndedAt: NewInstant(row.EndedAt),
-		WatchedSeconds: row.WatchedSeconds, DurationSeconds: row.DurationSeconds, Completed: row.Completed, PlayedSeconds: row.PlayedSeconds,
+		WatchedSeconds: row.WatchedSeconds, EndPositionSeconds: row.WatchedSeconds, DurationSeconds: row.DurationSeconds, Completed: row.Completed, PlayedSeconds: row.PlayedSeconds,
 		SeriesTitle: row.SeriesTitle, SeasonNumber: row.SeasonNumber, EpisodeNumber: row.EpisodeNumber,
 		Measured: row.Measured, StartPositionSeconds: row.StartPositionSeconds, PausedSeconds: row.PausedSeconds,
 		MeasuredSince: instantPtr(row.MeasuredSince), MeasuredUntil: instantPtr(row.MeasuredUntil),

@@ -7,7 +7,7 @@ provider stub that can return a known result or a controlled error.
 
 Run the relevant [automated checks](../../CONTRIBUTING.md#validate-your-change),
 including DB contracts and query budget pins when the change reaches those
-paths. In the [PR evidence](../../CONTRIBUTING.md#show-visible-changes), record
+paths. In the [pull request description](../../CONTRIBUTING.md#open-the-pull-request), record
 the build or commit, fixture, steps, expected and observed outcomes, and any
 case you could not exercise. Include the relevant capture or trimmed response.
 

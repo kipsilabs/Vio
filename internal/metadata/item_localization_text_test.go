@@ -55,6 +55,32 @@ func (r *fakeItemLocalizationRepo) ClearMatchText(_ context.Context, contentID s
 	return nil
 }
 
+func (r *fakeItemLocalizationRepo) UpsertTitlesForIdentity(_ context.Context, contentID string, titles []catalog.LocalizedTitle, _ catalog.ItemIdentity) error {
+	for _, title := range titles {
+		key := contentID + "/" + title.Language
+		row := r.rows[key]
+		if row == nil {
+			row = &models.MediaItemLocalization{ContentID: contentID, Language: title.Language}
+			r.rows[key] = row
+		}
+		row.Title, row.SortTitle = title.Title, title.SortTitle
+	}
+	return nil
+}
+
+func (r *fakeItemLocalizationRepo) UpsertDescriptionsForIdentity(_ context.Context, contentID string, descriptions []catalog.LocalizedDescription, _ catalog.ItemIdentity) error {
+	for _, d := range descriptions {
+		key := contentID + "/" + d.Language
+		row := r.rows[key]
+		if row == nil {
+			row = &models.MediaItemLocalization{ContentID: contentID, Language: d.Language}
+			r.rows[key] = row
+		}
+		row.Overview, row.Tagline = d.Overview.Text, d.Tagline.Text
+	}
+	return nil
+}
+
 // sharedItemHarness stores an item matched in canonicalLanguage, as the first
 // of two libraries in different languages leaves it.
 func sharedItemHarness(t *testing.T, canonicalLanguage, title, overview, tagline string, locked ...MetadataField) (*testHarness, *fakeItemLocalizationRepo) {

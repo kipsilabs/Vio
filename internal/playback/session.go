@@ -314,6 +314,7 @@ type Session struct {
 	// nil when it shows none or the session has no plan.
 	Subtitle *SessionSubtitle
 	Watch    WatchTime
+	position positionProgress
 	// ClientCanceled records the last transport cancel observed for this
 	// session, scoped to the route revision and binding generation it happened
 	// on. It is liveness evidence for one request, not a session verdict: the
@@ -333,10 +334,17 @@ type Session struct {
 	StartedAt                  time.Time
 	UpdatedAt                  time.Time
 	LastActivityAt             time.Time
-	PlanCommittedAt            time.Time
-	activeTransportCount       int
-	replacementPlayMethod      PlayMethod
-	streamRevision             uint64
+	LastPlaybackAt             time.Time
+	progress                   savedProgress
+	// ExpiredStalled marks a copy the sweep ended for lack of shared progress.
+	ExpiredStalled        bool
+	PlanCommittedAt       time.Time
+	sharedStartupUntil    time.Time
+	reconstructionClaim   *SharedClaim
+	replacement           *replacementReservation
+	activeTransportCount  int
+	replacementPlayMethod PlayMethod
+	streamRevision        uint64
 	// autoFallback and autoFallbackSet record whether this session may fail
 	// over to another media version when its source dies or is unplayable. It
 	// is set from the viewer's auto selection at start (an explicit pick turns
@@ -560,6 +568,7 @@ type SessionReplacementRollback struct {
 	previousPositionSequence     int64
 	restoreProgress              bool
 	previousReplacementMethod    PlayMethod
+	replacement                  *replacementReservation
 	previousPlanCommittedAt      time.Time
 }
 
@@ -689,14 +698,111 @@ type SessionManager struct {
 	// transportStops holds the stop channels of media transports this replica
 	// is currently serving, keyed by session ID. See WatchTransportStop.
 	transportStops map[string]map[chan struct{}]struct{}
+	// otherStreams counts an account's streams of another kind (live TV
+	// channels); see SetOtherStreams.
+	otherStreams   OtherStreams
+	acquireAccount AccountAcquirer
+	// sharedAdmission reserves capacity on other replicas at start and
+	// replacement; nil admits locally only. See shared_admission.go.
+	sharedAdmission      SharedAdmission
+	sharedRelease        func(context.Context, *Session)
+	sharedProgress       SharedProgressStore
+	sharedProgressStopID func(sessionID string) string
+	unheld               map[string]*unheldProgress
+}
+
+// OtherStreams counts an account's streams of another kind, and how many of
+// them are charged a transcode, so that one stream limit counts them all.
+// It is called with the manager's lock held and must not block.
+type OtherStreams func(ctx context.Context, userID int) (streams, transcodes int, err error)
+
+// SetOtherStreams makes admission count an account's other streams with its
+// playback sessions: live TV channels
+// (docs/architecture/tv-live-contract.md, "Admission and channel switches").
+// Nil counts none. A count that fails counts none.
+func (m *SessionManager) SetOtherStreams(count OtherStreams) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.otherStreams = count
+}
+
+// OtherStreams counts the account's streams that are not playback sessions,
+// for a caller that quotes the account's room before a start. Like admission,
+// it takes a count that fails for none.
+func (m *SessionManager) OtherStreams(ctx context.Context, userID int) int {
+	m.mu.RLock()
+	count := m.otherStreams
+	m.mu.RUnlock()
+	if count == nil {
+		return 0
+	}
+	streams, _, err := count(ctx, userID)
+	if err != nil {
+		return 0
+	}
+	return streams
+}
+
+// AccountAcquirer locks admission for an account and returns the number
+// of active streams and transcodes on the other replicas. The manager
+// releases the account once its local decision is visible to those peers.
+type AccountAcquirer func(ctx context.Context, userID int, excludeSessionID string) (streams, transcodes int, release func(), err error)
+
+// SetAcquireAccount installs the coordinator shared with live TV admission.
+func (m *SessionManager) SetAcquireAccount(acquire AccountAcquirer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.acquireAccount = acquire
 }
 
 // SessionLimits stores per-user admission limits. Zero values mean unlimited.
+// Reservation is one active library session's stream/transcode charge,
+// reported to peers so a session reconstructed on several replicas counts
+// once in another replica's admission check.
+type Reservation struct {
+	Stream    bool
+	Transcode bool
+}
+
+// PlaybackReservations lets peers count a session reconstructed on more
+// than one replica once. Only the account's active library slots are sent.
+func (m *SessionManager) PlaybackReservations(userID int, excludeSessionID string) map[string]Reservation {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	slots := make(map[string]Reservation)
+	now := time.Now()
+	for _, s := range m.sessions {
+		if s.UserID != userID || (excludeSessionID != "" && s.ID == excludeSessionID) {
+			continue
+		}
+		held := Reservation{
+			Stream:    m.countsTowardLimitsLocked(s, now),
+			Transcode: (s.PlayMethod == PlayTranscode || s.replacementPlayMethod == PlayTranscode) && m.countsTowardLimitsLocked(s, now),
+		}
+		if held.Stream || held.Transcode {
+			slots[s.ID] = held
+		}
+	}
+	return slots
+}
+
 type SessionLimits struct {
 	MaxStreams               int
+	ReservedLiveStreams      int
+	ConditionalLiveStreams   int
+	LiveStreamPriority       int
 	MaxTranscodes            int
 	TranscodingDisabled      bool
 	AudioTranscodingDisabled bool
+}
+
+// LiveStreams is how many live streams the account may have, and false when it
+// may have any number.
+func (l SessionLimits) LiveStreams() (int, bool) {
+	if l.ConditionalLiveStreams < 0 {
+		return 0, false
+	}
+	return l.ReservedLiveStreams + l.ConditionalLiveStreams, true
 }
 
 // SessionLimitProvider returns the current admission limits for a user.
@@ -746,6 +852,31 @@ const (
 	// StartupSessionGrace keeps a newly committed playback plan alive while the
 	// client waits for its startup timeout before requesting a fallback.
 	StartupSessionGrace = 90 * time.Second
+
+	// PausedStreamSlotGrace is how long a paused session keeps holding one of
+	// its user's stream slots without activity. Clients report progress every
+	// 10 seconds while paused, but a browser throttles the timers of a hidden
+	// tab to about once a minute, so this outlasts that. A paused session quiet
+	// for longer has lost its player (a closed tab, a killed app): it frees the
+	// stream slot, while cleanup still keeps it for DefaultPausedSessionGrace so
+	// a returning client can resume (#243). Its transcode slot stays held until
+	// then, because its encoder does.
+	PausedStreamSlotGrace = 2 * time.Minute
+
+	// NoProgressSlotGrace is how long a session may go without playback
+	// progress (LastPlaybackAt) before it stops holding one of its user's
+	// stream slots, paused or not and native or Jellyfin alike (#666, #5497).
+	// Progress is media reaching its client or, for a play sent as one
+	// response, its position moving forward (TouchPosition). The session is
+	// not ended: it stays resumable, and counts again once it progresses.
+	NoProgressSlotGrace = 5 * time.Minute
+
+	// NoProgressSessionGrace is how long a session may go without playback
+	// progress before it ends, under the same terms, except a native session
+	// whose last report was a pause: the paused timeout decides that one
+	// (pausedLeftToTimeout). Progress on every server counts: see
+	// SharedProgressStore and SessionExpiryCandidate.
+	NoProgressSessionGrace = 30 * time.Minute
 
 	// remoteTransportIdleGrace is the floor on the idle windows for a session
 	// whose media is served by another node. See remoteTransportGrace: it must
@@ -975,28 +1106,33 @@ func (m *SessionManager) StartSessionWithFilesContext(
 		return nil, err
 	}
 
+	// A start that takes over from a session must not count it on the other
+	// replicas either (WithReplacedSession).
+	remote, release := m.lockAdmission(ctx, userID, ReplacedSession(ctx), limits)
+	defer release()
+	var created *Session
 	for {
 		m.mu.Lock()
 		decider := m.admissionDecider
 		if decider == nil {
-			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits); err != nil {
+			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits, remote); err != nil {
 				m.mu.Unlock()
 				return nil, err
 			}
 			s := newSession(ctx, userID, profileID, effectiveFileID, requestedFileID, method, transcodeAudio)
 			m.sessions[s.ID] = s
 			m.mu.Unlock()
-			return s, nil
+			created = s
+			break
 		}
-		activeStreams := m.activeCountLocked(userID)
-		activeTranscodes := m.transcodeCountLocked(userID)
+		activeStreams, activeTranscodes := m.localCountsLocked(userID, "")
 		m.mu.Unlock()
 
 		decision, err := decider(ctx, AdmissionRequest{
 			UserID:                  userID,
 			Limits:                  limits,
-			CurrentActiveStreams:    activeStreams,
-			CurrentActiveTranscodes: activeTranscodes,
+			CurrentActiveStreams:    activeStreams + remote.streams,
+			CurrentActiveTranscodes: activeTranscodes + remote.transcodes,
 			RequestedMethod:         method,
 			RequiresVideoTranscode:  method == PlayTranscode,
 			RequiresAudioTranscode:  transcodeAudio,
@@ -1022,12 +1158,13 @@ func (m *SessionManager) StartSessionWithFilesContext(
 		}
 
 		m.mu.Lock()
-		if activeStreams != m.activeCountLocked(userID) || activeTranscodes != m.transcodeCountLocked(userID) {
+		streamsNow, transcodesNow := m.localCountsLocked(userID, "")
+		if activeStreams != streamsNow || activeTranscodes != transcodesNow {
 			m.mu.Unlock()
 			continue
 		}
 		if fallbackInline {
-			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits); err != nil {
+			if err := m.inlineAdmissionErrorLocked(userID, method, transcodeAudio, limits, remote); err != nil {
 				m.mu.Unlock()
 				return nil, err
 			}
@@ -1035,20 +1172,76 @@ func (m *SessionManager) StartSessionWithFilesContext(
 		s := newSession(ctx, userID, profileID, effectiveFileID, requestedFileID, method, transcodeAudio)
 		m.sessions[s.ID] = s
 		m.mu.Unlock()
-		return s, nil
+		created = s
+		break
 	}
+	if err := m.admitShared(ctx, created, nil, limits); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
-func (m *SessionManager) inlineAdmissionErrorLocked(userID int, method PlayMethod, transcodeAudio bool, limits SessionLimits) error {
+type remoteCounts struct {
+	streams, transcodes int
+}
+
+// lockAdmission counts what the account plays on the other replicas. When
+// they cannot be counted it admits on this server's own count: a replica
+// that is gone must not stop playback on the ones left.
+//
+// A peer can ask for our counts while we are waiting for its account
+// lock. Never hold the manager mutex while acquiring or releasing it.
+func (m *SessionManager) lockAdmission(ctx context.Context, userID int, excludeSessionID string, limits SessionLimits) (remoteCounts, func()) {
+	m.mu.RLock()
+	acquire := m.acquireAccount
+	m.mu.RUnlock()
+	if acquire == nil || (limits.MaxStreams <= 0 && limits.MaxTranscodes <= 0) {
+		return remoteCounts{}, func() {}
+	}
+	streams, transcodes, release, err := acquire(ctx, userID, excludeSessionID)
+	if err != nil {
+		slog.WarnContext(ctx, "the other servers' streams could not be counted; playback is admitted on this server's count alone", "component", "playback",
+			"user_id", userID, "error", err)
+		return remoteCounts{}, func() {}
+	}
+	return remoteCounts{streams, transcodes}, release
+}
+
+// otherStreamsLocked is the account's other streams. Caller holds the lock.
+func (m *SessionManager) otherStreamsLocked(userID int) (streams, transcodes int) {
+	if m.otherStreams == nil {
+		return 0, 0
+	}
+	streams, transcodes, err := m.otherStreams(context.Background(), userID)
+	if err != nil {
+		return 0, 0
+	}
+	return streams, transcodes
+}
+
+// localCountsLocked counts this server's streams for admission: playback
+// sessions plus other streams (live TV), excluding one session.
+func (m *SessionManager) localCountsLocked(userID int, excludeSessionID string) (int, int) {
+	otherStreams, otherTranscodes := m.otherStreamsLocked(userID)
+	streams := m.activeCountExcludingLocked(userID, excludeSessionID)
+	transcodes := m.transcodeCountExcludingLocked(userID, excludeSessionID)
+	return streams + otherStreams, transcodes + otherTranscodes
+}
+
+func (m *SessionManager) inlineAdmissionErrorLocked(userID int, method PlayMethod, transcodeAudio bool, limits SessionLimits, remote remoteCounts) error {
 	if err := transcodingDisabledError(method == PlayTranscode, transcodeAudio, limits); err != nil {
 		return err
 	}
 
-	if limits.MaxStreams > 0 && m.activeCountLocked(userID) >= limits.MaxStreams {
+	if limits.MaxStreams <= 0 && (method != PlayTranscode || limits.MaxTranscodes <= 0) {
+		return nil
+	}
+	streams, transcodes := m.localCountsLocked(userID, "")
+	if limits.MaxStreams > 0 && streams+remote.streams >= limits.MaxStreams {
 		return ErrTooManyStreams
 	}
 
-	if method == PlayTranscode && limits.MaxTranscodes > 0 && m.transcodeCountLocked(userID) >= limits.MaxTranscodes {
+	if method == PlayTranscode && limits.MaxTranscodes > 0 && transcodes+remote.transcodes >= limits.MaxTranscodes {
 		return ErrTooManyTranscodes
 	}
 	return nil
@@ -1094,6 +1287,43 @@ func newSession(
 		UpdatedAt:              now,
 		LastActivityAt:         now,
 	}
+}
+
+// CheckAdmissionPolicy asks the policy admission hook about a start that is
+// not a playback session (a live TV channel), as a playback session's start
+// asks it. The caller counts the account's streams and transcodes, and
+// compares them with its limits. Without a hook every start is allowed.
+func (m *SessionManager) CheckAdmissionPolicy(ctx context.Context, userID int, limits SessionLimits, streams, transcodes int, method PlayMethod) error {
+	m.mu.RLock()
+	decider := m.admissionDecider
+	m.mu.RUnlock()
+	if decider == nil {
+		return nil
+	}
+	return askDecider(ctx, decider, userID, limits, streams, transcodes, method, false)
+}
+
+// askDecider is what the policy admission hook answers about a start: nil, or
+// the error that refuses it. A hook that fails refuses it too.
+func askDecider(ctx context.Context, decider AdmissionDecider, userID int, limits SessionLimits, streams, transcodes int, method PlayMethod, transcodeAudio bool) error {
+	decision, err := decider(ctx, AdmissionRequest{
+		UserID:                  userID,
+		Limits:                  limits,
+		CurrentActiveStreams:    streams,
+		CurrentActiveTranscodes: transcodes,
+		RequestedMethod:         method,
+		RequiresVideoTranscode:  method == PlayTranscode,
+		RequiresAudioTranscode:  transcodeAudio,
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "playback admission decider error; denying session", "component", "playback",
+			"user_id", userID, "method", method, "error", err)
+		return admissionDenyError("")
+	}
+	if !decision.Allowed {
+		return admissionDenyError(decision.ReasonCode)
+	}
+	return nil
 }
 
 // admissionDenyError maps a typed reason code to a sentinel error. Anything
@@ -1173,27 +1403,54 @@ func (m *SessionManager) RegisterReconstructedWithLimits(ctx context.Context, s 
 	if err != nil {
 		return nil, err
 	}
+	remote, release := m.lockAdmission(ctx, s.UserID, s.ID, limits)
+	defer release()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if existing, ok := m.sessions[s.ID]; ok {
+	// Check a missing replica copy against the same account reservations
+	// as a new start. Rebuilding the same session keeps its original slot.
+	m.mu.RLock()
+	existing, admit := m.sessions[s.ID], m.sharedAdmission
+	m.mu.RUnlock()
+	if existing != nil {
 		return existing, nil
 	}
+	var claim SharedClaim
+	if admit != nil {
+		if err := transcodingDisabledError(s.PlayMethod == PlayTranscode, s.TranscodeAudio, limits); err != nil {
+			return nil, err
+		}
+		claim, err = admit(ctx, *s, limits, true)
+		if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) {
+			return nil, err
+		}
+		if err != nil {
+			// What other servers play is unknown. The account's limits are
+			// not, so keep them for the players on this one.
+			slog.WarnContext(ctx, "playback session reconstruct checked against this server's sessions only", "component", "playback",
+				"session", s.ID, "playback_session_id", s.ID, "error", err)
+		}
+	}
 
-	// The session being reconstructed is not yet in the map, so the live counts
-	// reflect the user's *other* sessions; admitting one more must stay within cap.
-	if err := transcodingDisabledError(s.PlayMethod == PlayTranscode, s.TranscodeAudio, limits); err != nil {
+	m.mu.Lock()
+	if existing := m.sessions[s.ID]; existing != nil {
+		m.mu.Unlock()
+		if claim.Release != nil {
+			claim.Release()
+		}
+		return existing, nil
+	}
+	// A start on this replica can take the local slot while we wait for
+	// the account lock. Return any provisional claim outside the mutex.
+	if err := m.inlineAdmissionErrorLocked(s.UserID, s.PlayMethod, s.TranscodeAudio, limits, remote); err != nil {
+		m.mu.Unlock()
+		if claim.Release != nil {
+			claim.Release()
+		}
 		return nil, err
 	}
-	if limits.MaxStreams > 0 && m.activeCountLocked(s.UserID) >= limits.MaxStreams {
-		return nil, ErrTooManyStreams
+	if admit != nil {
+		s.reconstructionClaim = &claim
 	}
-	if s.PlayMethod == PlayTranscode && limits.MaxTranscodes > 0 &&
-		m.transcodeCountLocked(s.UserID) >= limits.MaxTranscodes {
-		return nil, ErrTooManyTranscodes
-	}
-
 	now := time.Now()
 	if s.StartedAt.IsZero() {
 		s.StartedAt = now
@@ -1205,6 +1462,7 @@ func (m *SessionManager) RegisterReconstructedWithLimits(ctx context.Context, s 
 	s.LastActivityAt = now
 	s.PlanCommittedAt = now
 	m.sessions[s.ID] = s
+	m.mu.Unlock()
 	return s, nil
 }
 
@@ -1217,11 +1475,16 @@ func (m *SessionManager) RollbackReconstructedToneMap(expected *Session) bool {
 		return false
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.sessions[expected.ID] != expected {
+		m.mu.Unlock()
 		return false
 	}
+	claim := expected.reconstructionClaim
 	delete(m.sessions, expected.ID)
+	m.mu.Unlock()
+	if claim != nil && claim.Release != nil {
+		claim.Release()
+	}
 	return true
 }
 
@@ -1285,8 +1548,10 @@ func (m *SessionManager) limitsForUser(ctx context.Context, userID int) (Session
 	m.mu.RLock()
 	provider := m.limitProvider
 	limits := SessionLimits{
-		MaxStreams:    m.maxStreams,
-		MaxTranscodes: m.maxTranscodes,
+		MaxStreams:             m.maxStreams,
+		MaxTranscodes:          m.maxTranscodes,
+		ConditionalLiveStreams: models.UnlimitedLiveStreams,
+		LiveStreamPriority:     models.DefaultLiveStreamPriority,
 	}
 	m.mu.RUnlock()
 
@@ -1360,8 +1625,7 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 		// the totals: a failed session idle past the liveness grace is already
 		// absent from the count, and a blind decrement would free a slot that
 		// belongs to another live session.
-		otherStreams := m.activeCountExcludingLocked(userID, sessionID)
-		otherTranscodes := m.transcodeCountExcludingLocked(userID, sessionID)
+		otherStreams, otherTranscodes := m.localCountsLocked(userID, sessionID)
 		decider := m.admissionDecider
 		m.mu.Unlock()
 
@@ -1407,7 +1671,8 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 		if decider == nil {
 			m.mu.Lock()
 			stillCurrent, stillExists := m.sessions[sessionID]
-			countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == m.activeCountExcludingLocked(userID, sessionID) && otherTranscodes == m.transcodeCountExcludingLocked(userID, sessionID)
+			streamsNow, transcodesNow := m.localCountsLocked(userID, sessionID)
+			countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == streamsNow && otherTranscodes == transcodesNow
 			if !countsStable {
 				m.mu.Unlock()
 				continue
@@ -1416,16 +1681,39 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 				m.mu.Unlock()
 				return ErrTooManyTranscodes
 			}
+			reservation := &replacementReservation{method: method}
+			stillCurrent.replacement = reservation
 			stillCurrent.replacementPlayMethod = method
 			m.mu.Unlock()
+			if err := m.admitShared(ctx, stillCurrent, reservation, limits); err != nil {
+				m.mu.Lock()
+				if stillCurrent.replacement == reservation {
+					stillCurrent.replacement = nil
+					stillCurrent.replacementPlayMethod = ""
+				}
+				m.mu.Unlock()
+				return err
+			}
 			return nil
 		}
 		m.mu.Lock()
 		stillCurrent, stillExists := m.sessions[sessionID]
-		countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == m.activeCountExcludingLocked(userID, sessionID) && otherTranscodes == m.transcodeCountExcludingLocked(userID, sessionID)
+		streamsNow, transcodesNow := m.localCountsLocked(userID, sessionID)
+		countsStable := stillExists && stillCurrent.PlayMethod == currentMethod && otherStreams == streamsNow && otherTranscodes == transcodesNow
 		if countsStable {
+			reservation := &replacementReservation{method: method}
+			stillCurrent.replacement = reservation
 			stillCurrent.replacementPlayMethod = method
 			m.mu.Unlock()
+			if err := m.admitShared(ctx, stillCurrent, reservation, limits); err != nil {
+				m.mu.Lock()
+				if stillCurrent.replacement == reservation {
+					stillCurrent.replacement = nil
+					stillCurrent.replacementPlayMethod = ""
+				}
+				m.mu.Unlock()
+				return err
+			}
 			return nil
 		}
 		m.mu.Unlock()
@@ -1437,9 +1725,14 @@ func (m *SessionManager) CheckReplacementAllowed(ctx context.Context, sessionID 
 // after a replacement fails before UpdateStreamState commits its new method.
 func (m *SessionManager) CancelReplacementReservation(sessionID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var reservation *replacementReservation
 	if session := m.sessions[sessionID]; session != nil {
+		reservation, session.replacement = session.replacement, nil
 		session.replacementPlayMethod = ""
+	}
+	m.mu.Unlock()
+	if reservation != nil && reservation.undo != nil {
+		reservation.undo()
 	}
 }
 
@@ -1491,6 +1784,9 @@ func (m *SessionManager) updateProgress(sessionID string, position float64, isPa
 	s.streamRevision++
 	m.touchSessionLocked(s)
 	s.PositionAt = time.Now()
+	if s.OutputProtocol != OutputProtocolHLS && s.position.observe(PositionReport{Position: position, Paused: isPaused, Runtime: s.TimelineDuration}, s.PositionAt) {
+		s.progressLocked(s.PositionAt)
+	}
 	return nil
 }
 
@@ -1833,6 +2129,7 @@ func applySessionStreamStateLocked(s *Session, state SessionStreamState) {
 		// unrelated legacy stream updates arriving mid-replan must not release
 		// the slot and let a concurrent admission race past the transcode cap.
 		s.replacementPlayMethod = ""
+		s.replacement = nil
 	}
 }
 
@@ -2864,6 +3161,9 @@ func (m *SessionManager) applyReplacementLocked(
 		previousReplacementMethod:    s.replacementPlayMethod,
 		previousPlanCommittedAt:      s.PlanCommittedAt,
 	}
+	if replacement.StreamState.TranscodeRouteSet {
+		rollback.replacement = s.replacement
+	}
 	if replacement.PositionSeconds != nil {
 		rollback.previousPosition = s.Position
 		rollback.previousPositionAt = s.PositionAt
@@ -2901,13 +3201,13 @@ func (m *SessionManager) applyReplacementLocked(
 // newer session mutation has superseded it.
 func (m *SessionManager) RollbackReplacement(sessionID string, rollback SessionReplacementRollback) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	s, ok := m.sessions[sessionID]
 	if !ok {
+		m.mu.Unlock()
 		return ErrSessionNotFound
 	}
 	if rollback.sessionID != sessionID || rollback.appliedRevision == 0 || s.streamRevision != rollback.appliedRevision {
+		m.mu.Unlock()
 		return ErrSessionReplacementSuperseded
 	}
 	s.MediaFileID = rollback.previousEffectiveMediaFileID
@@ -2924,12 +3224,26 @@ func (m *SessionManager) RollbackReplacement(sessionID string, rollback SessionR
 		s.IsPaused = rollback.previousPaused
 		s.positionSequence = rollback.previousPositionSequence
 	}
-	s.replacementPlayMethod = rollback.previousReplacementMethod
+	if rollback.replacement == nil {
+		// ApplyReplacement did not consume the pending reservation; keep it
+		// for its caller to cancel or for the next replacement to reuse.
+		s.replacementPlayMethod = rollback.previousReplacementMethod
+	} else {
+		// The reservation is consumed and undone below.
+		s.replacement = nil
+		s.replacementPlayMethod = ""
+	}
 	// A rolled-back replan handed the client no plan, so it must not restart
 	// the startup window.
 	s.PlanCommittedAt = rollback.previousPlanCommittedAt
 	s.streamRevision++
 	m.touchSessionLocked(s)
+	m.mu.Unlock()
+	// ApplyReplacement consumed the reservation. When durable publication
+	// fails the handler cancels the transport before rolling the session back.
+	if reservation := rollback.replacement; reservation != nil && reservation.undo != nil {
+		reservation.undo()
+	}
 	return nil
 }
 
@@ -3400,14 +3714,26 @@ func (m *SessionManager) stopTransportsLocked(sessionID string) {
 // transport it is still serving.
 func (m *SessionManager) StopSession(sessionID string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if _, ok := m.sessions[sessionID]; !ok {
+	session, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
 		return ErrSessionNotFound
 	}
-
+	release, claim := m.sharedRelease, session.reconstructionClaim
 	delete(m.sessions, sessionID)
 	m.stopTransportsLocked(sessionID)
+	m.mu.Unlock()
+	// A transport rollback does not emit a finish event. It still needs
+	// to release capacity acquired before the first plan was stored.
+	if claim != nil {
+		// A dropped replica copy only owns capacity it acquired itself.
+		// The original node may still be preparing its next route.
+		if claim.Release != nil {
+			claim.Release()
+		}
+	} else if release != nil {
+		release(context.Background(), session)
+	}
 	return nil
 }
 
@@ -3454,8 +3780,10 @@ type PlaybackEndReason string
 // mid-play: a Jellyfin client switched play method.
 const EndReasonReplaced PlaybackEndReason = "replaced"
 
-type endReasonKey struct{}
-type detachedFinishKey struct{}
+type (
+	endReasonKey      struct{}
+	detachedFinishKey struct{}
+)
 
 // WithEndReason tells the finish hooks why the play ended. Without it a
 // finished play ended because its client stopped it.
@@ -3655,6 +3983,15 @@ func (m *SessionManager) TranscodeCount(userID int) int {
 	return m.transcodeCountLocked(userID)
 }
 
+// PlaybackCounts counts an account's playback sessions alone, as admission
+// counts them, without its other streams: what live TV admission adds its
+// own sessions to.
+func (m *SessionManager) PlaybackCounts(userID int) (streams, transcodes int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.activeCountExcludingLocked(userID, ""), m.transcodeCountExcludingLocked(userID, "")
+}
+
 // activeCountLocked counts active sessions for a user. Caller must hold the lock.
 func (m *SessionManager) activeCountLocked(userID int) int {
 	return m.activeCountExcludingLocked(userID, "")
@@ -3732,26 +4069,34 @@ func (m *SessionManager) CleanStale() []*Session {
 // provided grace period. Sessions with an active media transport request are
 // preserved even if they have not emitted a recent heartbeat yet.
 func (m *SessionManager) CleanInactive(activeIdle, pausedIdle time.Duration) []*Session {
-	m.refreshDeliveryActivity(activeIdle, pausedIdle, 0)
+	unread := m.refreshDeliveryActivity(activeIdle, pausedIdle, 0)
 	protected := m.refreshCompatActivity(activeIdle, pausedIdle, 0)
+	// Save what this server knows before any play is judged by shared progress.
+	m.saveProgress()
+	m.refreshSharedProgress()
+	over := m.expireStalled(activeIdle, pausedIdle, 0, unread)
 	m.mu.Lock()
 
 	now := time.Now()
-	claimed := m.claimCompatExpiryLocked(now, activeIdle, pausedIdle, 0, protected)
+	claimed := m.claimCompatExpiryLocked(now, activeIdle, pausedIdle, 0, protected, unread)
 	var expired []*Session
 	for id, s := range m.sessions {
-		if protected[s] || s.IsJellyfinCompat && claimed != nil && !claimed[id] {
+		idle := !protected[s] && m.idleLocked(s, now, activeIdle, pausedIdle, 0)
+		// Without a shared store or claim, this server's own copy decides.
+		stalled := !unread[s] && !protected[s] && playbackStalled(s, now, NoProgressSessionGrace)
+		ends := idle || over[s] || stalled && m.sharedProgress == nil && !pausedLeftToTimeout(s)
+		if s.IsJellyfinCompat {
+			ends = (idle || stalled) && (claimed == nil || claimed[id])
+		}
+		if !ends {
 			continue
 		}
-		if s.activeTransportCount > 0 {
-			continue
-		}
-		activeIdle, pausedIdle := remoteTransportGrace(s, activeIdle, pausedIdle)
-		if m.sessionIsInactiveLocked(s, now, activeIdle, pausedIdle) {
-			cp := *s
-			expired = append(expired, &cp)
-			delete(m.sessions, id)
-		}
+		// A play that made no progress can still have a response open.
+		m.stopTransportsLocked(id)
+		cp := *s
+		cp.ExpiredStalled = over[s] || stalled && !idle
+		expired = append(expired, &cp)
+		delete(m.sessions, id)
 	}
 	hooks := append([]func(*Session){}, m.expireHooks...)
 	m.mu.Unlock()
@@ -3762,6 +4107,14 @@ func (m *SessionManager) CleanInactive(activeIdle, pausedIdle time.Duration) []*
 		}
 	}
 	return expired
+}
+
+func playbackStalled(s *Session, now time.Time, grace time.Duration) bool {
+	return s != nil && !s.LastPlaybackAt.IsZero() && !s.LastPlaybackAt.Add(grace).After(now)
+}
+
+func pausedLeftToTimeout(s *Session) bool {
+	return s != nil && !s.IsJellyfinCompat && s.IsPaused
 }
 
 func (m *SessionManager) touchSessionLocked(s *Session) {

@@ -32,6 +32,25 @@ type AttemptPolicy struct {
 // five minutes locked.
 var ProfilePINPolicy = AttemptPolicy{MaxAttempts: 5, Window: 5 * time.Minute}
 
+// GrantedAppPINPolicy is the PIN limit of a login session another app's key
+// opened (a key enrolled through a grant): three attempts, then an hour
+// locked. Such an app counts under its own key (GrantedAppPINKey) and never
+// spends the household's count, so its wrong guesses cannot lock the
+// person's own devices out of a profile. The allowance is smaller than the
+// household's because the app needs one attempt to act as a profile the
+// person unlocks for it, and a person typing into the app who misses twice
+// still gets in; the longer lock holds an app that keeps guessing to about
+// seventy guesses a day at one profile, against the household's
+// fourteen hundred.
+var GrantedAppPINPolicy = AttemptPolicy{MaxAttempts: 3, Window: time.Hour}
+
+// GrantedAppPINKey is the attempt key for one profile's PIN as tried by one
+// app device key. It names the key, not the login session, so the app does
+// not get a fresh allowance by signing in again with the same key.
+func GrantedAppPINKey(userID int, profileID, deviceKeyID string) string {
+	return "profile_pin_app:" + strconv.Itoa(userID) + ":" + profileID + ":" + deviceKeyID
+}
+
 // ProfilePINKey is the attempt key for one profile's PIN. It is per profile,
 // not per client address: whoever guesses a PIN already shares the account's
 // sign-in, usually on the same device.
@@ -105,6 +124,10 @@ func NewRedisAttemptLimiter(client *redis.Client, p AttemptPolicy) *AttemptLimit
 // profile regardless of the request rate limiter's backend or whether request
 // rate limiting is enabled, and process-local only on a Redis-less (single
 // node) deployment.
+func NewGrantedAppPINAttemptLimiter(client *redis.Client) *AttemptLimiter {
+	return newSharedAttemptLimiter(client, GrantedAppPINPolicy)
+}
+
 func NewProfilePINAttemptLimiter(client *redis.Client) *AttemptLimiter {
 	return newSharedAttemptLimiter(client, ProfilePINPolicy)
 }
@@ -126,6 +149,12 @@ func newSharedAttemptLimiter(client *redis.Client, p AttemptPolicy) *AttemptLimi
 // IsLocked reports whether key is currently locked out without counting a new
 // attempt. Callers that only want to charge misses (such as public capability
 // slug lookups) check IsLocked before the lookup and call Reserve on misses.
+// Locked reports whether key is currently locked out, without counting an
+// attempt. It is IsLocked under the name the PIN reserve path uses.
+func (l *AttemptLimiter) Locked(ctx context.Context, key string) (retryAfter time.Duration, locked bool) {
+	return l.IsLocked(ctx, key)
+}
+
 func (l *AttemptLimiter) IsLocked(ctx context.Context, key string) (retryAfter time.Duration, locked bool) {
 	if l == nil {
 		return 0, false

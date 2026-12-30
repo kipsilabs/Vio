@@ -43,7 +43,7 @@ vi.mock("../hooks/usePlaybackRealtime", () => ({
 vi.mock("../hooks/useWatchProgress", () => ({
   useWatchProgress: (...args: unknown[]) => {
     progressOptions.current = { onSessionLost: args[3] as (() => void) | undefined };
-    return vi.fn().mockResolvedValue(undefined);
+    return { flushProgress: vi.fn().mockResolvedValue(undefined), reportCurrentProgress: vi.fn() };
   },
 }));
 vi.mock("../hooks/useKeyboardShortcuts", () => ({ useKeyboardShortcuts: vi.fn() }));

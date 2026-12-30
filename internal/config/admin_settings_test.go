@@ -255,3 +255,11 @@ func TestValidateAdminSettingsMinResumeUnit(t *testing.T) {
 		t.Fatalf("min_resume_minutes=61 was accepted as %q", got)
 	}
 }
+
+func TestNormalizeUnderstoryModelTrimsSpaces(t *testing.T) {
+	for raw, want := range map[string]string{" gpt-6-luna ": "gpt-6-luna", "  ": ""} {
+		if got, err := NormalizeAdminSetting(UnderstoryChatModelSettingKey, raw); err != nil || got != want {
+			t.Errorf("normalize %q = %q, %v; want %q, so a blank model still means the shared one", raw, got, err, want)
+		}
+	}
+}

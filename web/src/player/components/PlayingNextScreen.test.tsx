@@ -102,7 +102,7 @@ describe("PlayingNextScreen auto-play toggle", () => {
     // Settings switch inert: it would save a profile value this row shadows.
     renderScreen();
 
-    fireEvent.click(screen.getByRole("button", { name: "Auto-play is on" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Auto-play" }));
 
     await waitFor(() =>
       expect(mutateAsync).toHaveBeenCalledWith({
@@ -125,9 +125,12 @@ describe("PlayingNextScreen auto-play toggle", () => {
     });
 
     renderScreen();
-    expect(screen.getByRole("button", { name: "Auto-play is off" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Auto-play" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "Auto-play is off" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Auto-play" }));
 
     await waitFor(() =>
       expect(mutateAsync).toHaveBeenCalledWith({
@@ -209,7 +212,7 @@ describe("PlayingNextScreen next-episode start", () => {
     renderScreen({ onPlayNow });
     expect(screen.getByText("48m")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Play Now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play Next Up" }));
     fireEvent.keyDown(document, { key: "Enter" });
 
     expect(onPlayNow.mock.calls).toEqual([["viewer"], ["viewer"]]);

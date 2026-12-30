@@ -51,11 +51,8 @@ type PlayableTargetInput struct {
 	PreferredContentID string
 }
 
-// Key identifies this card in the map Resolve returns. It includes the anchor
-// hint because two cards can legitimately display the SAME item and still want
-// different targets — recently-added TV keeps one card per arrival event, so a
-// series with two multi-episode arrivals appears twice with different anchors.
-// Callers look a response row up with the key built from the same three fields.
+// Key includes the anchor hint so callers can resolve different playback
+// targets for the same displayed item.
 func (in PlayableTargetInput) Key() string {
 	return strings.ToLower(strings.TrimSpace(in.Type)) + "\x00" +
 		strings.TrimSpace(in.ContentID) + "\x00" +
@@ -127,14 +124,95 @@ func (r *PlayableTargetResolver) Resolve(ctx context.Context, q PlayableTargetQu
 	return PlayableTargetIDs(targets), nil
 }
 
-// buildPlayableTargetsQuery renders the backend-neutral play-target statement.
-// fileConditions reference the media_files alias mf and already include the
-// missing-file condition.
-func buildPlayableTargetsQuery(fileConditions []string) string { //nolint:funlen // one SQL statement; splitting the CTEs would hide the selection flow
+// PlayableTargetIDs drops the seasons from ResolveTargets' answer.
+func PlayableTargetIDs(targets map[string]PlayableTarget) map[string]string {
+	ids := make(map[string]string, len(targets))
+	for key, target := range targets {
+		ids[key] = target.ContentID
+	}
+	return ids
+}
+
+// ResolveTargets is Resolve with each target's season attached.
+func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableTargetQuery) (map[string]PlayableTarget, error) {
+	result := make(map[string]PlayableTarget)
+	if r == nil || r.pool == nil || q.UserID <= 0 || strings.TrimSpace(q.ProfileID) == "" {
+		return result, nil
+	}
+	if q.Access.AllowedLibraryIDs != nil && len(q.Access.AllowedLibraryIDs) == 0 {
+		return result, nil
+	}
+
+	ids := make([]string, 0, len(q.Items))
+	types := make([]string, 0, len(q.Items))
+	seriesIDs := make([]string, 0, len(q.Items))
+	seasonNumbers := make([]int, 0, len(q.Items))
+	preferredIDs := make([]string, 0, len(q.Items))
+	// keysByOrd maps a request row's 1-based SQL ordinality back to its input
+	// key, so two cards that share a content ID stay distinguishable.
+	keysByOrd := make([]string, 0, len(q.Items))
+	seen := make(map[string]struct{}, len(q.Items))
+	for _, item := range q.Items {
+		contentID := strings.TrimSpace(item.ContentID)
+		mediaType := strings.ToLower(strings.TrimSpace(item.Type))
+		if contentID == "" || (mediaType != playableTypeMovie && mediaType != recentTVTypeEpisode && mediaType != playableTypeSeries && mediaType != playableTypeSeason) {
+			continue
+		}
+		key := item.Key()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keysByOrd = append(keysByOrd, key)
+		ids = append(ids, contentID)
+		types = append(types, mediaType)
+		seriesIDs = append(seriesIDs, strings.TrimSpace(item.SeriesID))
+		seasonNumber := -1
+		if item.SeasonNumber != nil {
+			seasonNumber = *item.SeasonNumber
+		}
+		seasonNumbers = append(seasonNumbers, seasonNumber)
+		preferredIDs = append(preferredIDs, strings.TrimSpace(item.PreferredContentID))
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	args := []any{ids, types, seriesIDs, seasonNumbers, preferredIDs}
+	argIdx := 6
+	fileConditions := []string{
+		playableFileExists,
+		"EXISTS (SELECT 1 FROM media_folders pf WHERE pf.id = mf.media_folder_id AND pf.enabled = TRUE)",
+	}
+	if ceiling := MediaFileQualityCeilingSQL("mf", q.Access.MaxPlaybackQuality); ceiling != "" {
+		fileConditions = append(fileConditions, ceiling)
+	}
+	effectiveLibraries, none := q.Access.LibraryScope(uniquePositiveInts(q.LibraryIDs))
+	switch {
+	case none:
+		return result, nil
+	case effectiveLibraries != nil:
+		fileConditions = append(fileConditions, fmt.Sprintf("mf.media_folder_id = ANY($%d)", argIdx))
+		args = append(args, effectiveLibraries)
+	case len(q.Access.DisabledLibraryIDs) > 0:
+		fileConditions = append(fileConditions, fmt.Sprintf("NOT (mf.media_folder_id = ANY($%d))", argIdx))
+		args = append(args, q.Access.DisabledLibraryIDs)
+	}
+
+	// PostgreSQL progress lives beside the catalog, so the database can choose
+	// winners without returning every episode or issuing progress batches.
+	// Other stores retain the backend-neutral candidate path below.
+	if store, ok := q.ProgressStore.(userstore.CatalogProgressRelationStore); ok &&
+		(slices.Contains(types, playableTypeSeries) || slices.Contains(types, playableTypeSeason)) {
+		if progress, progressArgs, ok := store.CatalogProgressRelation(r.pool, q.UserID, q.ProfileID, len(args)+1); ok {
+			return r.resolvePostgresTargets(ctx, append(args, progressArgs...), fileConditions, keysByOrd, progress)
+		}
+	}
+
 	fileSQL := strings.Join(fileConditions, " AND ")
 	leafFileSQL := episodeServingFileExistsSQL("requested.content_id", fileSQL)
 	candidateFileSQL := canonicalEpisodeFileExistsSQL("candidate.content_id", fileSQL)
-	return fmt.Sprintf(`
+	query := fmt.Sprintf(`
 		WITH requested AS (
 			SELECT content_id, media_type, series_id, season_number, preferred_content_id, ord
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::text[]) WITH ORDINALITY
@@ -144,9 +222,7 @@ func buildPlayableTargetsQuery(fileConditions []string) string { //nolint:funlen
 			-- The movie and episode file checks are separate EXISTS branches
 			-- rather than one CASE expression: a CASE over both columns keeps
 			-- PostgreSQL from using either media_files index and forces a scan
-			-- of the whole table per requested card. An episode leaf also
-			-- accepts a present file owned by one of its alias rows or one
-			-- spanning it from an earlier episode.
+			-- of the whole table per requested card.
 			SELECT requested.ord, requested.content_id, requested.content_id AS play_content_id,
 			       leaf_episode.season_number AS target_season
 			FROM requested
@@ -243,94 +319,6 @@ func buildPlayableTargetsQuery(fileConditions []string) string { //nolint:funlen
 		         episode_number,
 		         play_content_id
 	`, fileSQL, leafFileSQL, candidateFileSQL)
-}
-
-// PlayableTargetIDs drops the seasons from ResolveTargets' answer.
-func PlayableTargetIDs(targets map[string]PlayableTarget) map[string]string {
-	ids := make(map[string]string, len(targets))
-	for key, target := range targets {
-		ids[key] = target.ContentID
-	}
-	return ids
-}
-
-// ResolveTargets is Resolve with each target's season attached.
-func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableTargetQuery) (map[string]PlayableTarget, error) { //nolint:funlen,gocyclo // backend-neutral and PostgreSQL winner paths retain their explicit candidate/hint branches
-	result := make(map[string]PlayableTarget)
-	if r == nil || r.pool == nil || q.UserID <= 0 || strings.TrimSpace(q.ProfileID) == "" {
-		return result, nil
-	}
-	if q.Access.AllowedLibraryIDs != nil && len(q.Access.AllowedLibraryIDs) == 0 {
-		return result, nil
-	}
-
-	ids := make([]string, 0, len(q.Items))
-	types := make([]string, 0, len(q.Items))
-	seriesIDs := make([]string, 0, len(q.Items))
-	seasonNumbers := make([]int, 0, len(q.Items))
-	preferredIDs := make([]string, 0, len(q.Items))
-	// keysByOrd maps a request row's 1-based SQL ordinality back to its input
-	// key, so two cards that share a content ID stay distinguishable.
-	keysByOrd := make([]string, 0, len(q.Items))
-	seen := make(map[string]struct{}, len(q.Items))
-	for _, item := range q.Items {
-		contentID := strings.TrimSpace(item.ContentID)
-		mediaType := strings.ToLower(strings.TrimSpace(item.Type))
-		if contentID == "" || (mediaType != playableTypeMovie && mediaType != recentTVTypeEpisode && mediaType != playableTypeSeries && mediaType != playableTypeSeason) {
-			continue
-		}
-		key := item.Key()
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		keysByOrd = append(keysByOrd, key)
-		ids = append(ids, contentID)
-		types = append(types, mediaType)
-		seriesIDs = append(seriesIDs, strings.TrimSpace(item.SeriesID))
-		seasonNumber := -1
-		if item.SeasonNumber != nil {
-			seasonNumber = *item.SeasonNumber
-		}
-		seasonNumbers = append(seasonNumbers, seasonNumber)
-		preferredIDs = append(preferredIDs, strings.TrimSpace(item.PreferredContentID))
-	}
-	if len(ids) == 0 {
-		return result, nil
-	}
-
-	args := []any{ids, types, seriesIDs, seasonNumbers, preferredIDs}
-	argIdx := 6
-	fileConditions := []string{
-		playableFileExists,
-		"EXISTS (SELECT 1 FROM media_folders pf WHERE pf.id = mf.media_folder_id AND pf.enabled = TRUE)",
-	}
-	if ceiling := MediaFileQualityCeilingSQL("mf", q.Access.MaxPlaybackQuality); ceiling != "" {
-		fileConditions = append(fileConditions, ceiling)
-	}
-	effectiveLibraries, none := q.Access.LibraryScope(uniquePositiveInts(q.LibraryIDs))
-	switch {
-	case none:
-		return result, nil
-	case effectiveLibraries != nil:
-		fileConditions = append(fileConditions, fmt.Sprintf("mf.media_folder_id = ANY($%d)", argIdx))
-		args = append(args, effectiveLibraries)
-	case len(q.Access.DisabledLibraryIDs) > 0:
-		fileConditions = append(fileConditions, fmt.Sprintf("NOT (mf.media_folder_id = ANY($%d))", argIdx))
-		args = append(args, q.Access.DisabledLibraryIDs)
-	}
-
-	// PostgreSQL progress lives beside the catalog, so the database can choose
-	// winners without returning every episode or issuing progress batches.
-	// Other stores retain the backend-neutral candidate path below.
-	if store, ok := q.ProgressStore.(userstore.CatalogProgressRelationStore); ok &&
-		(slices.Contains(types, playableTypeSeries) || slices.Contains(types, playableTypeSeason)) {
-		if progress, progressArgs, ok := store.CatalogProgressRelation(r.pool, q.UserID, q.ProfileID, len(args)+1); ok {
-			return r.resolvePostgresTargets(ctx, append(args, progressArgs...), fileConditions, keysByOrd, progress)
-		}
-	}
-
-	query := buildPlayableTargetsQuery(fileConditions)
 
 	candidates := make(map[string][]string, len(ids))
 	hints := make(map[string]string, len(ids))

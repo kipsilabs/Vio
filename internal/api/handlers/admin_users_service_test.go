@@ -45,7 +45,7 @@ func TestProfileLastSeen(t *testing.T) {
 func TestAdminAccountDeviceAndProfileLastSeen(t *testing.T) {
 	ctx := context.Background()
 	store := newIsolatedProfileTestStore(t, "account")
-	if err := store.CreateProfile(ctx, userstore.Profile{ID: "profile-2", Name: "Guest", Avatar: "preset:avatar-3"}); err != nil {
+	if err := store.CreateProfile(ctx, userstore.Profile{ID: "profile-2", Name: "Guest", Avatar: "preset:farm-cow"}); err != nil {
 		t.Fatal(err)
 	}
 	registry, ok := store.(userstore.DeviceRegistry)
@@ -96,7 +96,7 @@ func TestAdminAccountDeviceAndProfileLastSeen(t *testing.T) {
 	if len(profiles) != 2 || parent.LastSeenAt == nil || parent.LastSeenAt.UTC().Format(time.RFC3339Nano) != tv.LastSeenAt || guest.LastSeenAt != nil {
 		t.Fatalf("profile last seen: %+v", profiles)
 	}
-	if guest.Avatar != "preset:avatar-3" || guest.AvatarSource != "preset" || guest.AvatarURL != "/profile-avatars/avatar-3.svg" || parent.AvatarSource != "none" || parent.AvatarURL != "" {
+	if guest.Avatar != "preset:farm-cow" || guest.AvatarSource != "preset" || guest.AvatarURL != "/profile-avatars/farm-cow.png" || parent.AvatarSource != "none" || parent.AvatarURL != "" {
 		t.Fatalf("profile avatars: %+v", profiles)
 	}
 }

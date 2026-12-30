@@ -1,12 +1,12 @@
 import {
   type Dispatch,
-  lazy,
   type ReactNode,
   type RefObject,
   type SetStateAction,
   startTransition,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useImperativeHandle,
@@ -32,9 +32,14 @@ import { captureProfileRequestContext, isCapturedProfileAuthorityActive } from "
 import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
 import { useFinePointer } from "@/hooks/useFinePointer";
 import type { ItemDetail, MediaItemUserState } from "@/api/types";
+import {
+  MetadataActionContext,
+  type MetadataAction,
+  type MetadataActionRequest,
+} from "@/components/metadataActionContext";
 import { useOptionalAuth } from "@/hooks/useAuth";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
-import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
+import { useFreshCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import {
   useDeleteMediaItem,
   useRefreshItemMetadata,
@@ -45,7 +50,8 @@ import { useToggleFavorite } from "@/hooks/queries/favorites";
 import { useToggleWatchlist } from "@/hooks/queries/watchlist";
 import { canMarkNotInterested, useToggleNotInterested } from "@/hooks/queries/notInterested";
 import { getWatchedActionLabel } from "@/pages/ItemDetail/watchedState";
-import { useT, type MessageKey, type Translate } from "@/i18n";
+import { lazyWithExtraMessages, useT, type MessageKey, type Translate } from "@/i18n";
+import { ItemMetadataDialogLoader } from "@/components/admin/libraries/metadata/ItemMetadataDialogLoader";
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import MangaFilesDialog from "@/components/MangaFilesDialog";
 import RefreshMetadataDialog from "@/components/RefreshMetadataDialog";
@@ -93,18 +99,29 @@ import {
 // this menu, so the dialogs load on demand instead of with the launch bundle.
 // Opening a menu that offers them starts the download.
 const importEditMetadataDialog = () => import("@/components/EditMetadataDialog");
+const importItemMetadataDialog = () =>
+  import("@/components/admin/libraries/metadata/ItemMetadataDialog");
 const importMatchItemDialog = () => import("@/components/MatchItemDialog");
-const EditMetadataDialog = lazy(importEditMetadataDialog);
-const MatchItemDialog = lazy(importMatchItemDialog);
+const EditMetadataDialog = lazyWithExtraMessages(importEditMetadataDialog);
+const MatchItemDialog = lazyWithExtraMessages(importMatchItemDialog);
 
-function prefetchMetadataDialogs() {
+/** Movies and series open the item page's editor; other types open the plain dialog. */
+function opensMetadataWorkspace(mediaType: ItemMetadataType) {
+  return mediaType === "movie" || mediaType === "series";
+}
+
+function prefetchMetadataDialogs(mediaType: ItemMetadataType) {
   // Nothing to report here: the dialog host imports them again when it
   // renders, and its error boundary shows a failure.
-  importEditMetadataDialog().catch(() => undefined);
+  const importEditor = opensMetadataWorkspace(mediaType)
+    ? importItemMetadataDialog
+    : importEditMetadataDialog;
+  importEditor().catch(() => undefined);
   importMatchItemDialog().catch(() => undefined);
 }
 
 type MediaItemType = ItemDetail["type"];
+type ItemMetadataType = MediaItemType;
 
 // Favorites and the watchlist are kept at the title level. The server rejects
 // season writes, and the lists' default views and Home rows leave episodes
@@ -733,8 +750,6 @@ function WatchedQuickActionButton({
   );
 }
 
-type MetadataAction = "edit" | "match";
-
 /** What the status dialog stands in for: the item fetch or the dialog's own chunk. */
 type MetadataActionPending = "details" | "dialog";
 
@@ -799,6 +814,36 @@ function MetadataActionStatusDialog({
   );
 }
 
+/**
+ * Shows the metadata dialog a card's menu opened, above the lists of cards: a
+ * save or a scan can move or drop the card, and the editor and its unsaved
+ * edits must outlive it. Leaving the page closes the dialog.
+ */
+export function MetadataActionProvider({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  const [opened, setOpened] = useState<(MetadataActionRequest & { pathname: string }) | null>(null);
+  if (opened && opened.pathname !== pathname) setOpened(null);
+  const open = useCallback(
+    (request: MetadataActionRequest) => setOpened({ ...request, pathname }),
+    [pathname],
+  );
+  return (
+    <MetadataActionContext value={open}>
+      {children}
+      {opened && opened.pathname === pathname && (
+        <MetadataActionDialogHost
+          action={opened.action}
+          contentId={opened.contentId}
+          libraryId={opened.libraryId}
+          // A match can finish after its dialog closed, and must not close the
+          // dialog opened since.
+          onClose={() => setOpened((current) => (current === opened ? null : current))}
+        />
+      )}
+    </MetadataActionContext>
+  );
+}
+
 export function MetadataActionDialogHost({
   action,
   contentId,
@@ -811,15 +856,23 @@ export function MetadataActionDialogHost({
   onClose: () => void;
 }) {
   const t = useT();
-  const {
-    data: item,
-    error,
-    isFetching,
-    isLoading,
-    refetch,
-  } = useCatalogItemDetail(contentId, libraryId);
+  const { item, error, retry } = useFreshCatalogItemDetail(contentId, libraryId);
+
+  if (item && action === "edit" && opensMetadataWorkspace(item.type)) {
+    return (
+      <ItemMetadataDialogLoader
+        item={item}
+        libraryId={libraryId}
+        onClose={onClose}
+        loading={
+          <MetadataActionStatusDialog action={action} pending="dialog" loading onClose={onClose} />
+        }
+      />
+    );
+  }
 
   if (item) {
+    const scopedItem = libraryId === undefined ? item : { ...item, library_id: libraryId };
     return (
       <LocalErrorBoundary
         fallback={(dialogError) => (
@@ -847,11 +900,15 @@ export function MetadataActionDialogHost({
           }
         >
           {action === "edit" ? (
-            <EditMetadataDialog item={item} open onOpenChange={(open) => !open && onClose()} />
+            <EditMetadataDialog
+              item={scopedItem}
+              open
+              onOpenChange={(open) => !open && onClose()}
+            />
           ) : (
             <MatchItemDialog
               key={item.content_id}
-              item={libraryId === undefined ? item : { ...item, library_id: libraryId }}
+              item={scopedItem}
               open
               onOpenChange={(open) => !open && onClose()}
             />
@@ -865,9 +922,9 @@ export function MetadataActionDialogHost({
     <MetadataActionStatusDialog
       action={action}
       pending="details"
-      loading={isLoading || isFetching}
+      loading={!error}
       error={error}
-      onRetry={() => void refetch()}
+      onRetry={retry}
       onClose={onClose}
     />
   );
@@ -1045,6 +1102,7 @@ function MediaItemMenuEngine({
   const [refreshDialogOpen, setRefreshDialogOpen] = useState(false);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [metadataAction, setMetadataAction] = useState<MetadataAction | null>(null);
+  const openMetadataAction = useContext(MetadataActionContext);
   // Once opened, an overlay stays mounted so closing runs its exit animation
   // and restores focus instead of vanishing.
   const [refreshDialogMounted, setRefreshDialogMounted] = useState(false);
@@ -1216,7 +1274,8 @@ function MediaItemMenuEngine({
         return;
       }
       case "editMetadata": {
-        setMetadataAction("edit");
+        if (openMetadataAction) openMetadataAction({ action: "edit", contentId, libraryId });
+        else setMetadataAction("edit");
         return;
       }
       case "deleteItem": {
@@ -1230,7 +1289,8 @@ function MediaItemMenuEngine({
         return;
       }
       case "matchItem": {
-        setMetadataAction("match");
+        if (openMetadataAction) openMetadataAction({ action: "match", contentId, libraryId });
+        else setMetadataAction("match");
         return;
       }
     }
@@ -1438,7 +1498,7 @@ export default function MediaItemMenu({
     if (menuOpenRef.current === open) return;
     menuOpenRef.current = open;
     if (open) {
-      if (offersMetadataDialogs) prefetchMetadataDialogs();
+      if (offersMetadataDialogs) prefetchMetadataDialogs(mediaType);
       pointerClosedMenuRef.current = false;
       lastMenuInteractionRef.current = null;
       setEngineMounted(true);
@@ -1452,7 +1512,7 @@ export default function MediaItemMenu({
 
   useLongPress(longPressRef, {
     onLongPress: () => {
-      if (offersMetadataDialogs) prefetchMetadataDialogs();
+      if (offersMetadataDialogs) prefetchMetadataDialogs(mediaType);
       setEngineMounted(true);
       setActionSheetMounted(true);
       setActionSheetOpen(true);

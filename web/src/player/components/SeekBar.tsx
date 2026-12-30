@@ -399,7 +399,7 @@ export function SeekBar({
             )}
             <div className="px-2.5 py-1.5">
               {hoverRegion && (
-                <div className="mb-1 flex items-center gap-1.5 text-[11px] leading-tight font-semibold text-white">
+                <div className="mb-1 flex items-center gap-1.5 text-[0.6875rem] leading-tight font-semibold text-white">
                   <span
                     aria-hidden="true"
                     className={[
@@ -420,7 +420,7 @@ export function SeekBar({
                 {formatTime(previewTime)}
               </div>
               {hoverChapter && (
-                <div className="mt-0.5 truncate text-[11px] leading-tight text-white/50">
+                <div className="mt-0.5 truncate text-[0.6875rem] leading-tight text-white/50">
                   {hoverChapter.title}
                 </div>
               )}
@@ -444,7 +444,7 @@ export function SeekBar({
           }}
         >
           <div className="rounded-lg border border-white/[0.08] bg-neutral-900/95 px-2.5 py-1.5 text-center shadow-2xl backdrop-blur-md">
-            <div className="text-[10px] font-medium tracking-wide text-white/45 capitalize">
+            <div className="text-[0.625rem] font-medium tracking-wide text-white/45 capitalize">
               {t("web.player.seekBar.markerEdge", { kind: activeRegion.kind, edge: edgeDrag })}
             </div>
             <div className="text-xs font-semibold text-white tabular-nums">

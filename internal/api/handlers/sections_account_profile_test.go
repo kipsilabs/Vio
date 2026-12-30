@@ -62,7 +62,7 @@ func seedOverrides(t *testing.T, store userstore.UserStore, profileID string, se
 		pos := i
 		rows = append(rows, userstore.SectionOverride{ID: profileID + "-" + id, ProfileID: profileID, Scope: "home", SectionID: id, Position: &pos})
 	}
-	if err := store.SaveSectionOverrides(context.Background(), profileID, "home", "", rows); err != nil {
+	if err := store.SaveSectionOverrides(context.Background(), profileID, "home", "", nil, rows); err != nil {
 		t.Fatalf("seed overrides: %v", err)
 	}
 }

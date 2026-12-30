@@ -162,3 +162,9 @@ func TestAdminSessionOutputFormatProjection(t *testing.T) {
 		t.Fatalf("capabilities = %+v", caps)
 	}
 }
+
+func adminSessionEgressFixtureCases() []fixtureCase { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	return []fixtureCase{
+		{name: "admin_playback_sessions_egress", operationID: "listAdminPlaybackSessions", method: "GET", path: Prefix + "/admin/sessions?include_egress=true", headers: bearer(adminToken), status: 200, schema: "#/components/schemas/CollectionAdminPlaybackSession", assertHeaders: []string{"Content-Type"}, scenario: "With include_egress, a row carries the viewer bytes the merged stream telemetry counted for it, without the relay hop between Silo's own nodes; a session telemetry has no record of omits egress."},
+	}
+}

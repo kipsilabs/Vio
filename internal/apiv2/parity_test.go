@@ -43,7 +43,19 @@ type fakeSessions struct{ roles map[string]string }
 
 const storeDownSession = "s-store-down"
 
+// remotePlaybackSession is a remote-playback handoff session bound to p-owner.
+const remotePlaybackSession = "s-remote-playback"
+
+// grantedAppSessionID is member 1's session another app's key opened.
+const grantedAppSessionID = "s-granted-app"
+
 func (f fakeSessions) ActiveSession(_ context.Context, id string, _ int) (auth.SessionAuthority, bool, error) {
+	if id == remotePlaybackSession {
+		return auth.SessionAuthority{Role: "user", Purpose: models.SessionPurposeRemotePlayback, BoundProfileID: "p-owner"}, true, nil
+	}
+	if id == grantedAppSessionID {
+		return auth.SessionAuthority{Role: "user", Purpose: models.SessionPurposeAccount, Kind: auth.SessionKindGrantedApp, GrantedAppKeyID: "c4204763-b629-4e49-82b3-e7a472ad4f78", GrantedAppName: "Example Player"}, true, nil
+	}
 	if id == storeDownSession {
 		return auth.SessionAuthority{}, false, errors.New("checking session validity: dial tcp: connection refused")
 	}
@@ -87,9 +99,16 @@ func (fakeResolver) Resolve(_ context.Context, in access.ResolveInput) (access.S
 	return access.Scope{}, access.ErrProfileNotFound
 }
 
-type fakeSettings struct{ demo bool }
+type fakeSettings struct {
+	demo bool
+	// err fails every read.
+	err error
+}
 
 func (f fakeSettings) Get(_ context.Context, key string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
 	if key == "demo.enabled" && f.demo {
 		return "true", nil
 	}
@@ -97,12 +116,26 @@ func (f fakeSettings) Get(_ context.Context, key string) (string, error) {
 }
 func (f fakeSettings) Set(context.Context, string, string) error { return nil }
 func (f fakeSettings) GetAll(context.Context) (map[string]string, error) {
-	return map[string]string{"ratelimit.ip.requests_per_second": "1", "ratelimit.ip.requests_per_minute": "1", "ratelimit.ip.burst": "1"}, nil
+	return map[string]string{
+		"ratelimit.ip.requests_per_second": "1", "ratelimit.ip.requests_per_minute": "1", "ratelimit.ip.burst": "1",
+		"ratelimit.auth.item_poster.requests_per_minute": "2", "ratelimit.auth.item_poster.burst": "2",
+	}, nil
 }
 
 const (
 	memberToken = "tok-member"
-	adminToken  = "tok-admin"
+	// remotePlaybackToken is member 1's remote-playback handoff session.
+	remotePlaybackToken = "tok-remote-playback"
+	// grantedAppToken is member 1's session another app's key opened.
+	grantedAppToken = "tok-granted-app"
+	// keylessAppToken is a granted-app session whose device key row is gone.
+	keylessAppToken = "tok-keyless-app"
+	// liveGrantedAppToken is an unexpired granted-app session token.
+	liveGrantedAppToken = "tok-live-granted-app"
+	// deviceLoginToken is member 1's session a device signed in by code
+	// opened: no kind of its own, so it passes like a password session.
+	deviceLoginToken = "tok-device-login"
+	adminToken       = "tok-admin"
 	// otherAdminToken is a second admin account, for cursors that must not
 	// cross accounts.
 	otherAdminToken = "tok-admin-other"
@@ -143,6 +176,16 @@ func (s fakeHouseholdStore) ListProfiles(context.Context) ([]userstore.Profile, 
 	return s.profiles, nil
 }
 
+// GetProfile finds one of the household's profiles, or nil.
+func (s fakeHouseholdStore) GetProfile(_ context.Context, id string) (*userstore.Profile, error) {
+	for i := range s.profiles {
+		if s.profiles[i].ID == id {
+			return &s.profiles[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // fakeHouseholds lists each account's profiles for the household profile
 // gate. Only householdUserID has a limited profile; every other account's
 // profiles are unrestricted, so it keeps account scope without a header.
@@ -174,6 +217,9 @@ func fakeAuth(users map[int]*models.User) *apimw.AuthMiddleware {
 	claims := map[string]*auth.Claims{
 		"tok-events":           {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
 		memberToken:            {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess},
+		remotePlaybackToken:    {UserID: 1, Role: "user", SessionID: remotePlaybackSession, TokenType: auth.TokenTypeAccess, SessionPurpose: models.SessionPurposeRemotePlayback, ProfileID: "p-owner"},
+		grantedAppToken:        {UserID: 1, Role: "user", SessionID: grantedAppSessionID, TokenType: auth.TokenTypeAccess},
+		deviceLoginToken:       {UserID: 1, Role: "user", SessionID: "s6", TokenType: auth.TokenTypeAccess},
 		adminToken:             {UserID: 2, Role: "admin", SessionID: "s2", TokenType: auth.TokenTypeAccess},
 		otherAdminToken:        {UserID: 3, Role: "admin", SessionID: "s3", TokenType: auth.TokenTypeAccess},
 		expiredToken:           {UserID: 1, Role: "user", SessionID: "s-gone", TokenType: auth.TokenTypeAccess},
@@ -182,9 +228,14 @@ func fakeAuth(users map[int]*models.User) *apimw.AuthMiddleware {
 		demotedToken:           {UserID: 1, Role: "admin", SessionID: "s1", TokenType: auth.TokenTypeAccess},
 		householdToken:         {UserID: householdUserID, Role: "user", SessionID: "s5", TokenType: auth.TokenTypeAccess},
 		storeDownToken:         {UserID: 1, Role: "user", SessionID: storeDownSession, TokenType: auth.TokenTypeAccess},
+		keylessAppToken:        {UserID: 1, Role: "user", SessionID: "s-granted-app-without-key", TokenType: auth.TokenTypeAccess},
+		liveGrantedAppToken:    {UserID: 1, Role: "user", SessionID: grantedAppSessionID, TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
+		directLoginToken:       {UserID: 1, Role: "user", SessionID: "s1", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
+		directLoginOtherToken:  {UserID: 3, Role: "admin", SessionID: "s3", TokenType: auth.TokenTypeAccess, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
+		directViewAsToken:      {UserID: 1, Role: "user", SessionID: "s4", TokenType: auth.TokenTypeAccess, ImpersonatorUserID: ptr(3), RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))}},
 	}
 	keys := fakeAPIKeys{map[string]*models.APIKey{apiKeyToken: {ID: 7, UserID: 1}, householdAPIKeyToken: {ID: 11, UserID: householdUserID}}}
-	return apimw.NewAuthMiddleware(fakeTokens{claims}, fakeSessions{map[string]string{"s1": "user", "s2": "admin", "s3": "admin", "s4": "user", "s5": "user"}}, keys, fakeUsers{users})
+	return apimw.NewAuthMiddleware(fakeTokens{claims}, fakeSessions{map[string]string{"s1": "user", "s2": "admin", "s3": "admin", "s4": "user", "s5": "user", "s6": "user"}}, keys, fakeUsers{users})
 }
 
 func parityDeps(demo bool) Dependencies {

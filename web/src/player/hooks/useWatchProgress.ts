@@ -10,6 +10,26 @@ import { isPlaybackSessionEndedError } from "../player-fetch";
 import { toMediaTime } from "../utils/mediaTimeline";
 
 /**
+ * The video has no position that stands for what the viewer sees: it has none yet, or it has not
+ * caught up with the playhead on screen.
+ */
+export class PlaybackPositionError extends Error {}
+
+/** A progress report the server accepted. */
+export interface AcceptedProgressReport {
+  sessionId: string;
+  /** The position the report carried, in seconds on the original media timeline. */
+  position: number;
+  /** Whether the report said the video was paused. */
+  isPaused: boolean;
+  /**
+   * The pause the report belongs to: the pauses of this player are numbered from 1
+   * as they begin, before the report of the pause is sent. 0 for a report of play.
+   */
+  pauseId: number;
+}
+
+/**
  * Reports watch progress to the server every 10 seconds.
  * Reads currentTime and paused state from the video element.
  * An optional streamOriginRef maps player-local time back onto the original
@@ -90,18 +110,22 @@ export function useWatchProgress(
   }, [getProgressSnapshot, sessionId, videoRef]);
 
   const reportProgress = useCallback(
-    async (options?: { keepalive?: boolean; isPaused?: boolean }) => {
-      if (!sessionId) return;
+    async (options?: {
+      keepalive?: boolean;
+      isPaused?: boolean;
+    }): Promise<AcceptedProgressReport | null> => {
+      if (!sessionId) return null;
 
       const snapshot = getProgressSnapshot();
-      if (!snapshot) return;
+      if (!snapshot) return null;
 
+      const isPaused = options?.isPaused ?? snapshot.isPaused;
       await sendSessionProgress(
         configRef.current,
         sessionId,
         {
           position: snapshot.position,
-          is_paused: options?.isPaused ?? snapshot.isPaused,
+          is_paused: isPaused,
         },
         options?.keepalive,
         // A forced pause (flush before stop, final keepalive) is the caller's
@@ -109,6 +133,7 @@ export function useWatchProgress(
         // with the live sample when its turn arrives.
         { pinned: options?.isPaused !== undefined },
       );
+      return { sessionId, position: snapshot.position, isPaused, pauseId: 0 };
     },
     [getProgressSnapshot, sessionId],
   );
@@ -119,6 +144,12 @@ export function useWatchProgress(
     await reportProgress({ isPaused: true });
     skipCleanupReportRef.current = true;
   }, [reportProgress, sessionId]);
+
+  const reportCurrentProgress = useCallback(async () => {
+    const report = await reportProgress();
+    if (!report) throw new PlaybackPositionError("There is no playback position to report.");
+    return report;
+  }, [reportProgress]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -187,5 +218,5 @@ export function useWatchProgress(
     startPollingRef.current();
   }, [recoveryRevision, sessionId]);
 
-  return flushProgress;
+  return { flushProgress, reportCurrentProgress };
 }

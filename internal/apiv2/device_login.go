@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/auth"
@@ -63,10 +64,24 @@ type TokenPair struct {
 	RefreshToken string  `json:"refresh_token" doc:"Refresh token for POST /auth/refresh" example:"eyJhbGciOi..."`
 	ExpiresIn    int     `json:"expires_in" doc:"Access token lifetime in seconds" example:"3600"`
 	User         Account `json:"user" doc:"The account the tokens authenticate"`
+	// AccountCreatedAt is not an Instant: Instant truncates to
+	// milliseconds, and this value must come back exactly as stored.
+	AccountCreatedAt *time.Time `json:"account_created_at,omitempty" doc:"When the account was made: RFC 3339 in UTC at the stored microsecond precision, with trailing zeros of the fraction left out. Nothing rewrites it after the account is made, and a full restore brings it back exactly. Compare it as an instant, never as text. Left out of an answer to another app's key, one enrolled through a grant" example:"2026-03-14T09:26:53.589793Z"`
+}
+
+// accountCreatedAt is account_created_at for a stored creation time, in
+// UTC; nil when there is none to give.
+func accountCreatedAt(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
 }
 
 func tokenPairFromView(v handlers.TokenPairView) TokenPair {
-	return TokenPair{AccessToken: v.AccessToken, RefreshToken: v.RefreshToken, ExpiresIn: v.ExpiresIn, User: accountFromView(v.User)}
+	return TokenPair{AccessToken: v.AccessToken, RefreshToken: v.RefreshToken, ExpiresIn: v.ExpiresIn, User: accountFromView(v.User),
+		AccountCreatedAt: accountCreatedAt(v.User.CreatedAt)}
 }
 
 // DeviceLoginCapability is the device-pairing capability document.
@@ -408,6 +423,13 @@ func (reg *Registry) getDeviceLogin(ctx context.Context, in *GetDeviceLoginInput
 	}
 	input := auth.DeviceLoginLookupInput{BrowserCode: in.Token, UserCode: in.Code, MarkOpened: true}
 	claims := claimsFrom(ctx)
+	// The operation is public, so the origin gate does not run: a session
+	// another app's key opened is refused here. It may neither approve nor
+	// deny a device sign-in, and with its session attached it would look up
+	// the account's Quick Connect codes and mark requests opened.
+	if grantedAppSession(claims) {
+		return nil, NewProblem(TypePermissionDenied, handlers.SessionNotAllowedDetail)
+	}
 	if claims.IsOwnLoginSession() {
 		input.AccountID = claims.UserID
 	}

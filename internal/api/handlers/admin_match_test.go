@@ -53,11 +53,24 @@ func (f *fakeMatchFolderLookup) GetFolderIDsForItem(_ context.Context, contentID
 }
 
 type fakeMatchMetadataService struct {
+	retryID       string
+	splitChoice   *metadata.SeriesMatchTarget
 	searchResults []metadata.MatchCandidate
 	searchErr     error
 	processResult *metadata.ProcessResult
 	processErr    error
 	lastProcess   metadata.ProcessRequest
+}
+
+func (f *fakeMatchMetadataService) PrepareSeriesMatch(_ context.Context, _ *models.MediaItem, _ int, _ []int, ids map[string]string) (*metadata.SeriesMatchTarget, error) {
+	if ids["meta"] != "" {
+		return f.splitChoice, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeMatchMetadataService) RequestMatchRefresh(_ context.Context, id string, _ int) {
+	f.retryID = id
 }
 
 func (f *fakeMatchMetadataService) SearchAndNormalize(_ context.Context, _ metadata.SearchQuery, _ int) ([]metadata.MatchCandidate, error) {
@@ -338,6 +351,14 @@ func (c *capturingMetadataService) SearchAndNormalize(ctx context.Context, query
 
 func (c *capturingMetadataService) Process(ctx context.Context, req metadata.ProcessRequest) (*metadata.ProcessResult, error) {
 	return c.inner.Process(ctx, req)
+}
+
+func (c *capturingMetadataService) PrepareSeriesMatch(ctx context.Context, source *models.MediaItem, folderID int, folders []int, ids map[string]string) (*metadata.SeriesMatchTarget, error) {
+	return c.inner.PrepareSeriesMatch(ctx, source, folderID, folders, ids)
+}
+
+func (c *capturingMetadataService) RequestMatchRefresh(ctx context.Context, id string, folderID int) {
+	c.inner.RequestMatchRefresh(ctx, id, folderID)
 }
 
 // A match can move the item to a new content ID. Cached home rails still list

@@ -91,6 +91,27 @@ export interface AdaptationReason {
  * is, in the server's order (video causes first). Empty for direct play and
  * for sessions the server reported no reasons for.
  */
+/** Every adaptation reason code this build labels. */
+export const ADAPTATION_REASON_CODES: readonly string[] = Object.keys(ADAPTATION_REASON_TEXT);
+
+/** Resolve a single canonical adaptation reason code to localized copy, or null if unknown. */
+export function getAdaptationReasonByCode(code: string): AdaptationReason | null {
+  const text = Object.hasOwn(ADAPTATION_REASON_TEXT, code)
+    ? ADAPTATION_REASON_TEXT[code]
+    : undefined;
+  return text ? { code, label: t(text.label), description: t(text.description) } : null;
+}
+
+/** Resolve an ordered list of canonical adaptation reason codes to localized entries. */
+export function getAdaptationReasonsFromCodes(
+  codes?: readonly string[] | null,
+): AdaptationReason[] {
+  return (codes ?? []).flatMap((code) => {
+    const resolved = getAdaptationReasonByCode(code);
+    return resolved ? [resolved] : [];
+  });
+}
+
 export function getAdaptationReasons(session: AdminSession): AdaptationReason[] {
   return (session.adaptation_reasons ?? []).flatMap((code) => {
     const text = Object.hasOwn(ADAPTATION_REASON_TEXT, code)

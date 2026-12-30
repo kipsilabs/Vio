@@ -190,14 +190,13 @@ func AdminPlaybackRoutingCapabilities() playbackRoutingCapabilitiesResponse {
 type PlaybackSessionsQuery struct {
 	// UserID, when positive, limits results to sessions owned by that account.
 	UserID int
-	// Lifecycle projects the native read: each row's pause state and
-	// lifecycle_seq come from the session's lifecycle row, sessions that row
-	// says stopped are left out, and a native session no server holds in
-	// memory is listed from its lifecycle row and attempt. The frozen v1
-	// projection leaves it unset.
+	// Lifecycle projects the native read: each row's pause and lifecycle_seq
+	// come from its lifecycle row, stopped sessions and sessions no server
+	// holds are listed from that row and attempt; the frozen v1 read omits it.
 	Lifecycle bool
 	// SessionID, when set, limits results to one session.
-	SessionID string
+	SessionID      string
+	LoginSessionID string // when set, limits results to attempts from this login session
 	// Detached reads one session from this playback_sessions_sync row,
 	// rendered by worker.SessionSyncRowJSON, instead of the table.
 	Detached json.RawMessage
@@ -422,6 +421,7 @@ func (l *PlaybackSessionsLoader) load(ctx context.Context, query PlaybackSession
 		args = append(args, query.SessionID)
 		predicates = append(predicates, fmt.Sprintf("s.session_id = $%d", len(args)))
 	}
+	args, predicates = withLoginSessionFilter(args, predicates, query.LoginSessionID)
 	if query.Lifecycle {
 		predicates = append(predicates, "lc.state IS DISTINCT FROM 'stopped'")
 	}

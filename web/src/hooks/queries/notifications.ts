@@ -25,6 +25,7 @@ import {
   listNotifications,
   listNotificationSeries,
   setNotificationSeriesMuted,
+  setManyNotificationSeriesMuted,
   type NotifiedSeriesOptions,
   type NotifiedSeriesStatus,
   unreadNotificationCount,
@@ -51,6 +52,8 @@ import type {
 import { notificationKeys } from "./keys";
 import { toast } from "sonner";
 import { codeNumber, t } from "@/i18n";
+import { episodeOwnTitle } from "@/lib/episodeCardLabels";
+import { isIssueNotification, issueNoticeBody, issueNoticeSubject } from "@/lib/issueText";
 
 const NOTIFICATIONS_PAGE_SIZE = 25;
 
@@ -164,29 +167,16 @@ export function useSetManyNotificationSeriesMuted() {
   const queryClient = useQueryClient();
   const context = captureNotificationAuthority();
   const mutation = useMutation({
-    // This server has the per-series mute only, so a bulk action is one call
-    // per series. A failure leaves the others applied and reports itself.
-    mutationFn: async ({ seriesIds, muted }: { seriesIds: string[]; muted: boolean }) => {
-      const results: { series_id: string; outcome: "applied" | "failed" }[] = [];
-      for (const seriesId of seriesIds) {
-        try {
-          await setNotificationSeriesMuted(seriesId, muted, context);
-          results.push({ series_id: seriesId, outcome: "applied" });
-        } catch (error) {
-          if (error instanceof StaleApiRequestContextError) throw error;
-          results.push({ series_id: seriesId, outcome: "failed" });
-        }
-      }
-      return results;
-    },
+    mutationFn: ({ seriesIds, muted }: { seriesIds: string[]; muted: boolean }) =>
+      setManyNotificationSeriesMuted(seriesIds, muted, context),
     retry: false,
     onSettled: () => invalidateSeries(queryClient),
     onSuccess: (results, variables) => {
       const changed = results
         .filter((result) => result.outcome === "applied")
         .map((result) => result.series_id);
-      // Only the series whose mute actually landed count as done.
-      const done = results.filter((result) => result.outcome === "applied").length;
+      // Series the viewer may not see, or that no longer exist, changed nothing.
+      const done = results.filter((result) => result.outcome !== "not_found").length;
       const count = { count: done, count_text: String(done) };
       if (!variables.muted) {
         toast.success(t("web.notifications.queries.unmutedMany", count));
@@ -221,22 +211,6 @@ export function useUnreadNotificationCount(enabled = true) {
     enabled: enabled && context !== null,
     staleTime: 30_000,
     retry: false,
-  });
-}
-export function useMarkNotificationRead() {
-  const queryClient = useQueryClient();
-  const context = captureNotificationAuthority();
-  return useMutation({
-    mutationFn: (id: string) => markNotificationRead(id, context),
-    retry: false,
-    onMutate: (id: string) => {
-      requireNotificationAuthority(context);
-      applyNotificationRead(queryClient, { profile_id: context.profileId, id });
-    },
-    onError: () => {
-      toast.error(t("web.notifications.queries.markReadFailed"));
-      invalidateInbox(queryClient, notificationScope(context));
-    },
   });
 }
 /** How many read requests a bulk mark-read keeps in flight. */
@@ -696,7 +670,10 @@ export function notificationToast(
   if (notification.type === "episode.available" && notification.series_title) {
     return {
       title: t("web.notifications.toast.newEpisode", { series: notification.series_title }),
-      description: [formatEpisodeCode(notification), notification.episode_title]
+      description: [
+        formatEpisodeCode(notification),
+        episodeOwnTitle(notification.episode_number, notification.episode_title),
+      ]
         .filter(Boolean)
         .join(" — "),
     };
@@ -739,6 +716,13 @@ export function notificationToast(
               : "web.notifications.inbox.requestDeclined",
           ),
       description: approved ? undefined : notification.reason_flags?.reason,
+    };
+  }
+  if (isIssueNotification(notification.type)) {
+    const subject = issueNoticeSubject(notification.reason_flags);
+    return {
+      title: subject ?? t("web.issues.notice.untitled"),
+      description: issueNoticeBody(notification.type, notification.reason_flags.note),
     };
   }
   if (notification.type === "webhook.auto_disabled") {

@@ -66,7 +66,32 @@ func git(args ...string) ([]byte, error) {
 	return out, nil
 }
 
+// adoptedUpstreamOverLimit lists files this fork adopted byte-identical from
+// upstream silo-server, where they already exceed the limit under upstream's
+// own base. The ratchet targets fork-authored growth; adopted files are
+// grandfathered until upstream splits them.
+var adoptedUpstreamOverLimit = map[string]bool{
+	"internal/livetv/hls/rendition.go":                 true,
+	"internal/livetv/hub/hub.go":                       true,
+	"internal/livetv/livetvfake/stores.go":             true,
+	"internal/livetv/startbench/player.go":             true,
+	"web/src/components/tv/GuideGrid.tsx":              true,
+	"web/src/components/tv/LivePlayer.tsx":             true,
+	"web/src/hooks/queries/tv.test.tsx":                true,
+	"web/src/hooks/queries/tv.ts":                      true,
+	"web/src/hooks/useGuideSheet.test.tsx":             true,
+	"web/src/hooks/useGuideSheet.ts":                   true,
+	"web/src/pages/admin-insights/LiveActivityTab.tsx": true,
+	"web/src/pages/setup/MediaScreen.tsx":              true,
+	"web/src/pages/tv/FullGuideView.tsx":               true,
+	"web/src/pages/tv/TVWatch.test.tsx":                true,
+	"web/src/pages/tv/TVWatch.tsx":                     true,
+}
+
 func checkFile(base, before, file string) error {
+	if adoptedUpstreamOverLimit[file] {
+		return nil
+	}
 	var limit int
 	switch {
 	case strings.HasSuffix(file, "_test.go"):

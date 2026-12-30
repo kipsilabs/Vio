@@ -40,6 +40,11 @@ type Reporter struct {
 	seq    atomic.Uint64
 	// sessions lists the node's active sessions, newest first.
 	sessions func() []nodesessions.SessionInfo
+	// sessionReports, when set, replaces sessions: every report takes its
+	// sessions and delivery records from it together (see SetSessionReports).
+	sessionReports func() *nodesessions.SessionReport
+	// onResult, when set, is told how each report fared (see SetOnResult).
+	onResult func(err error)
 	// telemetry sweeps the node's stream telemetry; nil sends none.
 	telemetry func() streamtelemetry.Snapshot
 	// maxBody bounds an encoded report; MaxBodyBytes outside tests.
@@ -64,6 +69,25 @@ func NewReporter(client ReportPoster, sessions func() []nodesessions.SessionInfo
 		maxBody:   MaxBodyBytes,
 		warnings:  logthrottle.New[string](reportFailureLogInterval),
 	}
+}
+
+// SetSessionReports has every report take its sessions and delivery records
+// from fn, read together, in place of the sessions func: a proxy passes its
+// tracker's ReportSnapshot. fn is called once per report, from Run's
+// goroutine. A report that cannot carry every session carries the
+// first ones fn lists with their delivery records, and what the core accepted
+// is acknowledged, so the tracker lists the rest, and whatever a failed
+// report carried, again. Call before Run.
+func (r *Reporter) SetSessionReports(fn func() *nodesessions.SessionReport) {
+	r.sessionReports = fn
+}
+
+// SetOnResult has fn told how each report Run sends fared: nil when the core
+// accepted it, otherwise the error, a StatusError for an answer other than
+// 204. A report cut off because ctx ended is not passed on. fn runs on Run's
+// goroutine and must not block. Call before Run.
+func (r *Reporter) SetOnResult(fn func(err error)) {
+	r.onResult = fn
 }
 
 // Run reports every ReportInterval until ctx ends. A report the core refuses

@@ -27,12 +27,14 @@ import (
 // records nothing: the device belongs to the administrator viewing as the
 // account, not to the account's profile.
 type DeviceSightings struct {
-	seen *cache.TTLCache[struct{}]
+	// seen holds the app each device was last registered with, so a device is
+	// registered again as soon as its app changes.
+	seen *cache.TTLCache[[2]string]
 }
 
 // NewDeviceSightings returns an empty sightings recorder.
 func NewDeviceSightings() *DeviceSightings {
-	return &DeviceSightings{seen: cache.NewTTLCache[struct{}]()}
+	return &DeviceSightings{seen: cache.NewTTLCache[[2]string]()}
 }
 
 func sightingKey(profileID, deviceID string) string {
@@ -42,15 +44,16 @@ func sightingKey(profileID, deviceID string) string {
 // due reports whether the device should be registered now. It marks the device
 // seen before returning true. The check and mark are not atomic, so every
 // concurrent request that observes a miss may perform an idempotent upsert.
-func (s *DeviceSightings) due(profileID, deviceID string) bool {
+func (s *DeviceSightings) due(profileID, deviceID string, app [2]string) bool {
 	if s.seen == nil {
 		return true
 	}
 	key := sightingKey(profileID, deviceID)
-	if _, seen := s.seen.Get(key); seen {
+	// A request that names no app says nothing new about a device just seen.
+	if last, seen := s.seen.Get(key); seen && (last == app || app == [2]string{}) {
 		return false
 	}
-	s.seen.Set(key, struct{}{}, deviceSeenThrottle)
+	s.seen.Set(key, app, deviceSeenThrottle)
 	return true
 }
 
@@ -96,7 +99,7 @@ func (s *DeviceSightings) record(
 	if claims := apimw.GetClaims(ctx); claims != nil && claims.ImpersonatorUserID != nil {
 		return
 	}
-	if !s.due(profileID, device.DeviceID) {
+	if !s.due(profileID, device.DeviceID, [2]string{device.ClientVersion, device.ClientBuild}) {
 		return
 	}
 	store, err := storeOf()
@@ -115,6 +118,8 @@ func (s *DeviceSightings) record(
 		DeviceID:       device.DeviceID,
 		DeviceName:     device.DeviceName,
 		DevicePlatform: device.DevicePlatform,
+		ClientVersion:  device.ClientVersion,
+		ClientBuild:    device.ClientBuild,
 	}); err != nil {
 		s.forget(profileID, device.DeviceID)
 		slog.WarnContext(ctx, "failed to register request device", "component", "api",

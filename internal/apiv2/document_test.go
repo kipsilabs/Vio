@@ -355,6 +355,9 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 	}
 	expect[opCreateProgressSnapshot] = map[int]bool{http.StatusCreated: true, http.StatusConflict: true, http.StatusRequestEntityTooLarge: true, http.StatusTooManyRequests: true}
 	expect[opGetProgressSnapshot] = map[int]bool{http.StatusOK: true, http.StatusConflict: true, http.StatusNotFound: true}
+	for _, id := range []string{"replaceAdminTVHomeRows", "listAdminTVHomeRows", "listAdminTVCollectionProfiles", "replaceAdminTVCollectionProfiles", "putAdminTVChannelGuide", "adoptAdminPluginGroupMappingAccounts", "replacePersonKey", "lookupAdminTVGuideSourceAddress", "listAdminTVSourceChannels", "denyAdminUserPendingKey", "listNotificationPluginChannels", "listAdminMetadataItems"} {
+		profileToken[id] = true
+	}
 	profileToken["createAdminStorageTransition"] = true
 	profileToken["getAdminStorageTransitionCapabilities"] = true
 	profileToken["getAdminStorageTransitionSourceHealth"] = true
@@ -462,6 +465,60 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 		"markNotInterested", "muteNotificationSeries", "queryCatalogLetters", "resetAdminRecommendationEmbeddings",
 		"resumeAdminNode", "selectAdminChatGPTAccount", "startAdminChatGPTLogin", "translateLibraryMetadata",
 		"unignoreUnmatchedItem", "unmarkNotInterested", "unmuteNotificationSeries", "updateDevice",
+	} {
+		profileToken[id] = true
+	}
+	// Fork surfaces added by the upstream sync whose registration carries the profile header.
+	for _, id := range []string{"addAccountPassword", "addTVFavorite", "approvePendingAppKey",
+		"askWatchCompanion", "bulkCreateAdminTVChannels", "bulkUpdateAdminTVChannels", "cancelAdminSubtitleJob",
+		"checkRealtimeMonitoringFolder", "clearAdminUserHiddenProfile", "clearAdminUserProfileOverride",
+		"createAdminNodePairing", "createAdminOverlay", "createAdminTVChannel", "createAdminTVCollection",
+		"createAdminTVGuideSource", "createAdminTVSource", "createAdminUserSignInLink", "createAppCode",
+		"createNotificationPluginDestination", "deleteAdminOverlay", "deleteAdminTVChannel",
+		"deleteAdminTVChannelLogo", "deleteAdminTVChannelOnScreenLogo", "deleteAdminTVChannels",
+		"deleteAdminTVCollection", "deleteAdminTVGuideSource", "deleteAdminTVSource",
+		"deleteNotificationPluginDestination", "discoverAdminTVTuners", "dismissAdminUserSettledProfileEdit",
+		"duplicateAdminTVChannel", "enrollAppKeys", "enrollDirectConnectionDevice", "explainAdminTVAccess",
+		"getAdminNodePairing", "getAdminOverlay", "getAdminOverlayCapabilities", "getAdminPlaybackHistoryEntry",
+		"getAdminPluginGroupMapping", "getAdminProfileMetadataLanguages", "getAdminSubtitleJobCapabilities",
+		"getAdminSubtitleJobHistory", "getAdminTVAccessReach", "getAdminTVChannel", "getAdminTVChannelNumbers",
+		"getAdminTVCollection", "getAdminTVGroupAccess", "getAdminTVGuideSource", "getAdminTVJob",
+		"getAdminTVLiveInsights", "getAdminTVLivePerformance", "getAdminTVProfileAccess", "getAdminTVSettings",
+		"getAdminTVSource", "getAdminTVSourceRemovalDue", "getAdminTVUserAccess",
+		"getAdminUserAccessGroupManagement", "getAdminUserProfileCatalogFilters", "getAdminUserProfileCatalogItem",
+		"getAppKeySessionAccess", "getCatalogItemRequestState", "getDirectConnectionsCapability",
+		"getPlaybackManifestByReference", "getPlaybackSegmentByReference", "getProfileSet", "getTVCapabilities",
+		"getTVChannel", "getTVGuide", "getTVLiveSession", "getTVOnNow", "getTVProgram",
+		"getUnavailableEpisodesCapability", "getWatchCompanion", "getWatchCompanionCapability",
+		"getWatchDialogueLines", "headPlaybackManifest", "headPlaybackManifestByReference",
+		"heartbeatTVLiveSession", "hideTVCollection", "listAdminDeviceAccounts", "listAdminDirectConnectionPeers",
+		"listAdminLocalPasswordOffAccounts", "listAdminMediaTransfers", "listAdminOverlayItems",
+		"listAdminOverlays", "listAdminPluginGroupMappingAccounts", "listAdminSubtitleJobs",
+		"listAdminTVChannelIDs", "listAdminTVChannels", "listAdminTVCollections", "listAdminTVGuideChannels",
+		"listAdminTVGuideSources", "listAdminTVGuideSuggestions", "listAdminTVLiveHistory",
+		"listAdminTVSourceGroups", "listAdminTVSources", "listAdminTVStreams", "listAdminUserAppKeys",
+		"listAdminUserDevicePreapprovals", "listAdminUserProfileCatalogItems", "listAdminUserProfileLibraries",
+		"listAdminUserProfileSetEdits", "listCatalogCustomTags", "listCatalogItemUnavailableEpisodes",
+		"listNotificationPluginDestinations", "listPersonalAPIKeys", "listSignInAccountsAtRisk", "listTVChannels",
+		"listTVCollections", "listTVGroups", "listTVHomeRows", "listUnlinkedEpisodeFiles",
+		"listWatchCompanionEarlier", "lookupAdminTVSourceAddress", "lookupAdminTVSourceGroups",
+		"muteManyNotificationSeries", "numberAdminTVChannels", "patchAdminOverlayItems", "preapproveDeviceLogin",
+		"previewAdminTVScheduleRule", "putAdminTVChannelDelay", "putAdminTVChannelLogo",
+		"putAdminTVChannelOnScreenLogo", "putAdminTVScheduleRule", "putPasskeyApproval",
+		"queryAdminUserProfileCatalogItems", "refreshAdminTVGuideSource", "refreshAdminTVSource",
+		"removeTVFavorite", "replaceAdminOverlayItems", "replaceAdminTVChannelCollections",
+		"replaceAdminTVCollectionChannels", "replaceAdminTVCollectionContents", "replaceAdminTVGroupAccess",
+		"replaceAdminTVProfileAccess", "replaceAdminTVUserAccess", "replaceTVHomeRows", "requestRemotePlayback",
+		"requestWatchCompanionRecap", "resetTVHomeRows", "respondRemotePlayback", "revokeAdminNodePairing",
+		"revokeAdminUserDeviceKey", "revokeAdminUserDevicePreapproval", "revokeAdminUserPersonKey",
+		"revokePersonalAPIKey", "showTVCollection", "startTVLiveSession", "stopAdminTVStream", "stopTVLiveSession",
+		"switchAdminTVChannels", "switchAdminTVSourceChannels", "syncRemotePlayback", "testAdminTVSource",
+		"testAdminTVSourceDraft", "testNotificationPluginDestination", "tuneTVChannel",
+		"unfollowAdminTVCollection", "unmuteManyNotificationSeries", "updateAdminOverlay",
+		"updateAdminPluginGroupMapping", "updateAdminTVChannel", "updateAdminTVCollection",
+		"updateAdminTVGuideSource", "updateAdminTVSettings", "updateAdminTVSource",
+		"updateAdminUserAccessGroupManagement", "updateNotificationPluginDestination", "upsertAdminOverlay",
+		"withdrawDirectConnectionDevice",
 	} {
 		profileToken[id] = true
 	}

@@ -286,3 +286,23 @@ func (reg *Registry) completePasswordReset(ctx context.Context, in *PasswordRese
 	}
 	return &PasswordResetCompleteOutput{Body: out}, nil
 }
+
+func passwordRuleProblem(err error, member string) (*Problem, bool) {
+	detail, ok := auth.PasswordRuleMessage(err)
+	if !ok {
+		return nil, false
+	}
+	code := codeInvalid
+	switch {
+	case errors.Is(err, auth.ErrPasswordTooShort):
+		code = codePasswordTooShort
+	case errors.Is(err, auth.ErrPasswordTooLong):
+		code = codePasswordTooLong
+	case errors.Is(err, auth.ErrPasswordNeedsUppercase):
+		code = codePasswordNeedsUppercase
+	case errors.Is(err, auth.ErrPasswordNeedsSpecial):
+		code = codePasswordNeedsSpecial
+	}
+	return NewProblem(TypeValidationFailed, "The request did not pass validation; see errors.").
+		WithErrors(ProblemError{Location: locationBody + "." + member, Code: code, Detail: detail}), true
+}

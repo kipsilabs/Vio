@@ -22,6 +22,10 @@ export interface EngineCapabilities {
    * failed yet (see `supportsHDRPresentation`).
    */
   hdr: boolean;
+  /** Codecs the HDR presenter path verified; absent on older engine builds. */
+  hdrVideoCodecs?: string[];
+  /** The graphics output can present HDR through the engine. */
+  hdrOutput?: boolean;
 }
 
 /** Containers Mediabunny demuxes with random access over HTTP ranges. */

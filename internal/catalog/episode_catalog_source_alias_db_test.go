@@ -121,7 +121,7 @@ func TestEpisodeCatalogBaseRelationAliasDB(t *testing.T) { //nolint:funlen // on
 	})
 
 	t.Run("allowed library follows alias membership", func(t *testing.T) {
-		relation, args, handled := episodeCatalogBaseRelationForLibraries([]int{folderTwo}, nil, 1)
+		relation, args, handled := episodeCatalogBaseRelationForLibraries([]int{folderTwo}, nil, 1, false)
 		if !handled {
 			t.Fatal("expected episode library scope to be handled")
 		}
@@ -132,7 +132,7 @@ func TestEpisodeCatalogBaseRelationAliasDB(t *testing.T) { //nolint:funlen // on
 	})
 
 	t.Run("allowed library keeps direct membership", func(t *testing.T) {
-		relation, args, handled := episodeCatalogBaseRelationForLibraries([]int{folderOne}, nil, 1)
+		relation, args, handled := episodeCatalogBaseRelationForLibraries([]int{folderOne}, nil, 1, false)
 		if !handled {
 			t.Fatal("expected episode library scope to be handled")
 		}
@@ -143,7 +143,7 @@ func TestEpisodeCatalogBaseRelationAliasDB(t *testing.T) { //nolint:funlen // on
 	})
 
 	t.Run("disabled library rejects alias membership", func(t *testing.T) {
-		relation, args, handled := episodeCatalogBaseRelationForLibraries(nil, []int{folderTwo}, 1)
+		relation, args, handled := episodeCatalogBaseRelationForLibraries(nil, []int{folderTwo}, 1, false)
 		if !handled {
 			t.Fatal("expected disabled episode library scope to be handled")
 		}

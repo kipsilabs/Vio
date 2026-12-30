@@ -228,7 +228,7 @@ func TestRelevanceRubricLeakagePostgres(t *testing.T) {
 	// kid finished and an open one.
 	for i := range minSimilarUsersPeerAccounts {
 		peerID, peer := newTasteTestAccount(t, f.pool, fmt.Sprintf("%speer-%d-", f.prefix, i))
-		if err := f.repo.UpsertTasteProfile(ctx, peerID, peer, axisVector(axis, nil), map[string]int{"rated_5": 3}, "", time.Now()); err != nil {
+		if err := f.repo.UpsertTasteProfile(ctx, peerID, peer, axisVector(axis, nil), tasteTerms{}, map[string]int{"rated_5": 3}, "", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		for _, item := range []string{adult[0], finished[0], kids[12]} {
@@ -472,7 +472,7 @@ func rateFillerLow(t *testing.T, f *relevanceFixture, userID int, profileID stri
 // with maxContentRating as the highest rating among the titles it took to.
 func seedPeerTaste(t *testing.T, f *relevanceFixture, userID int, profileID, maxContentRating string) {
 	t.Helper()
-	if err := f.repo.UpsertTasteProfile(t.Context(), userID, profileID, axisVector(similarUsersTestAxis, nil), map[string]int{"rated_5": 1}, maxContentRating, time.Now()); err != nil {
+	if err := f.repo.UpsertTasteProfile(t.Context(), userID, profileID, axisVector(similarUsersTestAxis, nil), EmptyTasteTerms(), map[string]int{"rated_5": 1}, maxContentRating, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -656,7 +656,7 @@ func TestPersonalRowsOfferOnlyRecommendableMediaTypesPostgres(t *testing.T) { //
 	open := movies[45]
 	for i := range minSimilarUsersPeerAccounts {
 		peerID, peer := newTasteTestAccount(t, f.pool, fmt.Sprintf("%speer-%d-", f.prefix, i))
-		if err := f.repo.UpsertTasteProfile(ctx, peerID, peer, axisVector(axis, nil), map[string]int{"rated_5": 3}, "", time.Now()); err != nil {
+		if err := f.repo.UpsertTasteProfile(ctx, peerID, peer, axisVector(axis, nil), EmptyTasteTerms(), map[string]int{"rated_5": 3}, "", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		for _, item := range []string{books[2], books[6], open} {

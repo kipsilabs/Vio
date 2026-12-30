@@ -219,6 +219,20 @@ func (f *fakeRequests) Follow(_ context.Context, viewer mediarequests.Viewer, me
 	return mediarequests.RequestState{Status: mediarequests.StatusPending, Reason: "already_requested", Following: true}, nil
 }
 
+// SeasonRequestState offers season 1 and reports season 2 as requested by
+// someone else, not yet followed by the viewer.
+func (f *fakeRequests) SeasonRequestState(_ context.Context, _ mediarequests.Viewer, title mediarequests.SeasonRequestTitle) (mediarequests.SeasonRequestState, error) {
+	switch title.Season {
+	case 1:
+		return mediarequests.SeasonRequestState{State: mediarequests.SeasonRequestRequestable, Request: &mediarequests.CreateRequestInput{
+			MediaType: mediarequests.MediaTypeSeries, TMDBID: title.TMDBID, TVDBID: title.TVDBID, IMDbID: title.IMDbID, Title: title.Title, Year: title.Year, Seasons: []int{title.Season},
+		}}, nil
+	case 2:
+		return mediarequests.SeasonRequestState{State: mediarequests.SeasonRequestRequested, TMDBID: title.TMDBID}, nil
+	}
+	return mediarequests.SeasonRequestState{State: mediarequests.SeasonRequestNone}, nil
+}
+
 func (f *fakeRequests) Unfollow(_ context.Context, viewer mediarequests.Viewer, mediaType mediarequests.MediaType, tmdbID int) error {
 	return f.record(viewer, "unfollow", mediaType, tmdbID)
 }

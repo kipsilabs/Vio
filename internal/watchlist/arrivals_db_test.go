@@ -16,11 +16,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/watchsync"
 )
 
-// memoryWatchlist is a library watchlist outside PostgreSQL, as the per-user
+// arrivalMemoryWatchlist is a library watchlist outside PostgreSQL, as the per-user
 // SQLite store keeps it.
-type memoryWatchlist map[string]time.Time
+type arrivalMemoryWatchlist map[string]time.Time
 
-func (m memoryWatchlist) AddToWatchlistAt(_ context.Context, _, mediaItemID string, addedAt time.Time) (bool, error) {
+func (m arrivalMemoryWatchlist) AddPromotedWatchlistEntry(_ context.Context, _, mediaItemID string, addedAt time.Time, _ string) (bool, error) {
 	if _, ok := m[mediaItemID]; ok {
 		return false, nil
 	}
@@ -28,7 +28,7 @@ func (m memoryWatchlist) AddToWatchlistAt(_ context.Context, _, mediaItemID stri
 	return true, nil
 }
 
-func (m memoryWatchlist) GetWatchlistEntry(_ context.Context, profileID, mediaItemID string) (*userstore.WatchlistEntry, error) {
+func (m arrivalMemoryWatchlist) GetWatchlistEntry(_ context.Context, profileID, mediaItemID string) (*userstore.WatchlistEntry, error) {
 	at, ok := m[mediaItemID]
 	if !ok {
 		return nil, nil
@@ -36,7 +36,7 @@ func (m memoryWatchlist) GetWatchlistEntry(_ context.Context, profileID, mediaIt
 	return &userstore.WatchlistEntry{ProfileID: profileID, MediaItemID: mediaItemID, AddedAt: at.UTC().Format(time.RFC3339Nano)}, nil
 }
 
-func (m memoryWatchlist) ListWatchlistByMediaItems(_ context.Context, _ string, ids []string) (map[string]bool, error) {
+func (m arrivalMemoryWatchlist) ListWatchlistByMediaItems(_ context.Context, _ string, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, id := range ids {
 		_, out[id] = m[id]
@@ -74,7 +74,7 @@ func TestArrivalFindsAnEntryPromotedOutsidePostgresDB(t *testing.T) {
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, user) })
 	profile := "p-" + sfx
 
-	library := memoryWatchlist{}
+	library := arrivalMemoryWatchlist{}
 	titles := NewTitles(pool, catalog.NewItemRepository(pool), nil, nil, nil)
 	titles.storeFor = func(context.Context, int) (promotionStore, error) { return library, nil }
 	addedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)

@@ -322,7 +322,7 @@ export function AudioTrackMenu({
                     {descriptor.isDefault && <TrackBadge variant="outline">Default</TrackBadge>}
                   </span>
                   {descriptor.meta && (
-                    <span className="truncate text-[11px] leading-snug text-white/55">
+                    <span className="truncate text-[0.6875rem] leading-snug text-white/55">
                       {descriptor.meta}
                     </span>
                   )}

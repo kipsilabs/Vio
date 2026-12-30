@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/access"
@@ -87,6 +88,15 @@ type EventsHandler struct {
 	persistedScans activeScanLister
 	historyImports historyImportActiveLister
 	notifications  *notifications.System
+	// tvLineups is the projection the tv channel answers from; see
+	// events_tv.go.
+	tvLineups TVLineupSource
+	// tvTiming replaces defaultTVSocketTiming when set.
+	tvTiming *tvSocketTiming //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	// tvOwed counts the connections holding a TV cue they have not acted on.
+	// It is a probe for tests, which wait on it to tell a connection that has
+	// nothing more to send from one that is slow. The server never reads it.
+	tvOwed atomic.Int64 //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	// sessionRoles and sessionCheckInterval drive the v1 connection's
 	// periodic login-session check; see SetSessionRoles.
 	sessionRoles         sessionRoleChecker

@@ -66,7 +66,7 @@ function editorFor(etag = '"old"'): AdminUserEditor {
     user: { ...user, id: 7, last_active_at: undefined },
     etag,
     profileContext: captureAdminUserAuthority(),
-  } as AdminUserEditor;
+  } as unknown as AdminUserEditor;
 }
 
 function mount(props: Partial<Parameters<typeof AdminUserDeleteDialog>[0]> = {}) {

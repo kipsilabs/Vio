@@ -161,3 +161,29 @@ export async function loadAdminTranslations(tag: string): Promise<Messages> {
 export function loadAdminEnglishForTests(): Promise<void> {
   return loadAdminEnglish();
 }
+
+// --- Lazy-route extra text ----------------------------------------------------
+// This fork ships the app part in the main bundle (English) or its per-
+// language chunk, with no separate extra part: lazy routes' text is part of
+// the app catalog the provider already loads. These shims keep the upstream
+// lazy-route API (lazy.ts, itemDetailRoute) working on that model: asking
+// records the request and notifies subscribers; readiness is the format
+// module's call.
+
+let extraRequestCount = 0;
+const extraListeners = new Set<() => void>();
+
+export function requestExtraMessages({ retryNow = false }: { retryNow?: boolean } = {}): void {
+  void retryNow;
+  extraRequestCount += 1;
+  for (const listener of extraListeners) listener();
+}
+
+export function extraMessagesRequestVersion(): number {
+  return extraRequestCount;
+}
+
+export function subscribeExtraRequest(listener: () => void): () => void {
+  extraListeners.add(listener);
+  return () => extraListeners.delete(listener);
+}

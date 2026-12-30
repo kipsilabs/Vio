@@ -143,6 +143,9 @@ const (
 	proxyPreflightCacheTTL = 5 * time.Second
 )
 
+// GrantedDownloadDevicePrefix starts the device ID a connected app's download carries.
+const GrantedDownloadDevicePrefix = "silo-app-"
+
 // downloadRequest represents the JSON body for POST /downloads.
 type downloadRequest struct {
 	ContentID string `json:"content_id"`

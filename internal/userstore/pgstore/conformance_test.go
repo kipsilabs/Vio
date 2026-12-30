@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -34,17 +35,6 @@ func TestPostgresMarkWatchedBatch(t *testing.T) {
 			_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
 		})
 		return newStore(pool, userID)
-	})
-}
-
-// TestPostgresProgressHints runs the version hints sync conformance test
-// against the Postgres backend; the SQLite backend runs it in internal/userdb.
-// Skips unless SILO_TEST_DATABASE_URL is set.
-func TestPostgresProgressHints(t *testing.T) {
-	pool := testPool(t)
-	storetest.RunProgressHints(t, func(t *testing.T) userstore.UserStore {
-		// Deleting the user cascades to every user-scoped table.
-		return newStore(pool, seedTestUser(t, pool, "conf-progresshints"))
 	})
 }
 
@@ -101,65 +91,6 @@ func TestPostgresAtomicJellycompatProgress(t *testing.T) {
 		}
 	})
 	storetest.RunAtomicJellycompatProgress(t, newStore(pool, userID))
-}
-
-// TestPostgresJellycompatPlayedByDate runs the play-date listing conformance
-// test against the Postgres backend; the SQLite backend runs it in
-// internal/userdb. Skips unless SILO_TEST_DATABASE_URL is set.
-func TestPostgresJellycompatPlayedByDate(t *testing.T) {
-	pool := testPool(t)
-	ctx := context.Background()
-	userID := seedTestUser(t, pool, "conf-playedbydate")
-	t.Cleanup(func() {
-		for _, table := range []string{"user_watch_history", "user_history_hidden_items", "user_watch_progress", "user_profiles"} {
-			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID)
-		}
-	})
-	storetest.RunJellycompatPlayedByDate(t, newStore(pool, userID))
-}
-
-// TestPostgresPersonalListPage runs the keyset favorites/watchlist paging
-// and membership-change conformance tests against the Postgres backend.
-// Skips unless SILO_TEST_DATABASE_URL is set.
-func TestPostgresPersonalListPage(t *testing.T) {
-	pool := testPool(t)
-	ctx := context.Background()
-
-	newListStore := func(t *testing.T) userstore.UserStore {
-		userID := seedTestUser(t, pool, "conf-listpage")
-		t.Cleanup(func() {
-			_, _ = pool.Exec(ctx, `DELETE FROM user_favorites WHERE user_id = $1`, userID)
-			_, _ = pool.Exec(ctx, `DELETE FROM user_watchlist WHERE user_id = $1`, userID)
-			_, _ = pool.Exec(ctx, `DELETE FROM user_profiles WHERE user_id = $1`, userID)
-			_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
-		})
-		return newStore(pool, userID)
-	}
-	storetest.RunPersonalListPage(t, newListStore)
-	storetest.RunPersonalListMembership(t, newListStore)
-	storetest.RunNotInterested(t, newListStore)
-}
-
-// TestPostgresCompletedHistoryPage runs the completed-history keyset walk
-// against the Postgres backend, whose key must keep watched_at's sub-second
-// precision. Skips unless SILO_TEST_DATABASE_URL is set.
-func TestPostgresCompletedHistoryPage(t *testing.T) {
-	pool := testPool(t)
-	storetest.RunCompletedHistoryPage(t, func(t *testing.T) userstore.UserStore {
-		// Deleting the user cascades to every user-scoped table.
-		return newStore(pool, seedTestUser(t, pool, "conf-completedpage"))
-	})
-}
-
-// TestPostgresHistoryWitnessPrefersCompleted runs the same-second witness
-// tie against the Postgres backend, which compares plays by whole second.
-// Skips unless SILO_TEST_DATABASE_URL is set.
-func TestPostgresHistoryWitnessPrefersCompleted(t *testing.T) {
-	pool := testPool(t)
-	storetest.RunHistoryWitnessPrefersCompleted(t, func(t *testing.T) userstore.UserStore {
-		// Deleting the user cascades to every user-scoped table.
-		return newStore(pool, seedTestUser(t, pool, "conf-witnesscompleted"))
-	})
 }
 
 // TestPostgresProgressPage runs the progress keyset, completed-since and
@@ -251,7 +182,7 @@ func TestPostgresConcurrentSectionOverrideSaves(t *testing.T) {
 	errs := make(chan error, profiles)
 	for i := range profiles {
 		wg.Go(func() {
-			errs <- store.SaveSectionOverrides(ctx, fmt.Sprintf("p%d", i), "home", "", []userstore.SectionOverride{{SectionID: "default-recently-added", Hidden: true}})
+			errs <- store.SaveSectionOverrides(ctx, fmt.Sprintf("p%d", i), "home", "", nil, []userstore.SectionOverride{{SectionID: "default-recently-added", Hidden: true}})
 		})
 	}
 	wg.Wait()
@@ -267,6 +198,131 @@ func TestPostgresConcurrentSectionOverrideSaves(t *testing.T) {
 			t.Fatalf("profile p%d overrides = %d, %v; want its own one", i, len(got), err)
 		}
 	}
+
+	// One profile saving two disjoint lists at once keeps both rows: each
+	// save merges against what the other stored, under the same lock, not
+	// against a read taken before it.
+	var pair sync.WaitGroup
+	pairErrs := make(chan error, 2)
+	for _, id := range []string{"x", "y"} {
+		pair.Go(func() {
+			pairErrs <- store.SaveSectionOverrides(ctx, "pair", "home", "", []string{id}, []userstore.SectionOverride{{ID: id, SectionID: id, Hidden: true}})
+		})
+	}
+	pair.Wait()
+	close(pairErrs)
+	for err := range pairErrs {
+		if err != nil {
+			t.Fatalf("scoped SaveSectionOverrides: %v", err)
+		}
+	}
+	got, err := store.ListSectionOverrides(ctx, "pair", "home", "")
+	if err != nil {
+		t.Fatalf("ListSectionOverrides pair: %v", err)
+	}
+	ids := make([]string, 0, len(got))
+	for _, o := range got {
+		ids = append(ids, o.ID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"x", "y"}) {
+		t.Fatalf("pair overrides = %v, want [x y]: a concurrent scoped save dropped the other's row", ids)
+	}
+}
+
+func TestPostgresExpiryOrder(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunExpiryOrder(t, newStore(pool, seedTestUser(t, pool, "expiry-order")))
+}
+
+func TestPostgresStopOrder(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunStopOrder(t, newStore(pool, seedTestUser(t, pool, "stop-order")))
+}
+
+func TestPostgresFilePosition(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunFilePosition(t, newStore(pool, seedTestUser(t, pool, "file-position")))
+}
+
+func TestPostgresPlaybackReports(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunPlaybackReports(t, newStore(pool, seedTestUser(t, pool, "playback-reports")), func(t *testing.T, item string, updatedAt time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `UPDATE user_watch_progress SET resume_at = NULL, resume_session_id = NULL, updated_at = $1 WHERE media_item_id = $2`, updatedAt, item); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestPostgresProgressHints runs the version hints sync conformance test
+// against the Postgres backend; the SQLite backend runs it in internal/userdb.
+// Skips unless SILO_TEST_DATABASE_URL is set.
+func TestPostgresProgressHints(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunProgressHints(t, func(t *testing.T) userstore.UserStore {
+		// Deleting the user cascades to every user-scoped table.
+		return newStore(pool, seedTestUser(t, pool, "conf-progresshints"))
+	})
+}
+
+// TestPostgresJellycompatPlayedByDate runs the play-date listing conformance
+// test against the Postgres backend; the SQLite backend runs it in
+// internal/userdb. Skips unless SILO_TEST_DATABASE_URL is set.
+func TestPostgresJellycompatPlayedByDate(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	userID := seedTestUser(t, pool, "conf-playedbydate")
+	t.Cleanup(func() {
+		for _, table := range []string{"user_watch_history", "user_history_hidden_items", "user_watch_progress", "user_profiles"} {
+			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID)
+		}
+	})
+	storetest.RunJellycompatPlayedByDate(t, newStore(pool, userID))
+}
+
+// TestPostgresPersonalListPage runs the keyset favorites/watchlist paging
+// and membership-change conformance tests against the Postgres backend.
+// Skips unless SILO_TEST_DATABASE_URL is set.
+func TestPostgresPersonalListPage(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	newListStore := func(t *testing.T) userstore.UserStore {
+		userID := seedTestUser(t, pool, "conf-listpage")
+		t.Cleanup(func() {
+			_, _ = pool.Exec(ctx, `DELETE FROM user_favorites WHERE user_id = $1`, userID)
+			_, _ = pool.Exec(ctx, `DELETE FROM user_watchlist WHERE user_id = $1`, userID)
+			_, _ = pool.Exec(ctx, `DELETE FROM user_profiles WHERE user_id = $1`, userID)
+			_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+		})
+		return newStore(pool, userID)
+	}
+	storetest.RunPersonalListPage(t, newListStore)
+	storetest.RunPersonalListMembership(t, newListStore)
+	storetest.RunNotInterested(t, newListStore)
+}
+
+// TestPostgresCompletedHistoryPage runs the completed-history keyset walk
+// against the Postgres backend, whose key must keep watched_at's sub-second
+// precision. Skips unless SILO_TEST_DATABASE_URL is set.
+func TestPostgresCompletedHistoryPage(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunCompletedHistoryPage(t, func(t *testing.T) userstore.UserStore {
+		// Deleting the user cascades to every user-scoped table.
+		return newStore(pool, seedTestUser(t, pool, "conf-completedpage"))
+	})
+}
+
+// TestPostgresHistoryWitnessPrefersCompleted runs the same-second witness
+// tie against the Postgres backend, which compares plays by whole second.
+// Skips unless SILO_TEST_DATABASE_URL is set.
+func TestPostgresHistoryWitnessPrefersCompleted(t *testing.T) {
+	pool := testPool(t)
+	storetest.RunHistoryWitnessPrefersCompleted(t, func(t *testing.T) userstore.UserStore {
+		// Deleting the user cascades to every user-scoped table.
+		return newStore(pool, seedTestUser(t, pool, "conf-witnesscompleted"))
+	})
 }
 
 // Two profiles with legacy visibility rows on each other's collections can
@@ -421,9 +477,4 @@ func TestPostgresCollectionsHolding(t *testing.T) {
 	if slices.Contains(got, c.ID) {
 		t.Fatalf("collections holding title = %v, includes another account's %s", got, c.ID)
 	}
-}
-
-func TestPostgresExpiryOrder(t *testing.T) {
-	pool := testPool(t)
-	storetest.RunExpiryOrder(t, newStore(pool, seedTestUser(t, pool, "expiry-order")))
 }

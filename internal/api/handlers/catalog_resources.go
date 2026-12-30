@@ -12,6 +12,7 @@ import (
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/dialogue/companion"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/notifications"
@@ -20,7 +21,9 @@ import (
 
 // CatalogResourceHandler serves canonical catalog resource read routes.
 type CatalogResourceHandler struct {
+	DefaultEpisodeProvider   func([]catalog.EpisodeProvider) (string, error)
 	items                    *ItemsHandler
+	companionLines           *companion.Lines // nil while dialogue is off
 	FileResolver             FilePathResolver
 	VirtualResolver          VirtualMediaDetailedResolver
 	MarkVirtualFailed        func(ctx context.Context, fileID int, expectedFilePath string, observedFailedAt *time.Time) error
@@ -461,7 +464,7 @@ func (s detailViewerState) applyTo(detail *catalog.ItemDetail) {
 // needs a store whose state lives beside the catalog; batched is false
 // otherwise, and the caller reads one at a time.
 func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) (state detailViewerState, batched bool) {
-	store, profileID, ok := h.items.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.items.viewerUserStore(ctx, v)
 	if !ok || h.items.browseRepo == nil || h.items.browseRepo.Pool() == nil {
 		return state, false
 	}
@@ -520,7 +523,7 @@ func (h *CatalogResourceHandler) batchedViewerState(ctx context.Context, v ItemV
 }
 
 func (h *CatalogResourceHandler) enrichViewerState(ctx context.Context, v ItemViewer, detail *catalog.ItemDetail) {
-	store, profileID, ok := h.items.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.items.viewerUserStore(ctx, v)
 	if !ok || detail == nil {
 		return
 	}

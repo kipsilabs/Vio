@@ -290,13 +290,15 @@ export default function MatchItemDialog({
         <div className="overlay-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain pe-1">
           {/* Current item summary */}
           <div className="bg-muted/50 shrink-0 rounded-lg px-3 py-2 text-sm">
-            <span className="font-medium">{item.title}</span>
+            <span dir="auto" className="font-medium">
+              {item.title}
+            </span>
             {item.year ? (
               <span className="text-muted-foreground ms-2">
                 {t("web.item.dialog.yearInParens", { year: item.year })}
               </span>
             ) : null}
-            <Badge variant="secondary" className="ms-2 text-[10px]">
+            <Badge variant="secondary" className="ms-2 text-[0.625rem]">
               {item.type}
             </Badge>
           </div>
@@ -335,6 +337,10 @@ export default function MatchItemDialog({
                 <Label htmlFor="match-title">{t("web.item.dialog.fieldTitle")}</Label>
                 <Input
                   id="match-title"
+                  // The title reads in its own direction on the page's start side; the
+                  // translated placeholder keeps the page's direction.
+                  dir={title ? "auto" : undefined}
+                  className="align-with-page"
                   value={title}
                   onChange={editField(setTitle)}
                   placeholder={t("web.item.dialog.fieldTitle")}
@@ -502,7 +508,9 @@ export default function MatchItemDialog({
                           <div className="bg-muted h-24 w-16 shrink-0 rounded" />
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium">{displayTitle}</div>
+                          <div dir="auto" className="bidi-text truncate text-sm font-medium">
+                            {displayTitle}
+                          </div>
                           {matchedFallbackTitle ? (
                             <div className="text-muted-foreground truncate text-xs">
                               {t("web.item.match.nativeTitle", { title: candidate.title })}
@@ -530,19 +538,19 @@ export default function MatchItemDialog({
                           </div>
                           <div className="mt-1 flex min-w-0 flex-wrap gap-1">
                             {candidate.match_score !== undefined ? (
-                              <Badge variant="secondary" className="text-[10px] tabular-nums">
+                              <Badge variant="secondary" className="text-[0.625rem] tabular-nums">
                                 {t("web.item.match.score", {
                                   score: formatDecimal(candidate.match_score, 1),
                                 })}
                               </Badge>
                             ) : null}
                             {candidate.sources.map((source) => (
-                              <Badge key={source} variant="outline" className="text-[10px]">
+                              <Badge key={source} variant="outline" className="text-[0.625rem]">
                                 {source}
                               </Badge>
                             ))}
                             {candidate.sources.length > 1 && (
-                              <Badge variant="secondary" className="text-[10px]">
+                              <Badge variant="secondary" className="text-[0.625rem]">
                                 {t("web.item.match.sourcesAgree", {
                                   count: candidate.sources.length,
                                 })}
@@ -656,7 +664,7 @@ function FolderPathsList({ paths }: { paths: string[] }) {
       <div className="bg-background/70 rounded-lg border">
         {folderData.rootPath ? (
           <div className="border-b px-3 py-2">
-            <div className="text-muted-foreground mb-1 text-[11px] font-medium tracking-[0.08em] uppercase">
+            <div className="text-muted-foreground mb-1 text-[0.6875rem] font-medium tracking-[0.08em] uppercase">
               {t("web.item.match.rootPath")}
             </div>
             <div className="flex items-center gap-2">

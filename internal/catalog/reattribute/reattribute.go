@@ -231,6 +231,7 @@ var intentTables = []struct {
 	{"profile_title_allowances", "content_id", []string{colUserID, colProfileID}},
 	{"user_personal_collection_items", colMediaItemID, []string{colUserID, "collection_id", "sub_item_id"}},
 	{"library_collection_items", colMediaItemID, []string{"collection_id"}},
+	{"custom_overlay_items", "content_id", []string{"overlay_id"}},
 	{"user_home_item_dismissals", colMediaItemID, []string{colUserID, colProfileID, "surface"}},
 	{historyCutoffTable, colMediaItemID, []string{colUserID, colProfileID}},
 	{"user_audio_preferences", colSeriesID, []string{colUserID, colProfileID}},
@@ -270,6 +271,21 @@ func HasUserStateSQL(idExpr string) string {
 	return "(" + strings.Join(conditions, " OR ") + ")"
 }
 
+// MovePairs moves all episode-level user state for each pair on the caller's
+// transaction, for episodes merged within one series (an episode order
+// change finding two rows for one episode). Run covers moves between items.
+func MovePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair) (*Report, error) {
+	report := &Report{}
+	if len(pairs) == 0 {
+		return report, nil
+	}
+	if err := movePairs(ctx, tx, pairs, report); err != nil {
+		return nil, err
+	}
+	report.EpisodePairsMoved = len(pairs)
+	return report, nil
+}
+
 // movePairs moves ALL state rows for each (from,to) pair: the whole-item path
 // used for merges and for per-episode moves during series splits.
 func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (err error) {
@@ -289,6 +305,13 @@ func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (
 	}
 	report.PlaybackSessionLog += sessions
 
+	if _, err := tx.Exec(ctx, `
+		UPDATE playback_start_refusals r SET media_item_id = p.to_id
+		FROM `+pairsCTE+` WHERE r.media_item_id = p.from_id
+	`, fromIDs, toIDs); err != nil {
+		return fmt.Errorf("reattribute: playback_start_refusals pairs: %w", err)
+	}
+
 	tag, err := tx.Exec(ctx, `
 		UPDATE user_downloads t SET media_item_id = p.to_id
 		FROM `+pairsCTE+` WHERE t.media_item_id = p.from_id
@@ -298,17 +321,11 @@ func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (
 	}
 	report.Downloads += int(tag.RowsAffected())
 
-	// Managed offline downloads (downloads-v2): soft content_id + episode_id.
-	// PK is the download id, so plain remaps — both columns swept because
-	// episode pairs land in episode_id while item pairs land in content_id.
-	tag, err = tx.Exec(ctx, `
-		UPDATE downloads t SET content_id = p.to_id, updated_at = NOW()
-		FROM `+pairsCTE+` WHERE t.content_id = p.from_id
-	`, fromIDs, toIDs)
+	downloads, err := MoveDownloadTitles(ctx, tx, fromIDs, toIDs)
 	if err != nil {
-		return fmt.Errorf("reattribute: downloads content pairs: %w", err)
+		return err
 	}
-	report.Downloads += int(tag.RowsAffected())
+	report.Downloads += downloads
 	if _, err := tx.Exec(ctx, `
 		UPDATE downloads t SET episode_id = p.to_id, updated_at = NOW()
 		FROM `+pairsCTE+` WHERE t.episode_id = p.from_id
@@ -357,6 +374,54 @@ func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (
 		return err
 	}
 	return moveDroppedSyncPairs(ctx, tx, fromIDs, toIDs)
+}
+
+// MoveDownloadTitles moves downloads to the destination title. A device keeps
+// one entry per title: a finished copy wins, then a usable one, then the
+// destination's.
+//
+// A revoked entry never takes part. The app removes that copy only once it
+// sees the entry's ID as revoked, and an administrator did not revoke the
+// other copy. A revoked entry in the way therefore moves to its own ID as
+// content ID, which no title has. Its old content ID could be taken again: a
+// later rename onto it (see silo_rename_content_ids) deletes a colliding row.
+// Registry reads and confirmations need only the device and download IDs.
+func MoveDownloadTitles(ctx context.Context, tx pgx.Tx, fromIDs, toIDs []string) (int, error) {
+	// Lock both rows before choosing so a concurrent status change or
+	// revocation cannot change the winner before the move.
+	if _, err := tx.Exec(ctx, `
+		WITH conflicts AS (
+			SELECT src.status = 'revoked' OR dest.status = 'revoked' AS revoked, CASE
+				WHEN src.status = 'revoked' THEN src.id
+				WHEN dest.status = 'revoked' THEN dest.id
+				WHEN src.status = 'completed' AND dest.status <> 'completed' THEN dest.id
+				WHEN src.status NOT IN ('failed', 'cancelled') AND dest.status IN ('failed', 'cancelled') THEN dest.id
+				ELSE src.id
+			END AS yields_id
+			FROM downloads src
+			JOIN `+pairsCTE+` ON src.content_id = p.from_id
+			JOIN downloads dest ON dest.content_id = p.to_id
+			  AND dest.device_id = src.device_id
+			  AND dest.user_id = src.user_id AND dest.profile_id = src.profile_id
+			  AND COALESCE(dest.episode_id, '') = COALESCE(src.episode_id, '')
+			WHERE src.device_id IS NOT NULL
+			ORDER BY src.id FOR UPDATE OF src, dest
+		), removed AS (
+			DELETE FROM downloads d USING conflicts c WHERE d.id = c.yields_id AND NOT c.revoked
+		)
+		UPDATE downloads d SET content_id = d.id, updated_at = NOW()
+		FROM conflicts c WHERE d.id = c.yields_id AND c.revoked
+	`, fromIDs, toIDs); err != nil {
+		return 0, fmt.Errorf("reattribute: deduplicate managed downloads: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE downloads t SET content_id = p.to_id, updated_at = NOW()
+		FROM `+pairsCTE+` WHERE t.content_id = p.from_id
+	`, fromIDs, toIDs)
+	if err != nil {
+		return 0, fmt.Errorf("reattribute: downloads content pairs: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // moveDroppedSeriesPairs moves profile drops to the destination series. When
@@ -596,6 +661,13 @@ func moveFileSubset(ctx context.Context, tx pgx.Tx, opts Options, report *Report
 		return err
 	}
 	report.PlaybackSessionLog = sessions
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE playback_start_refusals SET media_item_id = $3
+		WHERE media_item_id = $1 AND media_file_id = ANY($2::bigint[])
+	`, opts.FromContentID, opts.MovedFileIDs, opts.ToContentID); err != nil {
+		return fmt.Errorf("reattribute: playback_start_refusals subset: %w", err)
+	}
 
 	// Downloads: exact (history rows and managed offline downloads).
 	tag, err := tx.Exec(ctx, `

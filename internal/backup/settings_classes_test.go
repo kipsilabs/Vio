@@ -1,12 +1,14 @@
 package backup
 
 import (
+	"bytes"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/ai/chatgpt"
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/branding"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
@@ -16,6 +18,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/secret"
 	"github.com/Silo-Server/silo-server/internal/serveridentity"
 	"github.com/Silo-Server/silo-server/internal/serversettings"
+	"github.com/Silo-Server/silo-server/internal/tv"
 )
 
 // settingRegistry is every server setting the server's registries name: the
@@ -26,6 +29,7 @@ func settingRegistry() []string {
 	keys = append(keys, slices.Collect(maps.Keys(serversettings.SensitiveSettingKeys))...)
 	keys = append(keys, branding.AssetSettingKeys()...)
 	keys = append(keys, slices.Collect(maps.Keys(ratelimit.DefaultSettings()))...)
+	keys = append(keys, slices.Collect(maps.Keys(tv.DefaultSettings().Stored()))...)
 	keys = append(keys, AccessSettingKeys()...)
 	for _, r := range settingRoutes {
 		keys = append(keys, r.keys()...)
@@ -101,6 +105,17 @@ func TestEverySwitchSettingIsDecided(t *testing.T) {
 	}
 }
 
+// TestSelectiveRestoreOffersAccessSettings: a selective restore skips a
+// setting no page of settingRulesByPage covers without listing it, so a new
+// access setting needs a page. Live TV is left to a full restore.
+func TestSelectiveRestoreOffersAccessSettings(t *testing.T) {
+	for key := range accessSettings {
+		if _, offered := RestorableSetting(key); !offered && !strings.HasPrefix(key, "tv.") {
+			t.Errorf("a selective restore drops %s: add it to a page of settingRulesByPage", key)
+		}
+	}
+}
+
 // TestEveryCredentialSettingIsDecided: every encrypted setting is either
 // one a full restore takes from the live server (outboundBundles), or one
 // of this server's own keys and storage, which a restore handles on its own
@@ -110,7 +125,7 @@ func TestEverySwitchSettingIsDecided(t *testing.T) {
 // every outbound setting is a classified one.
 func TestEveryCredentialSettingIsDecided(t *testing.T) {
 	own := func(key string) bool {
-		return key == settingJWTSecret || key == settingABSJWTSecret || key == "storage.transition.target" ||
+		return key == settingJWTSecret || key == settingABSJWTSecret || key == settingStreamSigningKeys || key == "storage.transition.target" ||
 			key == "notifications.web_push.vapid_keypair" || strings.HasPrefix(key, "s3.") || strings.HasPrefix(key, "redis.") ||
 			strings.HasPrefix(key, backupBucketSettingPrefix)
 	}
@@ -207,5 +222,36 @@ func TestOnlyAConnectionIsSupplied(t *testing.T) {
 		if got := suppliesConnection(tc.key, tc.value, tc.cipher); got != tc.want {
 			t.Errorf("%s: suppliesConnection = %t, want %t", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestRotatedStreamSigningKeysAreAFreshKeySet: a restore replaces the stream
+// signing keys with a set the server reads, built from the random bytes the
+// rotation hands every generator, so no backup's private key signs again.
+func TestRotatedStreamSigningKeysAreAFreshKeySet(t *testing.T) {
+	generate, rotated := rotatedSettings[settingStreamSigningKeys]
+	if !rotated || slices.Contains(restoredSecretSettings, settingStreamSigningKeys) {
+		t.Fatal("the stream signing keys are not a rotated setting")
+	}
+	if kind, ok := SettingKindOf(settingStreamSigningKeys); !ok || kind != SettingKindServerSpecific {
+		t.Fatalf("kind = %q, want server-specific: the auth. prefix would restore the backup's keys", kind)
+	}
+	if _, offered := RestorableSetting(settingStreamSigningKeys); offered {
+		t.Fatal("a selective restore offers the stream signing keys")
+	}
+	sets := map[string]bool{}
+	for _, fill := range []byte{1, 2} {
+		stored := generate(bytes.Repeat([]byte{fill}, 32))
+		keys, err := auth.ParseStreamSigningKeys(stored)
+		if err != nil {
+			t.Fatalf("the rotated value is not a key set: %v", err)
+		}
+		if _, _, ok := keys.Signing(); !ok || len(keys.Keys()) != 1 {
+			t.Fatalf("the rotated set has %d keys, want one that signs", len(keys.Keys()))
+		}
+		sets[stored] = true
+	}
+	if len(sets) != 2 {
+		t.Fatal("two rotations wrote the same key set")
 	}
 }

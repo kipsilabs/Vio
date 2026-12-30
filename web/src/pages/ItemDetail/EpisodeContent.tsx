@@ -5,6 +5,7 @@ import type { PlayerSubtitleTrackSignature, PrePlaySubtitleSelection } from "@/p
 import { useSeasonDetail, useSeasonEpisodes } from "@/hooks/queries/episodes";
 import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { useDeleteSubtitlePreference, useSetSubtitlePreference } from "@/hooks/queries/subtitles";
+import { useT } from "@/i18n";
 import { usePrePlayAudioSelection } from "./usePrePlayTrackSelection";
 import { useAmbientColor } from "@/hooks/useAmbientColor";
 import { useEpisodeSpoilerPrefs } from "@/hooks/useEpisodeSpoilerPrefs";
@@ -103,6 +104,7 @@ export default function EpisodeContent({
    */
   onSelectedFileIdChange?: (fileId: number | null) => void;
 }) {
+  const t = useT();
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
@@ -386,7 +388,7 @@ export default function EpisodeContent({
     (item.versions?.length ?? 0) > 0 ||
     (item.playback_variants?.length ?? 0) > 0 ||
     Boolean(item.play_content_id);
-  const primaryAction = resolveLeafPrimaryAction(item, "Play Episode");
+  const primaryAction = resolveLeafPrimaryAction(item, t("web.detail.actions.playEpisode"));
   const watchTogether = useDetailWatchTogether({
     item,
     target:
@@ -394,6 +396,7 @@ export default function EpisodeContent({
         ? {
             content_id: item.content_id,
             title: item.title,
+            episode_number: item.episode_number,
             subtitle:
               item.season_number != null && item.episode_number != null
                 ? `S${item.season_number} E${item.episode_number}`

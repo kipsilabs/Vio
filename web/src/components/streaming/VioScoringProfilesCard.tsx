@@ -214,7 +214,7 @@ export function VioScoringProfilesCard({
               </h3>
               <Badge
                 variant={enableProfiles ? "default" : "outline"}
-                className="text-[10px] font-semibold"
+                className="text-[0.625rem] font-semibold"
               >
                 {enableProfiles ? "Active" : "Disabled"}
               </Badge>
@@ -373,7 +373,7 @@ export function VioScoringProfilesCard({
                 {/* Table */}
                 <div className="border-border/70 overflow-x-auto rounded-xl border">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-muted/60 text-muted-foreground border-b text-[11px] font-semibold tracking-wider uppercase">
+                    <thead className="bg-muted/60 text-muted-foreground border-b text-[0.6875rem] font-semibold tracking-wider uppercase">
                       <tr>
                         <th className="w-12 px-3 py-2.5 text-center">Active</th>
                         <th className="min-w-40 px-3 py-2.5">Custom Format Tag</th>
@@ -412,13 +412,13 @@ export function VioScoringProfilesCard({
                               </td>
                               <td className="px-3 py-2">
                                 <div className="font-semibold">{format.name}</div>
-                                <div className="text-muted-foreground max-w-xs truncate font-mono text-[10px]">
+                                <div className="text-muted-foreground max-w-xs truncate font-mono text-[0.625rem]">
                                   {format.pattern}
                                 </div>
                               </td>
                               <td className="px-3 py-2">
                                 <span
-                                  className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase ${
+                                  className={`inline-flex rounded-md border px-2 py-0.5 text-[0.625rem] font-semibold tracking-wider uppercase ${
                                     CATEGORY_COLORS[format.category] || CATEGORY_COLORS.custom
                                   }`}
                                 >
@@ -429,7 +429,7 @@ export function VioScoringProfilesCard({
                                 {isDiscard ? (
                                   <Badge
                                     variant="destructive"
-                                    className="text-[10px] font-semibold"
+                                    className="text-[0.625rem] font-semibold"
                                   >
                                     🚫 Discard
                                   </Badge>
@@ -442,7 +442,7 @@ export function VioScoringProfilesCard({
                                           ? "secondary"
                                           : "outline"
                                     }
-                                    className={`font-mono text-[11px] font-semibold ${
+                                    className={`font-mono text-[0.6875rem] font-semibold ${
                                       format.score > 0
                                         ? "bg-green-600/15 text-green-700 hover:bg-green-600/20 dark:text-green-300"
                                         : format.score < 0
@@ -467,7 +467,7 @@ export function VioScoringProfilesCard({
                                     }
                                     className="w-36"
                                   />
-                                  <span className="text-muted-foreground font-mono text-[10px]">
+                                  <span className="text-muted-foreground font-mono text-[0.625rem]">
                                     {format.score}
                                   </span>
                                 </div>
@@ -649,7 +649,7 @@ export function VioScoringProfilesCard({
             ) : (
               <div className="border-border/70 overflow-hidden rounded-xl border">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-muted/60 text-muted-foreground border-b text-[11px] font-semibold tracking-wider uppercase">
+                  <thead className="bg-muted/60 text-muted-foreground border-b text-[0.6875rem] font-semibold tracking-wider uppercase">
                     <tr>
                       <th className="w-16 px-3 py-2.5 text-center">Rank</th>
                       <th className="min-w-36 px-3 py-2.5">Profile Label</th>
@@ -669,25 +669,25 @@ export function VioScoringProfilesCard({
                         </td>
                         <td className="px-3 py-2.5 font-semibold">{p.label}</td>
                         <td className="px-3 py-2.5">
-                          <Badge variant="secondary" className="font-mono text-[11px]">
+                          <Badge variant="secondary" className="font-mono text-[0.6875rem]">
                             {p.resolution || "any"}
                           </Badge>
                         </td>
                         <td className="px-3 py-2.5">
                           {p.hdr ? (
-                            <Badge variant="default" className="text-[10px] uppercase">
+                            <Badge variant="default" className="text-[0.625rem] uppercase">
                               {p.hdr}
                             </Badge>
                           ) : p.exclude_hdr ? (
-                            <Badge variant="destructive" className="text-[10px]">
+                            <Badge variant="destructive" className="text-[0.625rem]">
                               No {p.exclude_hdr}
                             </Badge>
                           ) : (
-                            <span className="text-muted-foreground text-[11px]">Any</span>
+                            <span className="text-muted-foreground text-[0.6875rem]">Any</span>
                           )}
                         </td>
                         <td className="px-3 py-2.5">
-                          <div className="text-muted-foreground space-y-0.5 font-mono text-[10px]">
+                          <div className="text-muted-foreground space-y-0.5 font-mono text-[0.625rem]">
                             {p.codec_video && <div>Video: {p.codec_video}</div>}
                             {p.codec_audio && <div>Audio: {p.codec_audio}</div>}
                             {p.audio_channels && <div>Channels: {p.audio_channels}</div>}
@@ -724,7 +724,7 @@ export function VioScoringProfilesCard({
                               )}
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-1">
-                            <span className="text-muted-foreground text-[10px] font-semibold tracking-wider uppercase">
+                            <span className="text-muted-foreground text-[0.625rem] font-semibold tracking-wider uppercase">
                               Sort
                             </span>
                             <SortCriteriaSummary criteria={p.sort} />

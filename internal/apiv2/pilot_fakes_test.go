@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +37,19 @@ type fakeAccounts struct {
 	err             error
 	// signOuts records each accepted ChangePassword's signOutOtherSessions.
 	signOuts *[]bool
+	// noPassword is the capability's account-state answer for adding a
+	// password (AddPasswordAccount).
+	noPassword bool
+	addErr     error
+	added      *[]auth.ActingProfile
+}
+
+// AddPassword records the checked profile it was handed and answers addErr.
+func (f fakeAccounts) AddPassword(_ context.Context, _ *auth.Claims, acting auth.ActingProfile, _ string) error {
+	if f.added != nil {
+		*f.added = append(*f.added, acting)
+	}
+	return f.addErr
 }
 
 func (f fakeAccounts) NeedsSetup(context.Context) (bool, error) { return f.needsSetup, f.err }
@@ -80,7 +95,7 @@ func (f fakeAccounts) AccountPasswordCapability(_ context.Context, claims *auth.
 	return handlers.AccountPasswordCapabilityView{
 		Configured: true, ChangePassword: passwordChangeAllowed(claims, profileID) && f.users[claims.UserID].Username != "off",
 		RequiresCurrentPassword: true, MinimumPasswordLength: auth.MinimumPasswordLength, MaximumPasswordBytes: auth.MaximumPasswordBytes,
-		SignOutOtherSessions: true,
+		SignOutOtherSessions: true, AddPasswordAccount: f.noPassword,
 	}, nil
 }
 
@@ -352,7 +367,8 @@ func (f *fakeProfiles) UploadAvatar(_ context.Context, up handlers.ProfileAvatar
 	return view, nil
 }
 
-func (f *fakeProfiles) DeleteAvatar(_ context.Context, _ int, profileID string) (handlers.ProfileView, error) {
+func (f *fakeProfiles) DeleteAvatar(_ context.Context, cmd handlers.ProfileAvatarDeleteCommand) (handlers.ProfileView, error) {
+	profileID := cmd.ProfileID
 	f.lastAvatarDelete = profileID
 	if f.err != nil {
 		return handlers.ProfileView{}, f.err
@@ -1024,6 +1040,7 @@ func fixtureSectionOverrides() []userstore.SectionOverride {
 // seam does (*handlers.APIError with the v1 status and code).
 type fakeDevices struct {
 	configured bool
+	manageErr  error
 	// requests maps a device, browser, or user code to its request.
 	requests map[string]*fakeDeviceRequest
 	err      error
@@ -1042,6 +1059,9 @@ type fakeDeviceRequest struct {
 	// binding is the session binding it was started with; a poll must then
 	// carry fakeBindingSecret.
 	binding string
+	// locked marks a pre-approved request whose device code has spent its
+	// wrong-secret budget.
+	locked bool
 }
 
 // fakeBindingSecret is the binding secret of fakeBinding: 32 zero bytes, and
@@ -1071,6 +1091,51 @@ func (f fakeDevices) StartDeviceLogin(_ context.Context, in auth.DeviceLoginStar
 		DeviceName: in.DeviceName, DevicePlatform: in.DevicePlatform, ClientPurpose: purpose, Temporary: in.Temporary,
 	}, nil
 }
+
+// fakePreapprovalChangedName is a device name the fake refuses as approved
+// by a main profile that changed, once the route handed it that profile.
+const fakePreapprovalChangedName = "Changed profile TV"
+
+func (f fakeDevices) SessionMayManageKeys(context.Context, *auth.Claims) error { return f.manageErr }
+
+// ActsAsVerifiedMainProfile runs the real main-profile rule over the fake
+// households.
+func (f fakeDevices) ActsAsVerifiedMainProfile(ctx context.Context, userID int, profileID string, verify func(*userstore.Profile) error) (bool, auth.ActingProfile, error) {
+	rule := handlers.NewAuthHandler(nil, nil, nil)
+	rule.SetHouseholdStores(fakeHouseholds{}, false)
+	return rule.ActsAsVerifiedMainProfile(ctx, userID, profileID, verify)
+}
+
+func (f fakeDevices) PreapproveDeviceLogin(_ context.Context, in auth.DevicePreapprovalInput, _ int) (*auth.DevicePreapprovalResult, error) {
+	if in.DeviceName == fakePreapprovalChangedName {
+		return nil, auth.ErrActingProfileChanged
+	}
+	if in.DeviceName == fakePreapprovalLimitName {
+		return nil, &handlers.APIError{Status: 409, Code: "preapproval_limit", Message: "This account already has the most waiting sign-ins approved in advance; revoke one first"}
+	}
+	return &auth.DevicePreapprovalResult{ID: fakePreapprovalID, DeviceCode: "dev-preapproved", ExpiresAt: fixedTime().Add(auth.DevicePreapprovalTTL)}, nil
+}
+
+func (f fakeDevices) ListDevicePreapprovals(context.Context, int) ([]auth.DevicePreapproval, error) {
+	return []auth.DevicePreapproval{{ID: fakePreapprovalID, Binding: fakeBinding, DeviceName: "Living room TV", DevicePlatform: "tvos", CreatedAt: fixedTime(), ExpiresAt: fixedTime().Add(auth.DevicePreapprovalTTL)}}, nil
+}
+
+func (f fakeDevices) RevokeDevicePreapproval(_ context.Context, _ int, id string) error {
+	if id != fakePreapprovalID {
+		return &handlers.APIError{Status: 404, Code: "not_found", Message: "Device login request not found"}
+	}
+	return nil
+}
+
+func (f fakeDevices) AdminListDevicePreapprovals(ctx context.Context, userID int) ([]auth.DevicePreapproval, error) {
+	return f.ListDevicePreapprovals(ctx, userID)
+}
+
+func (f fakeDevices) AdminRevokeDevicePreapproval(ctx context.Context, userID int, id string) error {
+	panic("unused")
+}
+
+// fixtureDevices is the device-pairing fake every device test starts from.
 
 func (f fakeDevices) find(in auth.DeviceLoginLookupInput) (*fakeDeviceRequest, error) {
 	if f.err != nil {
@@ -1112,6 +1177,11 @@ func (f fakeDevices) PollDeviceLogin(_ context.Context, deviceCode, bindingSecre
 		return nil, &handlers.APIError{Status: 404, Code: "not_found", Message: "Device login request not found"}
 	}
 	if r.binding != "" && bindingSecret != fakeBindingSecret {
+		// As the service does: the budget answers a wrong secret only, and
+		// never refuses the right one.
+		if r.locked {
+			return nil, &handlers.APIError{Status: 429, Code: "rate_limited", Message: "Too many wrong binding secrets for this sign-in. Try again later.", RetryAfter: 900}
+		}
 		return nil, &handlers.APIError{Status: 403, Code: handlers.DeviceBindingMismatchCode, Message: "The binding secret does not match the binding this request was started with"}
 	}
 	view := &handlers.DeviceLoginPollView{Status: r.Status, PollAfter: 5, Opened: r.opened && r.Status == auth.DeviceLoginStatusPending}
@@ -1209,6 +1279,7 @@ func fixtureDevices() fakeDevices {
 		"dev-canceled": canceled, "br-canceled": canceled,
 		"dev-approved": approved,
 		"dev-bound":    bound,
+		"dev-locked":   {Status: auth.DeviceLoginStatusApproved, Purpose: auth.DeviceLoginPurposeLogin, ExpiresAt: exp, approvedBy: 1, binding: fakeBinding, locked: true},
 		"1357-2468":    bound,
 		"dev-handoff":  handoff,
 		"br-remote":    remotePending,
@@ -1221,6 +1292,14 @@ func fixtureDevices() fakeDevices {
 
 // fakeSessionService stands in for the login-session seam on
 // *handlers.AuthHandler.
+var fixtureAccountCreatedAt = time.Date(2025, 3, 14, 9, 26, 53, 589793000, time.UTC)
+
+func requireProblemResponse(t *testing.T, rec *httptest.ResponseRecorder, want ProblemType) *httptest.ResponseRecorder {
+	t.Helper()
+	requireProblem(t, rec, want)
+	return rec
+}
+
 type fakeSessionService struct {
 	// sessions overrides the default live-session set; pageCalls records
 	// every ListSessionsPage query.
@@ -1372,6 +1451,20 @@ func (f *fakeSessionService) liveSessions(userID int) []*models.AuthSession {
 // ListSessionsPage applies the keyset the way SessionRepository.ListByUserPage
 // does: rows strictly after (created_at, id) in descending order, limit rows,
 // and has_more when one more follows.
+func (f *fakeSessionService) ListSessionsPageByID(_ context.Context, userID int, afterID string, limit int) ([]*models.AuthSession, bool, error) {
+	var out []*models.AuthSession
+	for _, s := range f.liveSessions(userID) {
+		if afterID == "" || s.ID > afterID {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b *models.AuthSession) int { return strings.Compare(a.ID, b.ID) })
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+	return out, false, nil
+}
+
 func (f *fakeSessionService) ListSessionsPage(_ context.Context, userID int, after *auth.SessionKey, limit int) ([]*models.AuthSession, bool, error) {
 	f.pageCalls = append(f.pageCalls, sessionPageQuery{After: after, Limit: limit})
 	if f.err != nil {
@@ -1390,12 +1483,29 @@ func (f *fakeSessionService) ListSessionsPage(_ context.Context, userID int, aft
 	return page, false, nil
 }
 
-func (f *fakeSessionService) RevokeSession(_ context.Context, sessionID string, _ int) error {
+func (f *fakeSessionService) SessionLimitedToItself(context.Context, string) (bool, error) {
+	return false, f.err
+}
+
+func (f *fakeSessionService) RevokeSession(ctx context.Context, sessionID string, userID int) error {
+	return f.RevokeSessionChecked(ctx, sessionID, userID, nil)
+}
+
+// fakeSessionOwners are the sessions RevokeSessionChecked knows: s1 and s9
+// are account 1's (memberToken is s1), s2 is account 2's.
+var fakeSessionOwners = map[string]int{"s1": 1, "s9": 1, "s2": 2}
+
+func (f *fakeSessionService) RevokeSessionChecked(_ context.Context, sessionID string, userID int, check func(*models.AuthSession) error) error {
 	if f.err != nil {
 		return f.err
 	}
-	if sessionID != "s1" && sessionID != "s9" {
+	if owner, ok := fakeSessionOwners[sessionID]; !ok || owner != userID {
 		return &handlers.APIError{Status: 404, Code: "not_found", Message: "Session not found"}
+	}
+	if check != nil {
+		if err := check(&models.AuthSession{ID: sessionID, UserID: userID}); err != nil {
+			return &handlers.APIError{Status: 500, Code: "internal_error", Message: "An unexpected error occurred"}
+		}
 	}
 	f.revoked = append(f.revoked, sessionID)
 	return nil
@@ -1413,6 +1523,10 @@ func (f *fakeSessionService) SetupInitialUser(_ context.Context, in handlers.Reg
 }
 
 func (f *fakeSessionService) SignupEnabled(context.Context) (bool, error) { return f.signupOn, f.err }
+
+func (f *fakeSessionService) PasswordPolicy(context.Context) (auth.PasswordPolicy, error) {
+	return auth.DefaultPasswordPolicy(), nil
+}
 
 func (f *fakeSessionService) Signup(_ context.Context, in handlers.RegistrationInput) (handlers.TokenPairView, error) {
 	if f.err != nil {

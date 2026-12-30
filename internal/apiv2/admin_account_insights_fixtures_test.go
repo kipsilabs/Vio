@@ -37,6 +37,10 @@ func fixtureAdminUserDevices() []handlers.AdminUserDeviceView {
 	}
 }
 
+func (f *fakeAdminAccountDevices) ReadAdminPeerNames(_ context.Context, userIDs []int) (map[int]handlers.AdminAccountPeerNames, error) {
+	return map[int]handlers.AdminAccountPeerNames{}, nil
+}
+
 func (f *fakeAdminAccountDevices) ReadAdminUserDevices(_ context.Context, user int) ([]handlers.AdminUserDeviceView, error) {
 	f.calls++
 	f.user = user

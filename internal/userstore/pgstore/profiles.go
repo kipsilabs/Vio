@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -26,11 +26,11 @@ func scanProfile(scanner interface {
 	var createdAt, updatedAt time.Time
 	err := scanner.Scan(append([]any{
 		&p.ID, &p.Name, &p.Avatar, &p.PINHash, &p.IsChild, &p.IsPrimary, &p.MaxContentRating, &p.MaxAdvisoryAge,
-		&p.RequireAdvisoryAge, &p.RequestsBlocked,
+		&p.RequireAdvisoryAge, &p.RequestsBlocked, &p.ExcludedTags,
 		&p.QualityPreference, &p.Language, &p.PreferredMetadataLanguage, &p.SubtitleLanguage, &p.SubtitleMode,
 		&p.AutoSkipIntro, &p.AutoSkipCredits, &p.AutoSkipRecap, &p.AutoPlayNextPreview,
 		&p.LibraryRestrictionsEnabled,
-		&p.ShowForcedSubtitles, &p.MaxPlaybackQuality, &p.PINRevision, &createdAt, &updatedAt,
+		&p.ShowForcedSubtitles, &p.MaxPlaybackQuality, &p.PINRevision, &p.SyncID, &p.AvatarSourceSHA256, &createdAt, &updatedAt,
 	}, extra...)...)
 	if err != nil {
 		return nil, err
@@ -79,17 +79,21 @@ func createProfile(
 		p.IsPrimary = false
 	}
 
+	excludedTags := p.ExcludedTags
+	if excludedTags == nil {
+		excludedTags = []string{}
+	}
 	_, err := exec.Exec(ctx, `
 		INSERT INTO user_profiles (
 			id, user_id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, max_advisory_age,
-			require_advisory_age, requests_blocked,
+			require_advisory_age, requests_blocked, excluded_tags,
 			quality_preference, language, preferred_metadata_language, subtitle_language, subtitle_mode,
 			auto_skip_intro, auto_skip_credits, auto_skip_recap, auto_play_next_preview,
 			library_restrictions_enabled,
 			show_forced_subtitles, max_playback_quality, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9::smallint, 0), $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9::smallint, 0), $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
 		p.ID, userID, p.Name, p.Avatar, p.PINHash, p.IsChild, p.IsPrimary, p.MaxContentRating, p.MaxAdvisoryAge,
-		p.RequireAdvisoryAge, p.RequestsBlocked,
+		p.RequireAdvisoryAge, p.RequestsBlocked, excludedTags,
 		p.QualityPreference, p.Language, p.PreferredMetadataLanguage, p.SubtitleLanguage, p.SubtitleMode,
 		p.AutoSkipIntro, p.AutoSkipCredits, p.AutoSkipRecap, p.AutoPlayNextPreview,
 		p.LibraryRestrictionsEnabled,
@@ -131,10 +135,11 @@ func QueueProfile(batch *pgx.Batch, userID int, id string) func(pgx.BatchResults
 // ascending id order, so a profile costs one statement.
 var profileByIDQuery = `
 	SELECT id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, COALESCE(max_advisory_age, 0),
-	       require_advisory_age, requests_blocked,
+	       require_advisory_age, requests_blocked, excluded_tags,
 	       quality_preference, language, preferred_metadata_language, subtitle_language, subtitle_mode,
 	       auto_skip_intro, auto_skip_credits, auto_skip_recap, auto_play_next_preview, library_restrictions_enabled,
-	       show_forced_subtitles, max_playback_quality, pin_revision, created_at, updated_at,
+	       show_forced_subtitles, max_playback_quality, pin_revision,
+	       COALESCE(sync_id::text, ''), COALESCE(avatar_source_sha256, ''), created_at, updated_at,
 	       ARRAY(
 	           SELECT library_id FROM user_profile_allowed_libraries l
 	           WHERE l.user_id = user_profiles.user_id AND l.profile_id = user_profiles.id
@@ -267,10 +272,11 @@ func profileFromRow(row pgx.Row, id string) (*userstore.Profile, error) {
 func (s *PostgresUserStore) ListProfiles(ctx context.Context) ([]userstore.Profile, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, COALESCE(max_advisory_age, 0),
-		       require_advisory_age, requests_blocked,
+		       require_advisory_age, requests_blocked, excluded_tags,
 		       quality_preference, language, preferred_metadata_language, subtitle_language, subtitle_mode,
 		       auto_skip_intro, auto_skip_credits, auto_skip_recap, auto_play_next_preview, library_restrictions_enabled,
-		       show_forced_subtitles, max_playback_quality, pin_revision, created_at, updated_at
+		       show_forced_subtitles, max_playback_quality, pin_revision,
+	       COALESCE(sync_id::text, ''), COALESCE(avatar_source_sha256, ''), created_at, updated_at
 		FROM user_profiles WHERE user_id = $1 ORDER BY created_at ASC`, s.userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing profiles: %w", err)
@@ -294,8 +300,23 @@ func (s *PostgresUserStore) ListProfiles(ctx context.Context) ([]userstore.Profi
 	return profiles, nil
 }
 
+// UpdateProfile writes one profile in a transaction of its own, so its
+// UPDATE, its library rows, the account's access revision and the edit it
+// records commit together. It locks the profile row, then the account row
+// (for an access field), then edit rows.
+//
+// It first takes the account's preference-settings lock, as every other
+// profile writer and an account deletion do. The deletion then runs wholly
+// before or after it: never between a write and the edit it records, and
+// never holding the account row while this transaction holds the profile
+// row and waits for the account row (an access field's revision bump).
 func (s *PostgresUserStore) UpdateProfile(ctx context.Context, id string, u userstore.UpdateProfileInput) error {
-	return updateProfile(ctx, s.pool, s.userID, id, u)
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := lockPreferenceSettings(ctx, tx, s.userID); err != nil {
+			return err
+		}
+		return updateProfile(ctx, tx, s.userID, id, u)
+	})
 }
 
 func updateProfile(
@@ -314,6 +335,7 @@ func updateProfile(
 		u.MaxAdvisoryAge != nil ||
 		u.RequireAdvisoryAge != nil ||
 		u.RequestsBlocked != nil ||
+		u.ExcludedTags != nil ||
 		u.LibraryRestrictionsEnabled != nil ||
 		u.AllowedLibraryIDs != nil ||
 		u.MaxPlaybackQuality != nil
@@ -358,6 +380,9 @@ func updateProfile(
 	if u.RequestsBlocked != nil {
 		addArg("requests_blocked", *u.RequestsBlocked)
 	}
+	if u.ExcludedTags != nil {
+		addArg("excluded_tags", *u.ExcludedTags)
+	}
 	if u.QualityPreference != nil {
 		addArg("quality_preference", *u.QualityPreference)
 	}
@@ -399,12 +424,20 @@ func updateProfile(
 		return nil
 	}
 
-	var exists bool
-	if err := exec.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_profiles WHERE user_id = $1 AND id = $2)", userID, id).Scan(&exists); err != nil {
-		return fmt.Errorf("checking profile %s existence: %w", id, err)
+	// An edit to a profile from a set is recorded by comparing the fields
+	// a set carries before and after, under the row lock the UPDATE takes.
+	before, err := readRecordedFields(ctx, exec, userID, id, u)
+	if err != nil {
+		return err
 	}
-	if !exists {
-		return fmt.Errorf("profile %s not found", id)
+	if before == nil {
+		var exists bool
+		if err := exec.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_profiles WHERE user_id = $1 AND id = $2)", userID, id).Scan(&exists); err != nil {
+			return fmt.Errorf("checking profile %s existence: %w", id, err)
+		}
+		if !exists {
+			return fmt.Errorf("profile %s not found", id)
+		}
 	}
 
 	if len(setClauses) > 0 {
@@ -433,6 +466,9 @@ func updateProfile(
 			return fmt.Errorf("bumping access policy revision for user %d: %w", userID, err)
 		}
 	}
+	if before != nil {
+		return profileedits.RecordFields(ctx, exec, userID, id, before.changedFields(u))
+	}
 	return nil
 }
 
@@ -449,6 +485,9 @@ var profileCascadeTables = []string{
 	"user_watch_history",
 	"user_history_hidden_items",
 	"user_history_removed_files",
+	"watch_together_history",
+	"watch_together_dismissals",
+	"watch_party_host_options",
 	"user_home_item_dismissals",
 	"user_collection_sort_preferences",
 	"user_personal_collection_profiles",
@@ -514,10 +553,8 @@ var _ userstore.AuditedProfileDeleter = (*PostgresUserStore)(nil)
 // DeleteProfileAudited is DeleteProfile with audit run in the delete's
 // transaction before it commits; a nil audit records nothing. The profile row
 // is locked before it is read, so audit sees the image that was deleted.
-//
-//nolint:funlen // The audited delete keeps its checks in one transaction.
 func (s *PostgresUserStore) DeleteProfileAudited(ctx context.Context, id string, audit func(tx pgx.Tx, deleted *userstore.Profile) error) ([]string, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction for profile delete: %w", err)
 	}
@@ -530,11 +567,11 @@ func (s *PostgresUserStore) DeleteProfileAudited(ctx context.Context, id string,
 	}
 
 	// Deleting the account locks it before its cascade reaches the profile
-	// and its collections, so the audit row's account keys come first.
-	if audit != nil {
-		if err := auditmutation.LockActors(ctx, tx); err != nil {
-			return nil, err
-		}
+	// and its collections, so the audit row's account keys come first, with
+	// the account row that deleteProfileRowsTx's identity lock needs before
+	// it (lockAccountForProfileDelete).
+	if err := lockAccountForProfileDelete(ctx, tx, s.userID, audit != nil); err != nil {
+		return nil, err
 	}
 
 	// Lock every collection whose revision the deletes below advance, in id
@@ -560,75 +597,14 @@ func (s *PostgresUserStore) DeleteProfileAudited(ctx context.Context, id string,
 		}
 	}
 
-	// Preferences belong to viewers, not creators, so remove every override
-	// for collections owned by the profile before those collections disappear.
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM user_collection_sort_preferences
-		WHERE user_id = $1 AND collection_kind = 'user' AND collection_id IN (
-			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
-		)`, s.userID, id); err != nil {
-		return nil, fmt.Errorf("deleting collection sort preferences for profile %s: %w", id, err)
-	}
-
-	_, err = tx.Exec(ctx, `
-		DELETE FROM user_personal_collection_items
-		WHERE user_id = $1 AND collection_id IN (
-			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
-		)`, s.userID, id)
+	collectionIDs, gone, err := deleteProfileRowsTx(ctx, tx, s.userID, id)
 	if err != nil {
-		return nil, fmt.Errorf("deleting collection items for profile %s: %w", id, err)
-	}
-
-	// Visibility rows of the profile's own collections go with them, as
-	// their items do.
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM user_personal_collection_profiles
-		WHERE user_id = $1 AND collection_id IN (
-			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
-		)`, s.userID, id); err != nil {
-		return nil, fmt.Errorf("deleting collection visibility for profile %s: %w", id, err)
-	}
-
-	// Jellyfin display preferences carry the profile in their key.
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM jellycompat_displayprefs WHERE user_id = $1 AND left(prefs_id, length($2)) = $2`,
-		s.userID, userstore.ProfileDisplayPrefsPrefix(id)); err != nil {
-		return nil, fmt.Errorf("deleting display preferences for profile %s: %w", id, err)
-	}
-	// Jellyfin-compatible sessions signed in as the profile end with it. Every
-	// lookup reads the stored row, so deleting it ends them on all replicas.
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM jellycompat_sessions WHERE streamapp_user_id = $1 AND profile_id = $2`,
-		s.userID, id); err != nil {
-		return nil, fmt.Errorf("deleting Jellyfin sessions for profile %s: %w", id, err)
-	}
-	if err := deleteProfileSectionOverrides(ctx, tx, s.userID, id); err != nil {
 		return nil, err
 	}
-
-	// The profile's own collections, returned so the caller can remove their
-	// artwork once this commits.
-	rows, err := tx.Query(ctx, "DELETE FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2 RETURNING id", s.userID, id)
-	if err != nil {
-		return nil, fmt.Errorf("deleting collections for profile %s: %w", id, err)
-	}
-	collectionIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("deleting collections for profile %s: %w", id, err)
-	}
-
-	for _, table := range profileCascadeTables {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE user_id = $1 AND profile_id = $2", table), s.userID, id); err != nil {
-			return nil, fmt.Errorf("deleting from %s for profile %s: %w", table, id, err)
-		}
-	}
-
-	result, err := tx.Exec(ctx, "DELETE FROM user_profiles WHERE user_id = $1 AND id = $2", s.userID, id)
-	if err != nil {
-		return nil, fmt.Errorf("deleting profile %s: %w", id, err)
-	}
-	if result.RowsAffected() == 0 {
-		return nil, fmt.Errorf("profile %s not found", id)
+	// A profile from a set deleted outside one is recorded, last: an
+	// owner's removal keeps the set from bringing it back here.
+	if err := profileedits.RecordRemoval(ctx, tx, s.userID, gone.syncID, gone.name); err != nil {
+		return nil, err
 	}
 	if audit != nil {
 		if err := audit(tx, deleted); err != nil {
@@ -789,4 +765,99 @@ func CreateRestoredProfileInTx(ctx context.Context, tx pgx.Tx, userID int, p Res
 		return false, fmt.Errorf("inserting restored profile: %w", err)
 	}
 	return primary, replaceProfileAllowedLibraries(ctx, tx, userID, p.ID, p.AllowedLibraryIDs)
+}
+func deleteProfileRowsTx(ctx context.Context, tx pgx.Tx, userID int, id string) ([]string, deletedProfile, error) {
+	if err := LockSignInIdentities(ctx, tx, userID, false); err != nil {
+		return nil, deletedProfile{}, err
+	}
+	collectionIDs, err := deleteProfileDataTx(ctx, tx, userID, id)
+	if err != nil {
+		return nil, deletedProfile{}, err
+	}
+	var gone deletedProfile
+	err = tx.QueryRow(ctx, "DELETE FROM user_profiles WHERE user_id = $1 AND id = $2 RETURNING COALESCE(sync_id::text, ''), name",
+		userID, id).Scan(&gone.syncID, &gone.name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, deletedProfile{}, fmt.Errorf("profile %s not found", id)
+	}
+	if err != nil {
+		return nil, deletedProfile{}, fmt.Errorf("deleting profile %s: %w", id, err)
+	}
+	return collectionIDs, gone, nil
+}
+
+// deletedProfile is what a profile delete reports of the profile row.
+type deletedProfile struct{ syncID, name string }
+
+// deleteProfileDataTx deletes every row keyed by a profile, but not the
+// profile row, and returns the IDs of the personal collections it deleted.
+func deleteProfileDataTx(ctx context.Context, tx pgx.Tx, userID int, id string) ([]string, error) {
+	// Preferences belong to viewers, not creators, so remove every override
+	// for collections owned by the profile before those collections disappear.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM user_collection_sort_preferences
+		WHERE user_id = $1 AND collection_kind = 'user' AND collection_id IN (
+			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
+		)`, userID, id); err != nil {
+		return nil, fmt.Errorf("deleting collection sort preferences for profile %s: %w", id, err)
+	}
+
+	_, err := tx.Exec(ctx, `
+		DELETE FROM user_personal_collection_items
+		WHERE user_id = $1 AND collection_id IN (
+			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
+		)`, userID, id)
+	if err != nil {
+		return nil, fmt.Errorf("deleting collection items for profile %s: %w", id, err)
+	}
+
+	// Visibility rows of the profile's own collections go with them, as
+	// their items do.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM user_personal_collection_profiles
+		WHERE user_id = $1 AND collection_id IN (
+			SELECT id FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2
+		)`, userID, id); err != nil {
+		return nil, fmt.Errorf("deleting collection visibility for profile %s: %w", id, err)
+	}
+
+	// Jellyfin display preferences carry the profile in their key.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM jellycompat_displayprefs WHERE user_id = $1 AND left(prefs_id, length($2)) = $2`,
+		userID, userstore.ProfileDisplayPrefsPrefix(id)); err != nil {
+		return nil, fmt.Errorf("deleting display preferences for profile %s: %w", id, err)
+	}
+	// Jellyfin-compatible sessions signed in as the profile end with it. Every
+	// lookup reads the stored row, so deleting it ends them on all replicas.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM jellycompat_sessions WHERE streamapp_user_id = $1 AND profile_id = $2`,
+		userID, id); err != nil {
+		return nil, fmt.Errorf("deleting Jellyfin sessions for profile %s: %w", id, err)
+	}
+	if err := deleteProfileSectionOverrides(ctx, tx, userID, id); err != nil {
+		return nil, err
+	}
+
+	// The profile's own collections, returned so the caller can remove their
+	// artwork once this commits.
+	rows, err := tx.Query(ctx, "DELETE FROM user_personal_collections WHERE user_id = $1 AND profile_id = $2 RETURNING id", userID, id)
+	if err != nil {
+		return nil, fmt.Errorf("deleting collections for profile %s: %w", id, err)
+	}
+	collectionIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("deleting collections for profile %s: %w", id, err)
+	}
+
+	// Both ordinary deletes and profile-set removals come through here.
+	// A room holding the shared lock must commit before this purge.
+	if err := userstore.LockImportedHistory(ctx, tx, userID, id); err != nil {
+		return nil, err
+	}
+	for _, table := range profileCascadeTables {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE user_id = $1 AND profile_id = $2", table), userID, id); err != nil {
+			return nil, fmt.Errorf("deleting from %s for profile %s: %w", table, id, err)
+		}
+	}
+	return collectionIDs, nil
 }

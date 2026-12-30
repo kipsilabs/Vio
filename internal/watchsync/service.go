@@ -2477,7 +2477,7 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 	if event.PlaybackSessionID == "" || event.UserID == 0 || event.ProfileID == "" {
 		return nil
 	}
-	conns, err := s.repo.ListScrobbleConnections(ctx, event.UserID, event.ProfileID)
+	conns, err := s.repo.ListScrobbleConnections(ctx, event, confirm)
 	if err != nil {
 		return err
 	}
@@ -2523,14 +2523,17 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 		if connAction == scrobbleActionPause && event.SessionEnded && stopsEndedSessions(provider) {
 			connAction = scrobbleActionStop
 		}
+		var writeErr error
 		if connAction == scrobbleActionStart {
-			if err := s.repo.UpsertScrobbleSession(ctx, event, conn.ID, connAction); err != nil {
-				return err
-			}
+			writeErr = s.repo.UpsertScrobbleSession(ctx, event, conn.ID, connAction)
 		} else if !confirm {
-			if err := s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.HistoryID, "", nil); err != nil {
-				return err
-			}
+			writeErr = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.HistoryID, "", nil)
+		}
+		if errors.Is(writeErr, errScrobbleSuperseded) {
+			continue
+		}
+		if writeErr != nil {
+			return writeErr
 		}
 		// Persist completed playback before provider I/O. Immediate scrobbling
 		// remains the low-latency path; the normal history-export reconciliation
@@ -2559,6 +2562,13 @@ func (s *Service) scrobble(ctx context.Context, event ScrobbleEvent, action stri
 		conn, err = s.refreshConnectionIfNeeded(ctx, provider, cfg, conn)
 		if err != nil {
 			_ = s.repo.UpdateScrobbleSession(ctx, event.PlaybackSessionID, conn.ID, connAction, event.PositionSeconds, event.HistoryID, err.Error(), nil)
+			continue
+		}
+		current, err := s.canDispatchScrobble(ctx, event.PlaybackSessionID, conn)
+		if err != nil {
+			return err
+		}
+		if !current {
 			continue
 		}
 		s.dispatchScrobbleAsync(scrobbler, cfg, conn, event, startTitles(), connAction)
@@ -2619,6 +2629,18 @@ func (s *Service) persistCompletedScrobbleExport(ctx context.Context, conn Conne
 		ProviderItemKey: providerItemKey,
 		Status:          historyExportStatusPending,
 	}})
+}
+
+// canDispatchScrobble asks the repository whether the session row still
+// allows a dispatch, when the repository offers that check.
+func (s *Service) canDispatchScrobble(ctx context.Context, sessionID string, conn Connection) (bool, error) {
+	checker, ok := s.repo.(interface {
+		canDispatchScrobble(context.Context, string, Connection) (bool, error)
+	})
+	if !ok {
+		return true, nil
+	}
+	return checker.canDispatchScrobble(ctx, sessionID, conn)
 }
 
 func (s *Service) dispatchScrobbleAsync(scrobbler Scrobbler, cfg ServerConfig, conn Connection, event ScrobbleEvent, titled func() ScrobbleEvent, action string) {

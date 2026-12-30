@@ -1,5 +1,5 @@
 {
-  "revision": "f964b9eaaff83f8c3a3733dbdabcdef6a20aa30e79ea9de0088b16c5b121cb0c",
+  "revision": "939bfb511e50c07bab924a88635cb7783248571250410fcbc9dd802b0c3cf7af",
   "state": "available",
   "allowed": true,
   "available": true,
@@ -26,5 +26,8 @@
   "settings_effective": false,
   "settings_batch": false,
   "navigation_shortcuts": true,
-  "plugin_settings": false
+  "plugin_settings": false,
+  "sign_in_links": true,
+  "sign_in_link_email": true,
+  "app_keys": true
 }

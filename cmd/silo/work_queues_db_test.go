@@ -57,6 +57,7 @@ var queueSites = map[string]int{
 	"internal/historyimport/service_maintenance.go":         1,
 	"internal/historyimport/service_queue.go":               1,
 	"internal/jellycompat/server.go":                        1,
+	"internal/nodepairing/mint.go":                          1,
 	"internal/notifications/channel_dispatcher.go":          1,
 	"internal/notifications/email_verification_dispatch.go": 1,
 	"internal/notifications/fanout_worker.go":               1,

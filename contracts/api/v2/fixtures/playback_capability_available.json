@@ -3,7 +3,7 @@
   "bandwidth_probe_target_kbps": 113750,
   "bandwidth_probe_automatic": true,
   "bandwidth_probe_max_age_seconds": 604800,
-  "revision": "92bc7925c058c8b43671394ae519a60be8703b01e73967a5da558b5d7cc21551",
+  "revision": "5314dc68ce0d60a5103e7d55196f1d991073780071b0cb42d5f5e25a8f0f58f0",
   "state": "available",
   "allowed": true,
   "installation_id": "11111111-1111-4111-8111-111111111111",
@@ -22,7 +22,12 @@
     "sequenced_progress_v1",
     "buffering_quality_v1",
     "playback_plan_summary_v1",
-    "connection_speed_v1"
+    "connection_speed_v1",
+    "remote_devices_v1",
+    "remote_sample_time_v1",
+    "playback_move_v1",
+    "playback_group_v1",
+    "playback_launch_v1"
   ],
   "deliveries": [
     "original_http",

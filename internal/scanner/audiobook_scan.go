@@ -1031,6 +1031,7 @@ func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *mo
 	// mount leaving its mountpoint) before marking, as the movie/series
 	// pipeline does. Marking first would let membership reconciliation remove
 	// those books even though the sweep below keeps their files.
+	walkFailureRoots := protectedPaths
 	protectedPaths, err = s.sweepProtectedRoots(ctx, folder, confirmedCleanup, protectedPaths)
 	if err != nil {
 		return err
@@ -1074,7 +1075,11 @@ func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *mo
 		}
 	}
 
-	trashed, removedMemberships, deletedItems, err := s.sweepMissingWithProtectedRoots(ctx, folder, protectedPaths)
+	scope := &catalog.BookCleanupScope{
+		Full: fullScan, Roots: roots, SeenPaths: seenPaths, ProtectedRoots: protectedPaths,
+		WalkFailureRoots: walkFailureRoots,
+	}
+	trashed, removedMemberships, deletedItems, err := s.sweepMissingBooks(ctx, folder, scope)
 	result.FilesDeleted += trashed
 	result.MembershipsRemoved += removedMemberships
 	result.ItemsDeleted += deletedItems

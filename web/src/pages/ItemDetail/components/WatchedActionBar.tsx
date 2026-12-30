@@ -1,8 +1,8 @@
-import { useCallback } from "react";
 import type { ItemDetail } from "@/api/types";
-import { useWatchedStateMutation } from "@/hooks/queries/items";
-import { useResetProgressAction } from "@/hooks/queries/progress";
-import { getWatchedActionLabel } from "../watchedState";
+import { useT } from "@/i18n";
+import { episodeName } from "@/lib/episodeCardLabels";
+import { useCatchUpAction } from "./useCatchUpAction";
+import { useDetailWatchedActions } from "./useDetailWatchedActions";
 import ActionBar, { type ActionBarProps } from "./ActionBar";
 
 type WatchedActionProps =
@@ -18,23 +18,19 @@ interface WatchedActionBarProps extends Omit<ActionBarProps, WatchedActionProps>
 
 /** Keeps mutation lifecycle renders inside the episode action bar. */
 export default function WatchedActionBar({ item, ...props }: WatchedActionBarProps) {
-  const { mutate: toggleWatched, isPending: isUpdatingWatched } = useWatchedStateMutation(item);
-  const resetProgress = useResetProgressAction(item);
-  const handleToggleWatched = useCallback(
-    () => toggleWatched(!(item.user_data?.played ?? false)),
-    [item.user_data?.played, toggleWatched],
-  );
+  const t = useT();
+  const watchedActions = useDetailWatchedActions(item);
+  const catchUp = useCatchUpAction(item, props);
 
   return (
-    <ActionBar
-      {...props}
-      historyType={item.type}
-      itemTitle={item.title}
-      watchedLabel={getWatchedActionLabel(item)}
-      isWatched={item.user_data?.played ?? false}
-      onToggleWatched={handleToggleWatched}
-      isUpdatingWatched={isUpdatingWatched}
-      onResetProgress={resetProgress}
-    />
+    <>
+      <ActionBar
+        {...props}
+        {...watchedActions}
+        {...catchUp.actions}
+        itemTitle={episodeName(t, item.episode_number, item.title)}
+      />
+      {catchUp.dialog}
+    </>
   );
 }

@@ -3,6 +3,16 @@ import { useOptionalAuth } from "@/hooks/useAuth";
 export type TextScale = "default" | "large" | "x-large";
 export type TextWeight = "default" | "strong";
 
+/**
+ * The multiplier each text scale applies to rem sizes (app.css sets
+ * --ui-text-scale-factor from it).
+ */
+export const TEXT_SCALE_FACTOR: Record<TextScale, number> = {
+  default: 1,
+  large: 1.125,
+  "x-large": 1.25,
+};
+
 export interface AppearanceAuth {
   loading: boolean;
   user: { id: number } | null;

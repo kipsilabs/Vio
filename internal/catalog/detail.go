@@ -316,6 +316,13 @@ type ItemDetail struct {
 	SeriesBackdropThumbhash string `json:"-"`
 	SeasonPosterURL         string `json:"-"`
 	SeasonPosterThumbhash   string `json:"-"`
+	// The rest of what the Jellyfin item response shows of an episode's
+	// parents: the stored paths of its series' localized artwork (BackdropPath
+	// is the series' already) and its season.
+	SeriesPosterPath string         `json:"-"`
+	SeriesLogoPath   string         `json:"-"`
+	SeriesThumbPath  string         `json:"-"`
+	Season           *EpisodeSeason `json:"-"`
 
 	// Banner, thumb, clear art and disc art, and every backdrop in display
 	// order with the primary first, for movies and series. Kept out of this
@@ -354,6 +361,10 @@ type ItemDetail struct {
 
 	// Series-specific.
 	SeasonCount *int `json:"season_count,omitempty"`
+	// EpisodeLabels is the series' models.EpisodeLabelsAirDate choice, on the
+	// series and on its seasons and episodes. Not part of the frozen v1
+	// contract; apiv2 emits it.
+	EpisodeLabels string `json:"-"`
 	// EpisodeMetadataIncomplete is the series row's flag that some episodes
 	// still lack metadata, so item detail can request a refresh without
 	// reading the row again. Not part of any JSON contract.
@@ -894,32 +905,39 @@ type SeasonUserData struct {
 	LastHDR         *bool   `json:"last_hdr,omitempty"`
 	LastCodecVideo  *string `json:"last_codec_video,omitempty"`
 	LastEditionKey  *string `json:"last_edition_key,omitempty"`
+	// FilePositionSeconds is the position inside LastFileID for a multipart
+	// item (see userstore.WatchProgress). The Jellyfin layer places the resume
+	// part by it, and a title page withholds the resume point of a saved part.
+	FilePositionSeconds *float64 `json:"-"`
 }
 
 // WatchDetail is the playback-oriented payload for /watch/{id}.
 type WatchDetail struct {
-	ContentID                       string                            `json:"content_id"`
-	Type                            string                            `json:"type"`
-	Title                           string                            `json:"title"`
-	Year                            int                               `json:"year,omitempty"`
-	Overview                        string                            `json:"overview,omitempty"`
-	EffectiveSubtitleLanguage       string                            `json:"-"`
-	HasEffectiveSubtitleLang        bool                              `json:"-"`
-	EffectiveSubtitleMode           string                            `json:"-"`
-	HasEffectiveSubtitleMode        bool                              `json:"-"`
-	EffectiveShowForcedSubtitles    bool                              `json:"-"`
-	HasEffectiveShowForcedSubtitles bool                              `json:"-"`
-	Versions                        []FileVersion                     `json:"versions"`
-	PlaybackVariants                []PlaybackVariant                 `json:"playback_variants,omitempty"`
-	VirtualRanking                  *VirtualRanking                   `json:"virtual_ranking,omitempty"`
-	Subtitles                       []SubtitleInfo                    `json:"subtitles"`
-	Intro                           *Marker                           `json:"intro,omitempty"`
-	Credits                         *Marker                           `json:"credits,omitempty"`
-	Recap                           *Marker                           `json:"recap,omitempty"`
-	Preview                         *Marker                           `json:"preview,omitempty"`
-	UserData                        *SeasonUserData                   `json:"user_data,omitempty"`
-	SeriesID                        string                            `json:"series_id,omitempty"`
-	SeriesTitle                     string                            `json:"series_title,omitempty"`
+	ContentID                       string            `json:"content_id"`
+	Type                            string            `json:"type"`
+	Title                           string            `json:"title"`
+	Year                            int               `json:"year,omitempty"`
+	Overview                        string            `json:"overview,omitempty"`
+	EffectiveSubtitleLanguage       string            `json:"-"`
+	HasEffectiveSubtitleLang        bool              `json:"-"`
+	EffectiveSubtitleMode           string            `json:"-"`
+	HasEffectiveSubtitleMode        bool              `json:"-"`
+	EffectiveShowForcedSubtitles    bool              `json:"-"`
+	HasEffectiveShowForcedSubtitles bool              `json:"-"`
+	Versions                        []FileVersion     `json:"versions"`
+	PlaybackVariants                []PlaybackVariant `json:"playback_variants,omitempty"`
+	VirtualRanking                  *VirtualRanking   `json:"virtual_ranking,omitempty"`
+	Subtitles                       []SubtitleInfo    `json:"subtitles"`
+	Intro                           *Marker           `json:"intro,omitempty"`
+	Credits                         *Marker           `json:"credits,omitempty"`
+	Recap                           *Marker           `json:"recap,omitempty"`
+	Preview                         *Marker           `json:"preview,omitempty"`
+	UserData                        *SeasonUserData   `json:"user_data,omitempty"`
+	SeriesID                        string            `json:"series_id,omitempty"`
+	SeriesTitle                     string            `json:"series_title,omitempty"`
+	// EpisodeLabels and AirDate let the v2 player label an episode of a
+	// date-labeled series by its air date. Not part of the frozen v1 contract.
+	EpisodeLabels                   string                            `json:"-"`
 	SeasonNumber                    int                               `json:"season_number,omitempty"`
 	EpisodeNumber                   int                               `json:"episode_number,omitempty"`
 	EffectiveSubtitleTrackSignature *userstore.SubtitleTrackSignature `json:"effective_subtitle_track_signature,omitempty"`
@@ -927,6 +945,7 @@ type WatchDetail struct {
 	EffectiveVersionHDR             *bool                             `json:"effective_version_hdr,omitempty"`
 	EffectiveVersionCodecVideo      *string                           `json:"effective_version_codec_video,omitempty"`
 	EffectiveVersionEditionKey      *string                           `json:"effective_version_edition_key,omitempty"`
+	EditionAliases                  EditionAliases                    `json:"-"`
 	// Artwork is mapped explicitly by v2; the frozen v1 JSON omits it.
 	PosterURL         string `json:"-"`
 	PosterThumbhash   string `json:"-"`
@@ -1513,7 +1532,7 @@ func (s *DetailService) seriesOriginalLanguages(
 
 // PendingTranslationLanguage reports the presentation language the item's
 // description is missing: non-empty when the resolved language differs from
-// the item's base metadata language, the base overview has text, and no
+// the language the base overview is written in, that overview has text, and no
 // localized overview exists yet. Clients use it to offer (or auto-run)
 // on-view AI translation; it is pure data, independent of whether the AI
 // feature is enabled. A failed read reports nothing missing.
@@ -1530,7 +1549,7 @@ func (s *DetailService) PendingTranslationLanguageChecked(ctx context.Context, i
 		return "", nil
 	}
 	language, err := s.pendingPresentationLanguage(ctx, filter, item.OriginalLanguage)
-	if err != nil || language == "" || sameMetadataLanguage(item.DefaultMetadataLanguage, language) {
+	if err != nil || language == "" || sameMetadataLanguage(item.OverviewTextLanguage(), language) {
 		return "", err
 	}
 	loc, err := s.itemLocRepo.Get(ctx, item.ContentID, language)
@@ -1547,7 +1566,7 @@ func (s *DetailService) PendingTranslationLanguageChecked(ctx context.Context, i
 // yields an identical result to the per-item method.
 func pendingTranslationLanguageWith(item *models.MediaItem, language string, loc *models.MediaItemLocalization) string {
 	language = lang.TranslationTag(language)
-	if item == nil || strings.TrimSpace(item.Overview) == "" || language == "" || sameMetadataLanguage(item.DefaultMetadataLanguage, language) {
+	if item == nil || strings.TrimSpace(item.Overview) == "" || language == "" || sameMetadataLanguage(item.OverviewTextLanguage(), language) {
 		return ""
 	}
 	if loc != nil && loc.Overview != "" {
@@ -1593,7 +1612,7 @@ func (s *DetailService) pendingSeasonTranslationLanguageChecked(ctx context.Cont
 	if err != nil || language == "" {
 		return "", err
 	}
-	if strings.TrimSpace(season.Overview) != "" && !sameMetadataLanguage(season.DefaultMetadataLanguage, language) {
+	if strings.TrimSpace(season.Overview) != "" && !sameMetadataLanguage(season.OverviewTextLanguage(), language) {
 		loc, err := s.seasonLocRepo.Get(ctx, season.ContentID, language)
 		if err != nil {
 			return "", err
@@ -1623,7 +1642,7 @@ func (s *DetailService) episodesMissingLanguage(ctx context.Context, episodes []
 	}
 	ids := make([]string, 0, len(episodes))
 	for _, episode := range episodes {
-		if episode != nil && strings.TrimSpace(episode.Overview) != "" && !sameMetadataLanguage(episode.DefaultMetadataLanguage, language) {
+		if episode != nil && strings.TrimSpace(episode.Overview) != "" && !sameMetadataLanguage(episode.OverviewTextLanguage(), language) {
 			ids = append(ids, episode.ContentID)
 		}
 	}
@@ -1660,7 +1679,7 @@ func (s *DetailService) PendingEpisodeTranslationLanguageChecked(ctx context.Con
 		return "", err
 	}
 	language, err := s.pendingPresentationLanguage(ctx, filter, original)
-	if err != nil || language == "" || sameMetadataLanguage(episode.DefaultMetadataLanguage, language) {
+	if err != nil || language == "" || sameMetadataLanguage(episode.OverviewTextLanguage(), language) {
 		return "", err
 	}
 	loc, err := s.episodeLocRepo.Get(ctx, episode.ContentID, language)
@@ -1722,7 +1741,7 @@ func (s *DetailService) LocalizeItemModel(ctx context.Context, item *models.Medi
 		return nil, nil
 	}
 	language, err := s.resolvePresentationLanguage(ctx, filter, item.OriginalLanguage)
-	if err != nil || language == "" || sameMetadataLanguage(item.DefaultMetadataLanguage, language) || s.itemLocRepo == nil {
+	if err != nil || language == "" || baseItemReads(item, language) || s.itemLocRepo == nil {
 		return cloneMediaItem(item), err
 	}
 	loc, err := s.itemLocRepo.Get(ctx, item.ContentID, language)
@@ -1759,7 +1778,7 @@ func (s *DetailService) loadItemLocalizations(
 		}
 		target := presentationLanguageForOriginal(base, item.OriginalLanguage, filter)
 		targets[item.ContentID] = target
-		if target == "" || sameMetadataLanguage(item.DefaultMetadataLanguage, target) {
+		if target == "" || baseItemReads(item, target) {
 			continue
 		}
 		if seenByLanguage[target] == nil {
@@ -1791,12 +1810,12 @@ func (s *DetailService) loadItemLocalizations(
 }
 
 // localizeItemModelWith applies a pre-resolved localization to item, returning a
-// clone when there is nothing to localize (no language, base language already
-// matches, no localization repo, or no localization row). Shared core of
+// clone when there is nothing to localize (no language, base text already in
+// it, no localization repo, or no localization row). Shared core of
 // LocalizeItemModel so the batch detail path produces identical models after a
 // single bulk localization lookup.
 func (s *DetailService) localizeItemModelWith(item *models.MediaItem, language string, loc *models.MediaItemLocalization) *models.MediaItem {
-	if language == "" || sameMetadataLanguage(item.DefaultMetadataLanguage, language) || s.itemLocRepo == nil || loc == nil {
+	if language == "" || baseItemReads(item, language) || s.itemLocRepo == nil || loc == nil {
 		return cloneMediaItem(item)
 	}
 	return applyItemLocalization(item, loc)
@@ -1843,7 +1862,7 @@ func (s *DetailService) LocalizeSeasonModel(ctx context.Context, season *models.
 	}
 	original := s.seriesOriginalLanguage(ctx, season.SeriesID, filter)
 	language, err := s.resolvePresentationLanguage(ctx, filter, original)
-	if err != nil || language == "" || sameMetadataLanguage(season.DefaultMetadataLanguage, language) || s.seasonLocRepo == nil {
+	if err != nil || language == "" || baseSeasonReads(season, language) || s.seasonLocRepo == nil {
 		return cloneSeason(season), err
 	}
 	loc, err := s.seasonLocRepo.Get(ctx, season.ContentID, language)
@@ -1898,7 +1917,7 @@ func (s *DetailService) LocalizeSeasonModels(ctx context.Context, seasons []*mod
 		}
 		target := presentationLanguageForOriginal(base, originalBySeries[season.SeriesID], filter)
 		targets[season.ContentID] = target
-		if target == "" || sameMetadataLanguage(season.DefaultMetadataLanguage, target) {
+		if target == "" || baseSeasonReads(season, target) {
 			continue
 		}
 		if seenByLanguage[target] == nil {
@@ -1944,7 +1963,7 @@ func (s *DetailService) LocalizeSeasonModels(ctx context.Context, seasons []*mod
 		}
 		if loc := locs[season.ContentID]; loc != nil {
 			target := targets[season.ContentID]
-			if target != "" && !sameMetadataLanguage(season.DefaultMetadataLanguage, target) {
+			if target != "" && !baseSeasonReads(season, target) {
 				localized[i] = applySeasonLocalization(season, loc, imageLocksBySeries[season.SeriesID])
 			}
 		}
@@ -1958,7 +1977,7 @@ func (s *DetailService) LocalizeEpisodeModel(ctx context.Context, episode *model
 	}
 	original := s.seriesOriginalLanguage(ctx, episode.SeriesID, filter)
 	language, err := s.resolvePresentationLanguage(ctx, filter, original)
-	if err != nil || language == "" || sameMetadataLanguage(episode.DefaultMetadataLanguage, language) || s.episodeLocRepo == nil {
+	if err != nil || language == "" || baseEpisodeReads(episode, language) || s.episodeLocRepo == nil {
 		return cloneEpisode(episode), err
 	}
 	loc, err := s.episodeLocRepo.Get(ctx, episode.ContentID, language)
@@ -2001,7 +2020,7 @@ func (s *DetailService) LocalizeEpisodeModels(ctx context.Context, episodes []*m
 		}
 		target := presentationLanguageForOriginal(base, originalBySeries[ep.SeriesID], filter)
 		targets[ep.ContentID] = target
-		if target == "" || sameMetadataLanguage(ep.DefaultMetadataLanguage, target) {
+		if target == "" || baseEpisodeReads(ep, target) {
 			continue
 		}
 		idsByLanguage[target] = append(idsByLanguage[target], ep.ContentID)
@@ -2029,14 +2048,14 @@ func (s *DetailService) LocalizeEpisodeModels(ctx context.Context, episodes []*m
 			continue
 		}
 		target := targets[ep.ContentID]
-		if target == "" || sameMetadataLanguage(ep.DefaultMetadataLanguage, target) {
+		if target == "" || baseEpisodeReads(ep, target) {
 			continue
 		}
 		loc := locs[ep.ContentID]
 		if loc != nil {
 			localized[i] = applyEpisodeLocalization(ep, loc)
 		}
-		if strings.TrimSpace(ep.Overview) != "" && (loc == nil || loc.Overview == "") {
+		if strings.TrimSpace(ep.Overview) != "" && !sameMetadataLanguage(ep.OverviewTextLanguage(), target) && (loc == nil || loc.Overview == "") {
 			if pending := lang.TranslationTag(target); pending != "" {
 				if localized[i] == ep {
 					localized[i] = cloneEpisode(ep)
@@ -2064,6 +2083,12 @@ type ItemDetailOptions struct {
 	// SkipFolderPaths leaves a series' FolderPaths empty, as
 	// ItemDetailBatchOptions.SkipFolderPaths does.
 	SkipFolderPaths bool
+	// SkipChapters leaves each version's Chapters empty, as
+	// ItemDetailBatchOptions.SkipChapters does.
+	SkipChapters bool
+	// SkipMarkers leaves playback markers unset, as
+	// ItemDetailBatchOptions.SkipMarkers does.
+	SkipMarkers bool
 }
 
 // GetItemDetailWithOptions is GetItemDetail without the parts opts skips.
@@ -2079,7 +2104,7 @@ func (s *DetailService) GetItemDetailWithOptions(ctx context.Context, contentID 
 	switch {
 	case target.item != nil:
 		// Nothing is prefetched for one item: pf only carries what opts skips.
-		pf := &itemDetailPrefetch{trickplay: trickplay, skipFolderPaths: opts.SkipFolderPaths, skipMarkerPreviews: opts.SkipPlaybackPreviews}
+		pf := &itemDetailPrefetch{trickplay: trickplay, skipFolderPaths: opts.SkipFolderPaths, skipMarkerPreviews: opts.SkipPlaybackPreviews, skipChapters: opts.SkipChapters, skipMarkers: opts.SkipMarkers}
 		detail, err := s.buildMediaItemDetail(ctx, target.item, contentID, filter, pf)
 		if err != nil {
 			return nil, err
@@ -2093,7 +2118,7 @@ func (s *DetailService) GetItemDetailWithOptions(ctx context.Context, contentID 
 		if err != nil {
 			return nil, err
 		}
-		seriesCtx.trickplay, seriesCtx.skipMarkerPreviews = trickplay, opts.SkipPlaybackPreviews
+		seriesCtx.trickplay, seriesCtx.skipMarkerPreviews, seriesCtx.skipChapters, seriesCtx.skipMarkers = trickplay, opts.SkipPlaybackPreviews, opts.SkipChapters, opts.SkipMarkers
 		return s.buildEpisodeDetail(ctx, target.episode, seriesCtx, filter)
 	default:
 		return s.buildExtraItemDetail(ctx, target.extra, filter, trickplay, !opts.SkipPlaybackPreviews)
@@ -2103,6 +2128,8 @@ func (s *DetailService) GetItemDetailWithOptions(ctx context.Context, contentID 
 const (
 	detailTypeAudiobook = "audiobook"
 	detailTypeEbook     = "ebook"
+	detailTypeEpisode   = "episode"
+	detailTypeExtra     = "extra"
 )
 
 // ItemVersionsOptions shapes what GetItemVersionsWithOptions answers.
@@ -2317,6 +2344,8 @@ func (s *DetailService) buildExtraItemDetail(ctx context.Context, extra *models.
 		s.newAudioPrefResolver(ctx, filter, extra.ContentID),
 		trickplay,
 		markerPreviews,
+		false,
+		false,
 	)
 	if parent, parentErr := s.itemRepo.GetByID(ctx, extra.ParentID); parentErr == nil {
 		if localized, locErr := s.LocalizeItemModel(ctx, parent, filter); locErr == nil {
@@ -2361,6 +2390,8 @@ type seriesDetailContext struct {
 	// skipMarkerPreviews leaves each version's MarkerPreviews unset for a
 	// caller that never reads them (see ItemDetailOptions).
 	skipMarkerPreviews bool
+	skipChapters       bool
+	skipMarkers        bool
 }
 
 // buildSeriesDetailContext loads the parent series row, localizes it, fetches
@@ -2540,10 +2571,74 @@ type ItemDetailBatchOptions struct {
 	// SkipSubtitleDefaults leaves a movie's effective subtitle defaults
 	// (EffectiveSubtitle*) unset. Resolving them costs two queries per movie.
 	SkipSubtitleDefaults bool
+	// SkipPlaybackPreviews leaves each version's Trickplay and MarkerPreviews
+	// unset, skipping the trickplay_sheets query and marker_thumbnails JSONB.
+	SkipPlaybackPreviews bool
+	// SkipChapters leaves each version's Chapters empty, omitting the
+	// chapters JSONB column from media_files.
+	SkipChapters bool
+	// SkipMarkers leaves playback markers (Intro, Credits, Recap, Preview,
+	// MarkerSegments) unset, omitting marker_segments JSONB and marker
+	// columns from media_files.
+	SkipMarkers bool
+	// SkipAudioPreferences leaves EffectiveAudioTrackIndex and
+	// EffectiveAudioLanguage unset, skipping batched user audio preference
+	// and settings lookups. It does not apply to a movie whose subtitle
+	// defaults are resolved (SkipSubtitleDefaults unset).
+	SkipAudioPreferences bool
+	// SkipRatingSources leaves RatingSources unset, skipping the
+	// item_rating_sources table.
+	SkipRatingSources bool
+}
+
+// DetailFileProjection narrows the media_files SELECT list for batched item
+// details so callers avoid transferring large JSONB blobs (chapters,
+// marker_segments, marker_thumbnails) and scanner-only metadata over the
+// Postgres wire when they are not requested.
+type DetailFileProjection struct {
+	SkipChapters         bool
+	SkipMarkers          bool
+	SkipMarkerThumbnails bool
+}
+
+// fileVersionDetailBatchFetcher is the optional narrowed-projection batch
+// form of FileVersionFetcher.
+type fileVersionDetailBatchFetcher interface {
+	ListDetailFilesByContentIDs(ctx context.Context, contentIDs []string, proj DetailFileProjection) (map[string][]*models.MediaFile, error)
+}
+
+func (o ItemDetailBatchOptions) fileProjection() DetailFileProjection {
+	return DetailFileProjection{
+		SkipChapters:         o.SkipChapters,
+		SkipMarkers:          o.SkipMarkers,
+		SkipMarkerThumbnails: o.SkipPlaybackPreviews || o.SkipMarkers,
+	}
 }
 
 // GetItemDetailsByIDsWithOptions is GetItemDetailsByIDs without the parts opts
 // skips.
+func (s *DetailService) loadBatchDetailFiles(
+	ctx context.Context,
+	nonSeriesIDs []string,
+	opts ItemDetailBatchOptions,
+) (map[string][]*models.MediaFile, bool, error) {
+	if detailFetcher, ok := s.fileFetcher.(fileVersionDetailBatchFetcher); ok {
+		if len(nonSeriesIDs) == 0 {
+			return nil, true, nil
+		}
+		filesByID, err := detailFetcher.ListDetailFilesByContentIDs(ctx, nonSeriesIDs, opts.fileProjection())
+		return filesByID, true, err
+	}
+	if batchFetcher, ok := s.fileFetcher.(fileVersionBatchFetcher); ok {
+		if len(nonSeriesIDs) == 0 {
+			return nil, true, nil
+		}
+		filesByID, err := batchFetcher.ListByContentIDs(ctx, nonSeriesIDs)
+		return filesByID, true, err
+	}
+	return nil, false, nil
+}
+
 func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, contentIDs []string, filter AccessFilter, opts ItemDetailBatchOptions) (map[string]*ItemDetail, error) { //nolint:funlen // GetItemDetailsByIDsWithOptions exceeds Vio's 100-line limit; refactor tracked separately
 	result := make(map[string]*ItemDetail, len(contentIDs))
 	visible, err := s.visibleDetailItems(ctx, contentIDs, filter)
@@ -2585,26 +2680,22 @@ func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, cont
 
 	// Media files (playable versions) for non-series items in one query, when the
 	// fetcher supports batching.
-	var filesByID map[string][]*models.MediaFile
-	batchFetcher, haveFileBatch := s.fileFetcher.(fileVersionBatchFetcher)
-	if haveFileBatch && len(nonSeriesIDs) > 0 {
-		filesByID, err = batchFetcher.ListByContentIDs(ctx, nonSeriesIDs)
-		if err != nil {
-			return nil, err
-		}
+	filesByID, haveFileBatch, err := s.loadBatchDetailFiles(ctx, nonSeriesIDs, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	trickplay := s.trickplay
-	if haveFileBatch {
+	if haveFileBatch && !opts.SkipPlaybackPreviews {
 		trickplay = s.prefetchTrickplay(ctx, filesByID)
 	}
 
-	sideTables, err := s.prefetchItemSideTables(ctx, visible)
+	sideTables, err := s.prefetchItemSideTables(ctx, visible, opts)
 	if err != nil {
 		return nil, err
 	}
 	var audioResolvers map[string]*audioPrefResolver
-	if haveFileBatch {
+	if haveFileBatch && !opts.SkipAudioPreferences {
 		audioResolvers = s.prefetchAudioResolvers(ctx, visible, filesByID, filter)
 	}
 
@@ -2637,6 +2728,9 @@ func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, cont
 			haveCredits:          s.personRepo != nil || opts.SkipCredits,
 			skipFolderPaths:      opts.SkipFolderPaths,
 			skipSubtitleDefaults: opts.SkipSubtitleDefaults,
+			skipMarkerPreviews:   opts.SkipPlaybackPreviews || opts.SkipMarkers,
+			skipChapters:         opts.SkipChapters,
+			skipMarkers:          opts.SkipMarkers,
 			audioResolver:        audioResolvers[id],
 			trickplay:            trickplay,
 		}
@@ -2713,10 +2807,10 @@ type itemSideTables struct {
 
 // prefetchItemSideTables loads the side tables for every movie and series on
 // the page, one query per table.
-func (s *DetailService) prefetchItemSideTables(ctx context.Context, items []*models.MediaItem) (itemSideTables, error) {
+func (s *DetailService) prefetchItemSideTables(ctx context.Context, items []*models.MediaItem, opts ItemDetailBatchOptions) (itemSideTables, error) {
 	tables := itemSideTables{
 		haveVideos:        s.videoRepo != nil,
-		haveRatingSources: s.ratingSourceRepo != nil,
+		haveRatingSources: s.ratingSourceRepo != nil || opts.SkipRatingSources,
 		haveExtras:        s.extraRepo != nil,
 	}
 	ids := make([]string, 0, len(items))
@@ -2734,7 +2828,7 @@ func (s *DetailService) prefetchItemSideTables(ctx context.Context, items []*mod
 			return tables, err
 		}
 	}
-	if tables.haveRatingSources {
+	if tables.haveRatingSources && !opts.SkipRatingSources {
 		if tables.ratingSources, err = s.ratingSourceRepo.ListByContentIDs(ctx, ids); err != nil {
 			return tables, err
 		}
@@ -2902,6 +2996,8 @@ type itemDetailPrefetch struct {
 	skipFolderPaths      bool
 	skipSubtitleDefaults bool
 	skipMarkerPreviews   bool
+	skipChapters         bool
+	skipMarkers          bool
 	// audioResolver, when set, carries the item's audio-preference lookups
 	// already resolved for the page (see prefetchAudioResolvers).
 	audioResolver *audioPrefResolver
@@ -3040,7 +3136,7 @@ func (s *DetailService) buildMediaItemDetail(ctx context.Context, item *models.M
 			}
 		}
 		detail.Versions, detail.PlaybackVariants, detail.Subtitles, detail.Intro, detail.Credits, detail.Recap, detail.Preview = s.buildPlaybackInfoWith(
-			ctx, files, filter, audioResolver, availability, pf == nil || !pf.skipMarkerPreviews,
+			ctx, files, filter, audioResolver, availability, pf == nil || !pf.skipMarkerPreviews, pf != nil && pf.skipChapters, pf != nil && pf.skipMarkers,
 		)
 		detail.OverlaySummary = overlays.BuildSummary(files)
 		if withSubtitleDefaults {
@@ -3928,13 +4024,27 @@ func (s *DetailService) buildSeasonDetail(ctx context.Context, season *models.Se
 	}
 	detail.PosterURL = s.PresignImageURL(ctx, season.PosterPath, "poster", string(filter.ImageSizeFor(imagesize.SlotPoster)))
 	detail.BackdropURL = s.PresignImageURL(ctx, backdropPath, "backdrop", string(filter.ImageSizeFor(imagesize.SlotBackdrop)))
+	// The stored paths of the images shown, which seed the Jellyfin-compatible
+	// image tags: the season's own poster, and the backdrop above.
+	detail.PosterPath, detail.BackdropPath = season.PosterPath, backdropPath
 	return detail, nil
 }
 
-// seasonPoster is a season's signed poster and its ThumbHash.
+// EpisodeSeason is an episode's stored season, localized for the viewer.
+type EpisodeSeason struct {
+	ContentID    string
+	SeriesID     string
+	SeasonNumber int
+	Title        string
+	PosterPath   string
+}
+
+// seasonPoster is a season's signed poster and its ThumbHash, with the season
+// they came from.
 type seasonPoster struct {
 	url       string
 	thumbhash string
+	season    *EpisodeSeason
 }
 
 // episodeSeasonPoster returns the poster of an episode's season, signing each
@@ -3966,6 +4076,13 @@ func (s *DetailService) episodeSeasonPoster(ctx context.Context, seriesCtx *seri
 		poster = seasonPoster{
 			url:       s.PresignImageURL(ctx, season.PosterPath, "poster", string(filter.ImageSizeFor(imagesize.SlotPoster))),
 			thumbhash: season.PosterThumbhash,
+			season: &EpisodeSeason{
+				ContentID:    season.ContentID,
+				SeriesID:     season.SeriesID,
+				SeasonNumber: season.SeasonNumber,
+				Title:        season.Title,
+				PosterPath:   season.PosterPath,
+			},
 		}
 	}
 	if seriesCtx.seasonPosters != nil {
@@ -4066,6 +4183,10 @@ func (s *DetailService) buildEpisodeDetail(ctx context.Context, episode *models.
 	detail.SeriesBackdropURL, detail.SeriesBackdropThumbhash = seriesCtx.backdropURL, series.BackdropThumbhash
 	seasonArt := s.episodeSeasonPoster(ctx, seriesCtx, episode.SeasonID, filter)
 	detail.SeasonPosterURL, detail.SeasonPosterThumbhash = seasonArt.url, seasonArt.thumbhash
+	detail.SeriesPosterPath, detail.SeriesLogoPath, detail.SeriesThumbPath = series.PosterPath, series.LogoPath, series.ThumbPath
+	detail.PosterPath = episode.StillPath
+	detail.BackdropPath = series.BackdropPath
+	detail.Season = seasonArt.season
 
 	files := seriesCtx.filesByEpisode[episode.ContentID]
 	if seriesCtx.filesByEpisode == nil {
@@ -4084,6 +4205,8 @@ func (s *DetailService) buildEpisodeDetail(ctx context.Context, episode *models.
 		s.episodeAudioResolver(ctx, seriesCtx, filter, episode.SeriesID),
 		seriesCtx.trickplay,
 		!seriesCtx.skipMarkerPreviews,
+		seriesCtx.skipChapters,
+		seriesCtx.skipMarkers,
 	)
 	detail.OverlaySummary = overlays.BuildSummary(files)
 	s.episodeSubtitleDefaults(ctx, seriesCtx, filter, episode.SeriesID, files).applyToItemDetail(detail)
@@ -5332,7 +5455,7 @@ func (s *DetailService) buildPlaybackInfo(
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
 	// Resolve the request-invariant audio preferences once; a multi-track item
 	// would otherwise re-query the profile/preference rows for every file.
-	return s.buildPlaybackInfoWith(ctx, files, filter, s.newAudioPrefResolver(ctx, filter, audioPreferenceContentID), s.trickplay, true, candidateScores...)
+	return s.buildPlaybackInfoWith(ctx, files, filter, s.newAudioPrefResolver(ctx, filter, audioPreferenceContentID), s.trickplay, true, false, false, candidateScores...)
 }
 
 // buildPlaybackInfoWith is buildPlaybackInfo with a caller-owned audio
@@ -5346,6 +5469,8 @@ func (s *DetailService) buildPlaybackInfoWith(
 	audioResolver *audioPrefResolver,
 	availability TrickplayAvailability,
 	markerPreviews bool,
+	skipChapters bool,
+	skipMarkers bool,
 	candidateScores ...map[int]VirtualCandidateScore,
 ) ([]FileVersion, []PlaybackVariant, []SubtitleInfo, *Marker, *Marker, *Marker, *Marker) {
 	versions := make([]FileVersion, 0, len(files))
@@ -5373,21 +5498,24 @@ func (s *DetailService) buildPlaybackInfoWith(
 			continue
 		}
 		effectiveAudioSelection := s.effectiveAudioSelectionWith(ctx, audioResolver, f)
-		versionIntro := markerFromFile(f, markerKindIntro)
-		if versionIntro != nil && firstIntro == nil {
-			firstIntro = versionIntro
-		}
-		versionCredits := markerFromFile(f, markerKindCredits)
-		if versionCredits != nil && firstCredits == nil {
-			firstCredits = versionCredits
-		}
-		versionRecap := markerFromFile(f, markerKindRecap)
-		if versionRecap != nil && firstRecap == nil {
-			firstRecap = versionRecap
-		}
-		versionPreview := markerFromFile(f, markerKindPreview)
-		if versionPreview != nil && firstPreview == nil {
-			firstPreview = versionPreview
+		var versionIntro, versionCredits, versionRecap, versionPreview *Marker
+		if !skipMarkers {
+			versionIntro = markerFromFile(f, markerKindIntro)
+			if versionIntro != nil && firstIntro == nil {
+				firstIntro = versionIntro
+			}
+			versionCredits = markerFromFile(f, markerKindCredits)
+			if versionCredits != nil && firstCredits == nil {
+				firstCredits = versionCredits
+			}
+			versionRecap = markerFromFile(f, markerKindRecap)
+			if versionRecap != nil && firstRecap == nil {
+				firstRecap = versionRecap
+			}
+			versionPreview = markerFromFile(f, markerKindPreview)
+			if versionPreview != nil && firstPreview == nil {
+				firstPreview = versionPreview
+			}
 		}
 
 		fileDuration := f.Duration
@@ -5419,10 +5547,18 @@ func (s *DetailService) buildPlaybackInfoWith(
 		audioTracks := ensureTrackLanguages(append([]models.AudioTrack(nil), f.AudioTracks...))
 
 		var previews []VersionMarkerPreview
-		if markerPreviews {
+		if markerPreviews && !skipMarkers {
 			previews = BuildMarkerPreviews(ctx, f, func(ctx context.Context, paths []string) map[string]ResolvedImageURL {
 				return s.PresignURLsWithExpiry(ctx, paths, "card")
 			})
+		}
+		var versionChapters []VersionChapter
+		if !skipChapters {
+			versionChapters = s.buildVersionChapters(ctx, f)
+		}
+		var markerSegments []models.MarkerSegment
+		if !skipMarkers {
+			markerSegments = models.EffectiveMarkerSegments(f)
 		}
 		fileName := fspath.Display(filepath.Base(f.FilePath))
 		versions = append(versions, FileVersion{
@@ -5463,12 +5599,12 @@ func (s *DetailService) buildPlaybackInfoWith(
 			VideoTracks:    append([]models.VideoTrack(nil), f.VideoTracks...),
 			AudioTracks:    audioTracks,
 			SubtitleTracks: buildVersionSubtitleTracks(f),
-			Chapters:       s.buildVersionChapters(ctx, f),
+			Chapters:       versionChapters,
 			Intro:          versionIntro,
 			Credits:        versionCredits,
 			Recap:          versionRecap,
 			Preview:        versionPreview,
-			MarkerSegments: models.EffectiveMarkerSegments(f),
+			MarkerSegments: markerSegments,
 			MarkerPreviews: previews,
 			Unreadable:     f.ProbeRejected(),
 			ProbedAt:       f.ProbeUpdatedAt,
@@ -6488,4 +6624,164 @@ func appendLibraryAudiobookAccessConditions(
 	}
 	ApplySectionAccessFilter(alias, AccessFilter{MaturityLimits: filter.MaturityLimits}, conditions, args, argIdx)
 	return true
+}
+
+// OrderPlaybackVariants sorts variants in place so variants[0] is the server's
+// recommended edition/presentation for this viewer:
+//  1. A variant containing selectedFileID (explicit ?file_id= scope), when set.
+//  2. The viewer's remembered edition, trying in priority order and falling
+//     through when a hint matches no accessible variant: effectiveEditionKey,
+//     then userData.LastEditionKey (including "" for the unnamed edition), then
+//     the variant containing userData.LastFileID.
+//  3. EditionPreferenceRank (unnamed/standard, then theatrical, then others).
+//  4. First-part default version quality (higher resolution, then HDR; file
+//     size is not compared across cuts), preserving existing order on ties.
+func OrderPlaybackVariants(variants []PlaybackVariant, selectedFileID int, effectiveEditionKey *string, userData *SeasonUserData) {
+	if len(variants) < 2 {
+		return
+	}
+	hasEditionKey := func(target string) bool {
+		for _, v := range variants {
+			if strings.ToLower(strings.TrimSpace(v.EditionKey)) == target {
+				return true
+			}
+		}
+		return false
+	}
+	var matchedRememberedKey *string
+	for _, candidate := range []*string{
+		effectiveEditionKey,
+		func() *string {
+			if userData == nil {
+				return nil
+			}
+			return userData.LastEditionKey
+		}(),
+	} {
+		if candidate == nil {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(*candidate))
+		if hasEditionKey(k) {
+			matchedRememberedKey = &k
+			break
+		}
+	}
+	rememberedFileID := 0
+	if userData != nil && userData.LastFileID != nil && *userData.LastFileID > 0 {
+		rememberedFileID = *userData.LastFileID
+	}
+	isRemembered := func(v PlaybackVariant) bool {
+		if matchedRememberedKey != nil {
+			return strings.ToLower(strings.TrimSpace(v.EditionKey)) == *matchedRememberedKey
+		}
+		if rememberedFileID > 0 {
+			return variantContainsFileID(v, rememberedFileID)
+		}
+		return false
+	}
+
+	slices.SortStableFunc(variants, func(a, b PlaybackVariant) int {
+		if selectedFileID > 0 {
+			aSel, bSel := variantContainsFileID(a, selectedFileID), variantContainsFileID(b, selectedFileID)
+			if aSel != bSel {
+				if aSel {
+					return -1
+				}
+				return 1
+			}
+		}
+		if aRem, bRem := isRemembered(a), isRemembered(b); aRem != bRem {
+			if aRem {
+				return -1
+			}
+			return 1
+		}
+		aPref, bPref := EditionPreferenceRank(a.EditionKey, a.EditionRaw), EditionPreferenceRank(b.EditionKey, b.EditionRaw)
+		if aPref != bPref {
+			if aPref < bPref {
+				return -1
+			}
+			return 1
+		}
+		aFile, aOK := variantFirstPartFile(a)
+		bFile, bOK := variantFirstPartFile(b)
+		if aOK != bOK {
+			if aOK {
+				return -1
+			}
+			return 1
+		}
+		if !aOK {
+			return 0
+		}
+		if q := access.CompareQuality(aFile.Resolution, bFile.Resolution); q != 0 {
+			if q > 0 {
+				return -1
+			}
+			return 1
+		}
+		if aFile.HDR != bFile.HDR {
+			if aFile.HDR {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+}
+
+// EditionPreferenceRank returns the default cut preference class when a viewer
+// has no saved edition history: 0 for unnamed or standard cuts, 1 for
+// theatrical cuts, and 2 for any other cut (e.g. Director's Cut, Extended).
+func EditionPreferenceRank(editionKey, editionRaw string) int {
+	var values []string
+	for _, raw := range []string{editionKey, editionRaw} {
+		if trimmed := strings.ToLower(strings.TrimSpace(raw)); trimmed != "" {
+			values = append(values, trimmed)
+		}
+	}
+	if len(values) == 0 {
+		return 0
+	}
+	for _, v := range values {
+		if v == "standard" || v == "default" || strings.HasPrefix(v, "standard ") || strings.HasSuffix(v, " standard") {
+			return 0
+		}
+	}
+	for _, v := range values {
+		if strings.Contains(v, "theatrical") {
+			return 1
+		}
+	}
+	return 2
+}
+
+func variantContainsFileID(v PlaybackVariant, fileID int) bool {
+	if fileID <= 0 {
+		return false
+	}
+	for _, part := range v.Parts {
+		for _, version := range part.Versions {
+			if version.FileID == fileID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func variantFirstPartFile(v PlaybackVariant) (FileVersion, bool) {
+	if len(v.Parts) == 0 || len(v.Parts[0].Versions) == 0 {
+		return FileVersion{}, false
+	}
+	part := v.Parts[0]
+	if part.DefaultFileID > 0 {
+		for _, version := range part.Versions {
+			if version.FileID == part.DefaultFileID {
+				return version, true
+			}
+		}
+	}
+	return part.Versions[0], true
 }

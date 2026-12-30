@@ -11,16 +11,16 @@ import (
 func TestDeviceSightingsDue_ThrottlesRepeatWithinWindow(t *testing.T) {
 	s := NewDeviceSightings()
 
-	if !s.due("p1", "dev1") {
+	if !s.due("p1", "dev1", [2]string{}) {
 		t.Fatal("first sighting of a device should register")
 	}
-	if s.due("p1", "dev1") {
+	if s.due("p1", "dev1", [2]string{}) {
 		t.Fatal("repeat sighting within the window should be throttled (no upsert)")
 	}
-	if !s.due("p1", "dev2") {
+	if !s.due("p1", "dev2", [2]string{}) {
 		t.Fatal("a different device on the same profile should register")
 	}
-	if !s.due("p2", "dev1") {
+	if !s.due("p2", "dev1", [2]string{}) {
 		t.Fatal("the same device id under a different profile should register")
 	}
 }

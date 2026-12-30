@@ -74,6 +74,10 @@ type ProgressReceiptV3 struct {
 	// caller's sample when applied or replayed, the newer stored sample when
 	// stale, nil when nothing has been applied yet.
 	Accepted *ProgressSampleV3
+	// PauseChanged is whether an applied sample's pause state differs from the
+	// accepted sample before it, or from playing when it is the first. The store
+	// orders the samples of every server, so each change is reported once.
+	PauseChanged bool
 	// Lifecycle is the pause or resume the applied sample made to the
 	// session's announced lifecycle state, committed with the sample; nil
 	// when the state did not change or the store keeps no lifecycle.
@@ -109,6 +113,13 @@ type StopReceiptV3 struct {
 	// holds the claim.
 	FinalizingUntil time.Time `json:"finalizing_until,omitempty"`
 	// AcceptedSampleAt survives finalizer takeover. No timestamp is available
+	// PlayedAt is when an explicit stop's session last played before the stop,
+	// or its start. It orders the stop's position against other sessions, on
+	// whichever server finishes it. A stop an older server sealed has none.
+	PlayedAt time.Time `json:"played_at,omitzero"`
+	// Unplayed is fixed when the stop wins the attempt row, including when a
+	// concurrent first frame or a stop on another replica raced the caller.
+	Unplayed bool `json:"unplayed,omitempty"`
 	// for an attempt without a sample or one written before stamping began.
 	AcceptedSampleAt time.Time `json:"accepted_sample_at,omitzero"`
 }
@@ -304,15 +315,18 @@ func ReportedPlanAttribution(value *PlanAttributionV3, currentReplanRequestID, p
 }
 
 type AttemptRecordV3 struct {
-	PlaybackAttemptID      string
-	SessionID              string
-	UserID                 int
-	ProfileID              string
-	RequestedMediaFileID   int
-	EffectiveMediaFileID   int
-	CurrentPlanID          string
-	CurrentReplanRequestID string
-	CurrentPlan            PlanV3
+	// PartyPreparationRevision is nonzero only for a Watch Party selection
+	// that is still waiting for its first advancing frame.
+	PartyPreparationRevision int64
+	PlaybackAttemptID        string
+	SessionID                string
+	UserID                   int
+	ProfileID                string
+	RequestedMediaFileID     int
+	EffectiveMediaFileID     int
+	CurrentPlanID            string
+	CurrentReplanRequestID   string
+	CurrentPlan              PlanV3
 	// PlanAttribution is the stored attribution value, nil until a writer
 	// records one.
 	PlanAttribution   *PlanAttributionV3
@@ -367,6 +381,9 @@ type AttemptRecordV3 struct {
 	// StoppedAt is set once the attempt has been stopped; a stopped attempt
 	// never replays as a playable decision.
 	StoppedAt *time.Time
+	// PauseSequence is the sequence of the accepted sample that last changed the
+	// pause state, or 0 when none is known to have.
+	PauseSequence int64
 	// StopID is the stop_id the attempt was stopped under; empty while it is
 	// live. Server-minted ids tell who ended it (for example an administrator).
 	StopID string
@@ -399,6 +416,12 @@ type AttemptIdentityV3 struct {
 	ProfileID         string
 	// Stopped reports that the attempt has been stopped (StoppedAt is set).
 	Stopped bool
+	// StopID is the stop id the attempt was stopped under; empty while it is
+	// live. See AttemptRecordV3.StopID.
+	StopID string
+	// ClientFeatures are the attempt's durable client features
+	// (NormalizedRequest.ClientFeatures), which say how its end is answered.
+	ClientFeatures []string
 	// LoginSessionID is the login session that started the attempt, or
 	// empty; see AttemptRecordV3.LoginSessionID.
 	LoginSessionID string
@@ -710,6 +733,9 @@ func (s *MemoryPlanStoreV3) SaveAttempt(_ context.Context, record AttemptRecordV
 		}
 	}
 	for _, existing := range s.attempts {
+		if partyPreparationConflict(existing, record) && existing.ExpiresAt.After(now) {
+			return ErrPartyPreparationExists
+		}
 		if existing.PlaybackAttemptID != record.PlaybackAttemptID && (record.SessionID == "" || existing.SessionID != record.SessionID) {
 			continue
 		}
@@ -861,6 +887,7 @@ func (s *MemoryPlanStoreV3) CompleteReplan(_ context.Context, sessionID, request
 	// same way.
 	now := time.Now()
 	record.RecoveryState, record.RecoveryRevision = existing.RecoveryState, existing.RecoveryRevision
+	record.PartyPreparationRevision = existing.PartyPreparationRevision
 	record.LastSequence, record.LastSample, record.StoppedAt, record.StopID = existing.LastSequence, existing.LastSample, existing.StoppedAt, existing.StopID
 	record.LastSampleAt = now
 	record.acceptedSampleAt = existing.acceptedSampleAt
@@ -1036,7 +1063,7 @@ func (s *MemoryPlanStoreV3) ApplyProgress(_ context.Context, sessionID string, s
 	if record.StoppedAt != nil {
 		return ProgressReceiptV3{}, ErrAttemptStoppedV3
 	}
-	if sample.Sequence <= record.LastSequence {
+	if record.PartyPreparationRevision != 0 || sample.Sequence <= record.LastSequence {
 		return ResolveUnappliedProgressV3(record.LastSequence, record.LastSample, sample, record.acceptedSampleAt)
 	}
 	now := time.Now()
@@ -1083,8 +1110,11 @@ func (s *MemoryPlanStoreV3) StopAttempt(_ context.Context, sessionID, stopID str
 		return receipt, false, nil
 	}
 	now := time.Now()
-	receipt := StopReceiptV3{StopID: stopID, AcceptedSampleAt: record.acceptedSampleAt}
-	if final != nil && final.Sequence > record.LastSequence {
+	receipt := StopReceiptV3{StopID: stopID, Unplayed: record.PartyPreparationRevision != 0, AcceptedSampleAt: record.acceptedSampleAt, PlayedAt: record.acceptedSampleAt}
+	if receipt.PlayedAt.IsZero() {
+		receipt.PlayedAt = record.CreatedAt
+	}
+	if record.PartyPreparationRevision == 0 && final != nil && final.Sequence > record.LastSequence {
 		applied := *final
 		record.LastSequence, record.LastSample = final.Sequence, &applied
 		receipt.AcceptedSampleAt = now
