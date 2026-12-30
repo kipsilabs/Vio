@@ -632,48 +632,12 @@ type mediaAuthModeV3 struct {
 	// credential-sized query once through EXT-X-DEFINE. It changes playlist
 	// text only, so it is not part of plan identity.
 	hlsVariableSubstitution bool
-	// hlsQueryStreamToken puts the stream token of the plan's API-local HLS
-	// URL in the ?st= query instead of the path (transcodeManifestURL). It
-	// holds for hls_variable_substitution_v1 and for a Cast output
-	// (playback.CastSinkV3): a Cast sender reads the token it signs sidecar
-	// subtitle URLs with from the plan URL's query. Like the playlist form, it
-	// changes the stream URL only, so it is not part of plan identity.
-	hlsQueryStreamToken bool
-	// progressiveRangeRefusal is the progressive delivery's
-	// progressive_range_refusal_v1 feature: a progressive remux URL
-	// carries playback.RemuxRangeQueryParam, so the stream refuses a
-	// mid-stream range instead of restarting at its origin. It changes the
-	// stream URL only, so it is not part of plan identity.
-	progressiveRangeRefusal bool
-	// hlsTransportMarker is the hls delivery's hls_transport_marker_v1
-	// feature: the plan's HLS URL carries playback.TransportQueryParam, so a
-	// request from a playlist a replan replaced is refused instead of driving
-	// the new transport. It changes the stream URL only, so it is not part of
-	// plan identity.
-	hlsTransportMarker bool
-	// hlsClientCache is the hls delivery's hls_client_cache_v1 feature: a
-	// copy remux asks for the complete keyframe playlist whatever the
-	// playback.copy_keyframe_playlist setting says.
-	hlsClientCache bool
-	// wholeTitle starts a copy remux at the source's beginning instead of at
-	// the keyframe before the requested position, which the player seeks to.
-	// prepareTransportWithPolicyV3 decides it.
-	wholeTitle bool
-	// freshStart is true only when preparing transport for a brand-new session
-	// created during startPlannedPlaybackV3, where no prior proxy grant can
-	// exist in ProxyGrantStore.
-	freshStart bool
 }
 
-// withNativeDeliveryFeaturesV3 adds the request's delivery opt-ins to mode:
-// the hls playlist-substitution form, the hls transport marker, and the
-// progressive range refusal, and keeps a Cast output's HLS token in the query.
-func withNativeDeliveryFeaturesV3(mode mediaAuthModeV3, req playback.StartRequestV3) mediaAuthModeV3 {
-	mode.hlsVariableSubstitution = playback.HLSVariableSubstitutionV3(req)
-	mode.hlsQueryStreamToken = mode.hlsVariableSubstitution || playback.CastSinkV3(req)
-	mode.progressiveRangeRefusal = playback.ProgressiveRangeRefusalV3(req)
-	mode.hlsTransportMarker = playback.HLSTransportMarkerV3(req)
-	mode.hlsClientCache = playback.HLSClientCacheV3(req)
+// withHLSVariableSubstitutionV3 adds the request's playlist-substitution
+// opt-in to mode. The frozen /api/v1 surface never negotiates it.
+func withHLSVariableSubstitutionV3(r *http.Request, mode mediaAuthModeV3, req playback.StartRequestV3) mediaAuthModeV3 {
+	mode.hlsVariableSubstitution = isNativeAPIV2(r.Context()) && playback.HLSVariableSubstitutionV3(req)
 	return mode
 }
 
@@ -3201,13 +3165,17 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 		timings.mark("unlimited_planning")
 	}
 	appendStartWarningsV3(&result, warnings)
-	response, statusErr := h.startPlannedPlaybackV3(r, userID, profileID, req, requestDigests, requestedFile, effectiveFile, audioIndex, intent, result, clientInfo)
-	if fallback, ok := h.replanWithoutOptionalRouteV3(r.Context(), headerAuthenticatedMediaV3(req.ClientFeatures), func() (playback.PlannerInputV3, bool) {
-		return h.plannerInputV3(r.Context(), planning, req, effectiveFile, audioIndex), true
-	}, result, statusErr); ok {
-		appendStartWarningsV3(&fallback, warnings)
-		result = fallback
-		response, statusErr = h.startPlannedPlaybackV3(r, userID, profileID, req, requestDigests, requestedFile, effectiveFile, audioIndex, intent, result, clientInfo)
+	// The fresh-start resolve deferred its full audio/subtitle enumeration and
+	// handed back the probe to run once the transport has committed. Mark the
+	// plan provisional now, before the transport commit and before the attempt
+	// record is written, so an idempotent replay of this attempt republishes the
+	// same provisional truth instead of appearing fully probed. tracks_pending
+	// is part of the deferred_track_inventory_v1 lifecycle, so it is only
+	// advertised to a surface/client that negotiated it: the frozen /api/v1
+	// contract and a v2 client that did not advertise the feature keep the
+	// byte-for-byte response they had before.
+	if deferredProbe != nil && result.Plan != nil && h.deferTrackInventoryNegotiatedV3(r, req) {
+		result.Plan.TracksPending = true
 	}
 	// Hand the substitution cause to the plan before the commit.
 	// publishSubstitutionFieldsV3 runs after the transport is prepared and only
@@ -4628,18 +4596,7 @@ func (h *PlaybackHandler) startPlannedPlaybackV3(r *http.Request, userID int, pr
 		return playback.DecisionResponseV3{}, sessionStartErrorV3(err)
 	}
 	abort := func() { _ = h.stopPlaybackSessionByID(context.WithoutCancel(r.Context()), session.ID, "") }
-	// discard is an abort without history or a provider notice.
-	discard := func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), partyCleanupTimeout)
-		defer cancel()
-		h.discardRefusedStartSessionV3(cleanup, session.ID)
-	}
-	if intent.partyRevision != 0 || result.OptionalRoute() {
-		// Neither a failed preparation nor a refused optional route has
-		// actually played.
-		abort = discard
-	}
-	if req.ProgressPersistence == playback.ProgressPersistenceClientV3 || !sessionKeepsMultipartProgressV3(effectiveFile, req.ClientFeatures) {
+	if req.ProgressPersistence == playback.ProgressPersistenceClientV3 || !sessionOwnsResumeTimelineV3(effectiveFile) {
 		if err := h.sessionMgr.SetProgressPersistenceDisabled(session.ID, true); err != nil {
 			abort()
 			return playback.DecisionResponseV3{}, &transportErrorV3{
@@ -5039,65 +4996,7 @@ func (h *PlaybackHandler) prepareTransportV3(r *http.Request, session *playback.
 }
 
 func (h *PlaybackHandler) prepareTransportWithPolicyV3(r *http.Request, session *playback.Session, file *models.MediaFile, result playback.PlannerResultV3, mode mediaAuthModeV3, policy config.PlaybackRoutingPolicy) (preparedTransportV3, *transportErrorV3) {
-	mode.wholeTitle = mode.hlsClientCache && h.copyListsWholeTitleV3(r.Context(), file, result)
-	var requested playback.TimelineV3
-	if result.Plan != nil {
-		requested = result.Plan.Timeline
-	}
-	transport, err := h.prepareTransportWithPolicyAndExclusionsV3(r, session, file, result, mode, policy, nil)
-	if err != nil && mode.hlsClientCache && !result.ClientCacheCopy && errors.Is(err.cause, transcodenode.ErrKeyframePlaylistAttestationMismatch) {
-		// Every node left is too old for a keyframe playlist. The client only
-		// prefers one, and this route has no other to fall back to, so ask for
-		// the copy those nodes have always run.
-		result.Plan.Timeline = requested
-		mode.hlsClientCache, mode.wholeTitle = false, false
-		transport, err = h.prepareTransportWithPolicyAndExclusionsV3(r, session, file, result, mode, policy, nil)
-	}
-	if err == nil && mode.wholeTitle && !transport.keyframePlan.planned {
-		// The executor kept FFmpeg's playlist after all, as a node too old to
-		// report its plan does. That playlist grows from the beginning and does
-		// not reach the requested position yet, so start there instead, once
-		// the node confirms the first job is gone. rollbackRequired is not for
-		// this: it adopts a job it cannot stop, and no session names this one.
-		var cancelErr error
-		if transport.nodeURL != "" {
-			cancelErr = h.tm.CancelRemoteTranscode(r.Context(), transport.transportID, transport.nodeURL)
-		}
-		transport.rollback()
-		result.Plan.Timeline = requested
-		if cancelErr != nil {
-			return preparedTransportV3{}, &transportErrorV3{reason: transcodeStartFailedReasonV3, message: "The selected transcode node did not confirm that a replaced start stopped.", retryable: true, cause: cancelErr}
-		}
-		mode.wholeTitle = false
-		transport, err = h.prepareTransportWithPolicyAndExclusionsV3(r, session, file, result, mode, policy, nil)
-	}
-	if err == nil {
-		configurePlannedCopyTimelineV3(result.Plan, transport.keyframePlan)
-	}
-	return transport, err
-}
-
-// copyListsWholeTitleV3 reports whether result resumes an HLS copy whose
-// source has the keyframe index a playlist of the whole title is planned from,
-// and whose position that playlist reaches: it ends with the video, which audio
-// can outlast.
-// It is asked before anything starts, so a source without one costs no
-// abandoned transport.
-func (h *PlaybackHandler) copyListsWholeTitleV3(ctx context.Context, file *models.MediaFile, result playback.PlannerResultV3) bool {
-	if result.Plan == nil || result.Plan.Delivery != playback.DeliveryRemuxHLSV3 ||
-		result.Plan.Timeline.SourceStartSeconds <= 0 || file == nil || file.IsAudioOnly() {
-		return false
-	}
-	plannedSeconds := h.plannedCopySeconds
-	if plannedSeconds == nil {
-		plannedSeconds = playback.PlannedCopySeconds
-	}
-	source := sourceExecutionMetadataV3(file, result)
-	return result.Plan.Timeline.SourceStartSeconds < plannedSeconds(ctx, playback.TranscodeOpts{
-		InputPath: file.FilePath, FFmpegPath: h.playbackConfig().FFmpegPath,
-		SourceVideoCodec: source.VideoCodec, TargetCodecVideo: "copy", CopyVideoMPEGTS: playback.PlanCopiesVideoAsMPEGTSV3(*result.Plan),
-		TotalDuration: source.DurationSeconds, SegmentDuration: playback.DefaultSegmentDuration, KeyframePlaylist: true,
-	})
+	return h.prepareTransportWithPolicyAndExclusionsV3(r, session, file, result, mode, policy, nil)
 }
 
 func (h *PlaybackHandler) prepareTransportWithPolicyAndExclusionsV3(
@@ -5109,7 +5008,18 @@ func (h *PlaybackHandler) prepareTransportWithPolicyAndExclusionsV3(
 	policy config.PlaybackRoutingPolicy,
 	initialExcludedShapes map[string]struct{},
 ) (preparedTransportV3, *transportErrorV3) {
-	timeline, timelineErr := h.prepareTransportTimelineV3(r.Context(), session, file, result, mode.wholeTitle)
+	if !shouldUsePooledPlaybackNodeV3(file) {
+		policy.RemuxExecution = config.PlaybackExecutionAPIOnly
+		policy.VideoTranscodeExecution = config.PlaybackExecutionAPIOnly
+		policy.RemuxEgress = config.PlaybackEgressAPIOnly
+		policy.VideoTranscodeEgress = config.PlaybackEgressAPIOnly
+		policy.DirectPlayEgress = config.PlaybackEgressAPIOnly
+	} else if isVirtualPlaybackFile(file) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(file.FilePath)), virtualPlaybackPrefix) {
+		policy.RemuxExecution = config.PlaybackExecutionAPIOnly
+		policy.RemuxEgress = config.PlaybackEgressAPIOnly
+		policy.DirectPlayEgress = config.PlaybackEgressAPIOnly
+	}
+	timeline, timelineErr := h.prepareTransportTimelineV3(r.Context(), session, file, result)
 	if timelineErr != nil {
 		return preparedTransportV3{}, timelineErr
 	}
@@ -5364,7 +5274,248 @@ func (h *PlaybackHandler) validateLocalProgressiveCapabilitiesV3(ctx context.Con
 	return nil
 }
 
-func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, session *playback.Session, file *models.MediaFile, result playback.PlannerResultV3, wholeTitle bool) (preparedTimelineV3, *transportErrorV3) {
+// copySeekAnchorAttemptBudget sizes one copy-video seek-anchor attempt against
+// the link's adaptive per-attempt budget and the caller's remaining time, and
+// reports whether a retry is reserved for it. remaining is the caller's whole
+// remaining budget, for logging.
+//
+// The budget is the adaptive attempt size clamped to what the caller has left
+// after the scheduling margin, so an attempt started here can never be
+// truncated by the caller's deadline and answer that deadline instead of the
+// anchor failure. When the caller can hold two adaptive attempts the first one
+// is capped at its adaptive size and a retry is reserved; when it cannot, the
+// first attempt keeps everything usable and no retry is planned, because
+// splitting a window that cannot hold two full attempts would truncate both of
+// them — a link whose probe needs 4.7s cut to half its window twice serves
+// neither attempt, while one honest attempt plus a clear retryable verdict
+// leaves the client's own seek retry the chance to land.
+//
+// This replaces the previous "does a full second probe still fit?" gate, which
+// compared a *freshly re-derived* adaptive attempt (sized from the observation
+// the expired attempt had just recorded, so twice a 10s stall) against the
+// remaining deadline. On a slow-but-alive provider that gate could never pass,
+// so the retry was skipped and one slow attempt ended the session.
+func copySeekAnchorAttemptBudget(ctx context.Context, adaptive time.Duration, reserveRetry bool) (budget time.Duration, retryReserved bool, remaining time.Duration) {
+	if ctx == nil {
+		return adaptive, reserveRetry, 0
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return adaptive, reserveRetry, 0
+	}
+	remaining = time.Until(deadline)
+	usable := remaining - copySeekProbeRetryMargin
+	if usable <= 0 {
+		// No room to reserve a retry. One attempt bounded by what is actually
+		// left keeps the single-probe behavior a tight caller had before: a fast
+		// provider still lands, and a slow one fails with the retryable anchor
+		// verdict instead of being handed a second attempt the deadline would
+		// truncate.
+		if remaining <= 0 {
+			return 0, false, remaining
+		}
+		if adaptive > remaining {
+			adaptive = remaining
+		}
+		return adaptive, false, remaining
+	}
+	if adaptive > usable {
+		adaptive = usable
+		retryReserved = false
+	} else {
+		retryReserved = reserveRetry && usable >= 2*adaptive
+	}
+	return adaptive, retryReserved, remaining
+}
+
+// copySeekAnchorRetryAttemptBudget sizes the attempt the viewer's once-only
+// retry grant bought. The extended window is that retry's whole budget, so the
+// first attempt's retry-reservation margin must not shorten it: that margin
+// keeps room for a second try inside a short first-output window, and applying
+// it here would answer a caller whose remaining time sits between the margin
+// and the extended window with the first attempt's short window again — the
+// exact refusal the grant exists to escape. The caller's actual deadline still
+// bounds the attempt, and a caller with no time left gets zero.
+func copySeekAnchorRetryAttemptBudget(ctx context.Context, window time.Duration) (budget time.Duration, remaining time.Duration) {
+	if window <= 0 {
+		return 0, 0
+	}
+	if ctx == nil {
+		return window, 0
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return window, 0
+	}
+	remaining = time.Until(deadline)
+	if remaining <= 0 {
+		return 0, remaining
+	}
+	if window > remaining {
+		return remaining, remaining
+	}
+	return window, remaining
+}
+
+// virtualTransportSameReleaseRetryKey marks a start request that has already
+// spent its one same-release transport retry, so a retry that itself fails
+// transiently walks to an alternate instead of retrying in a loop.
+type virtualTransportSameReleaseRetryKey struct{}
+
+func withVirtualTransportSameReleaseRetried(ctx context.Context) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, virtualTransportSameReleaseRetryKey{}, true)
+}
+
+func virtualTransportSameReleaseRetried(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	retried, _ := ctx.Value(virtualTransportSameReleaseRetryKey{}).(bool)
+	return retried
+}
+
+// publishSubstitutionFieldsV3 sets the additive substitution fields on a plan
+// when the effective release differs from the requested row. It is called after
+// the plan identity is finalized inside the planner, so the UI-only fields
+// never change the plan hash, and it is a no-op for the ordinary same-release
+// case (effectiveFileID == requestedFileID) or an unknown effective row. A
+// reason already carried from the resolve walk wins over the caller's fallback
+// so the more specific cause is preserved.
+func publishSubstitutionFieldsV3(plan *playback.PlanV3, requestedFileID, effectiveFileID int, fallbackReason string) {
+	if plan == nil || effectiveFileID <= 0 || effectiveFileID == requestedFileID {
+		return
+	}
+	if plan.SubstitutionReason == "" {
+		plan.SubstitutionReason = fallbackReason
+	}
+	plan.SubstitutedFromFileID = requestedFileID
+}
+
+// replanSubstitutionReasonV3 classifies why a replan commits a release other
+// than the row the viewer selected, into the additive substitution_reason
+// vocabulary. A cause already named on the plan wins (a version-pick hunt or a
+// transport alternate knows more than the replan does); otherwise the replan's
+// own evidence names the move: a candidate rotation for a decode rejection, a
+// failure-recovery rotation for a transport failure, and anything else as a
+// release the planner could not keep. It never invents a dead-release verdict,
+// which needs a confirmation only the resolver can give.
+func replanSubstitutionReasonV3(plan *playback.PlanV3, req playback.ReplanRequestV3, decodeRotation bool) string {
+	if plan != nil && plan.SubstitutionReason != "" {
+		return plan.SubstitutionReason
+	}
+	switch {
+	case decodeRotation:
+		return substitutionReasonDecodeRejectedV3
+	case failureRecoveryOperationV3(req.EffectiveOperation()):
+		return substitutionReasonTransportFailedV3
+	default:
+		return substitutionReasonVersionNotPlayableV3
+	}
+}
+
+// recoverVirtualTransportSameReleaseV3 spends one bounded same-release retry
+// after a transient provider error, before the caller walks to another edition.
+// It fires only for a transient cause, only once per request (the retry marks
+// its context so a second transient failure does not loop), and only after a
+// short pause so a provider that is already failing is not hammered.
+//
+// attempt re-runs the transport for the same release; it returns the retry's
+// response and true only when that attempt succeeded. retried=false covers a
+// non-transient cause, a request that already retried, a context that cannot
+// fit the pause, and a retry that failed again — every case where the caller
+// should proceed to its alternate walk or persist the terminal.
+func (h *PlaybackHandler) recoverVirtualTransportSameReleaseV3(
+	ctx context.Context,
+	transient bool,
+	attempt func(context.Context) (playback.DecisionResponseV3, *transportErrorV3),
+) (playback.DecisionResponseV3, bool) {
+	if !transient || attempt == nil || virtualTransportSameReleaseRetried(ctx) {
+		return playback.DecisionResponseV3{}, false
+	}
+	retryCtx := withVirtualTransportSameReleaseRetried(withVirtualRelayFreshRegistration(ctx))
+	if !h.waitCopySeekAnchorBackoff(retryCtx, 0) {
+		return playback.DecisionResponseV3{}, false
+	}
+	slog.InfoContext(ctx, "virtual playback transport failed once on a transient provider error; retrying the same release",
+		logComponentKey, playbackLogValueV3)
+	response, retryErr := attempt(retryCtx)
+	if retryErr != nil {
+		return playback.DecisionResponseV3{}, false
+	}
+	return response, true
+}
+
+// waitCopySeekAnchorBackoff pauses before retrying a candidate after a
+// transient provider (upstream 5xx) failure. It returns false when the pause
+// would leave no room for the retry it precedes, so the retry is skipped
+// instead of started without time to finish. remaining is the caller's whole
+// remaining budget as reported by copySeekAnchorAttemptBudget; 0 means the
+// caller had no deadline.
+func (h *PlaybackHandler) waitCopySeekAnchorBackoff(ctx context.Context, remaining time.Duration) bool {
+	d := copySeekAnchorTransientBackoff
+	if remaining > 0 && remaining <= copySeekProbeRetryMargin+d {
+		return false
+	}
+	if d <= 0 {
+		return false
+	}
+	if h != nil && h.copySeekAnchorBackoff != nil {
+		return h.copySeekAnchorBackoff(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// lookupCachedCopySeekAnchorV3 answers a remux copy seek from the shared anchor
+// cache without resolving the source, so a proven cache hit skips the eager
+// pinned-relay reopen and the FFmpeg probe. It returns true only for a position
+// strictly inside an interval a prior probe already proved; the exact observed
+// boundary and any unproven position fall through to a fresh probe, so seek
+// accuracy is unchanged. A test that installs its own probe seam
+// (copySeekAnchor) without a lookup seam owns the whole anchor path, so the
+// process-wide cache is bypassed there and the injected probe still runs.
+func (h *PlaybackHandler) lookupCachedCopySeekAnchorV3(ffmpegPath, sourceIdentity string, requestedSeekSeconds float64, segmentDuration int) (float64, int, bool) {
+	if h == nil {
+		return 0, 0, false
+	}
+	if h.copySeekAnchorLookup != nil {
+		return h.copySeekAnchorLookup(ffmpegPath, sourceIdentity, requestedSeekSeconds, segmentDuration)
+	}
+	if h.copySeekAnchor != nil {
+		return 0, 0, false
+	}
+	return playback.LookupCachedCopySeekAnchor(ffmpegPath, sourceIdentity, requestedSeekSeconds, segmentDuration)
+}
+
+// copySeekAnchorFailureLevel reports how a failed copy-video seek-anchor resolve
+// is logged. A transient provider failure or the probe's own per-attempt budget
+// expiring is not evidence against the release: the enclosing start may retry the
+// same release on another candidate and succeed (production logged ERROR for a
+// first attempt that timed out at its 5 s budget and then resolved on the retry
+// four seconds later). Those are warnings. ERROR is reserved for a failure
+// neither category explains, which is the terminal case an operator must look
+// at.
+func copySeekAnchorFailureLevel(seekFailure bool) slog.Level {
+	if seekFailure {
+		return slog.LevelWarn
+	}
+	return slog.LevelError
+}
+
+func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, session *playback.Session, file *models.MediaFile, result playback.PlannerResultV3) (preparedTimelineV3, *transportErrorV3) {
+	// The copy-video seek anchor is resolved here, before any route is selected
+	// or FFmpeg spawned. Attribute its cost to its own phase so a seek start's
+	// stall is not misread as route or spawn time.
+	defer recordTransportPhaseV3(ctx, "transport_anchor", time.Now())
 	if result.Plan == nil {
 		return preparedTimelineV3{}, nil
 	}
@@ -5378,10 +5529,6 @@ func (h *PlaybackHandler) prepareTransportTimelineV3(ctx context.Context, sessio
 		if file != nil && file.IsAudioOnly() {
 			configureCopyRemuxTimelineV3(result.Plan, requested)
 			return preparedTimelineV3{seekSeconds: requested, streamOriginSeconds: requested}, nil
-		}
-		if wholeTitle {
-			configureCopyRemuxTimelineV3(result.Plan, 0)
-			return preparedTimelineV3{copySeekAnchorResolved: true}, nil
 		}
 		origin, startSegment := 0.0, 0
 		if requested > 0 {
@@ -7969,8 +8116,21 @@ func (h *PlaybackHandler) prepareLocalTransportV3(r *http.Request, session *play
 	unlock := h.tm.LockSessionLifecycle(session.ID)
 	opts := playback.TranscodeOpts{InputPath: file.FilePath, MediaFileID: file.ID, OutputDir: outputDir, OutputSubdir: outputSubdir, SessionID: session.ID, SourceVideoCodec: sourceMetadata.VideoCodec, SourceVideoProfile: sourceProfile, SourceVideoBitDepth: sourceBitDepth, SourceVideoProgressive: sourceMetadata.VideoProgressive, SourceVideoWidth: sourceMetadata.VideoWidth, SourceVideoHeight: sourceMetadata.VideoHeight, SourceAudioChannels: result.SourceAudioChannels, SoftwareVideoDecode: sourceMetadata.SoftwareVideoDecode, ToneMapPolicy: result.ToneMapPolicy, ToneMapMode: result.ToneMapMode, ToneMapSourceKind: result.ToneMapSourceKind, ToneMapRecipeVersion: result.ToneMapRecipeVersion, ToneMapPreflightRequired: result.ToneMapPreflightRequired, ToneMapSourceRevision: result.ToneMapSourceRevision, VideoBitstreamFilter: videoBitstreamFilterForPlanV3(result.Plan), VideoSampleEntry: videoSampleEntryForPlanV3(result.Plan), VideoRange: copyHLSVideoRangeV3(file, result, videoCodec), SeekSeconds: timeline.seekSeconds, StreamOriginSeconds: timeline.streamOriginSeconds, CopySeekAnchorResolved: timeline.copySeekAnchorResolved, StartSegmentNumber: timeline.startSegmentNumber, TargetResolution: result.TargetResolution, TargetCodecVideo: videoCodec, TargetCodecAudio: result.TargetAudioCodec, TargetAudioChannels: result.TargetAudioChannels, TargetAudioBitrateKbps: result.TargetAudioBitrateKbps, TargetBitrateKbps: result.TargetBitrateKbps, SegmentDuration: playback.DefaultSegmentDuration, KeyframePlaylist: cfg.KeyframePlaylist && videoCodec == "copy", SegmentRetentionSeconds: cfg.SegmentRetentionSeconds, FFmpegPath: cfg.FFmpegPath, HWAccel: cfg.HWAccel, HWDevice: cfg.HWDevice, AudioTrackIndex: plannedAudioStreamOrdinalV3(file, result, session.AudioTrackIndex), SubtitleTrackIndex: result.SubtitleTransportTrackIndex, SubtitleBurnIn: result.SubtitleBurnIn, SubtitleCodec: result.SubtitleCodec, SubtitleRendition: result.SubtitleRendition, SubtitleRenditionTracks: result.SubtitleRenditionTracks, SubtitleRenditionSource: result.SubtitleRenditionSource, TotalDuration: sourceMetadata.DurationSeconds, FastStart: true, NodeType: playbackNodeIntegratedV3, ExecutionMode: playbackNodeIntegratedV3, FFmpegLogSink: h.FFmpegLogSink}
 	opts.CopyVideoMPEGTS = playback.PlanCopiesVideoAsMPEGTSV3(*result.Plan)
-	opts.KeyframePlaylist = videoCodec == "copy" && (mode.hlsClientCache || cfg.KeyframePlaylistFor(opts.CopyVideoMPEGTS))
-	opts.CopyAudioCodec = copiedAudioCodecV3(result)
+	// Carry the durable virtual identity into the transport. The restart paths
+	// already do this; the normal start did not, so a copy-video start could not
+	// name the source it was reading and could not warm its keyframe index for
+	// the first seek. The plan's bound candidate URI is always present, even
+	// when the effective file row is already a resolved relay input.
+	canonicalInput := strings.TrimSpace(result.Plan.EffectiveVirtualURI)
+	if canonicalInput == "" {
+		canonicalInput = strings.TrimSpace(session.VirtualSourceURI)
+	}
+	if canonicalInput == "" && isVirtualPlaybackFile(file) {
+		canonicalInput = strings.TrimSpace(file.FilePath)
+	}
+	if canonicalInput != "" {
+		opts.CanonicalInputPath = canonicalInput
+	}
 	if opts.ToneMapMode != "" {
 		opts.ToneMapDVConfigPresent = sourceMetadata.ToneMapDVConfigPresent
 		opts.ToneMapDVBLCompatIDPresent = sourceMetadata.ToneMapDVBLCompatIDPresent
@@ -8312,9 +8472,6 @@ func (h *PlaybackHandler) prepareRemoteTransportV3(r *http.Request, session *pla
 		req.CopyFMP4RecipeVersion = playback.CopyFMP4RecipeVersion
 	}
 	req.CopyVideoMPEGTS = playback.PlanCopiesVideoAsMPEGTSV3(*result.Plan)
-	req.HLSVariableSubstitution = mode.hlsVariableSubstitution
-	req.KeyframePlaylist = videoCodec == "copy" && (mode.hlsClientCache || h.playbackConfig().KeyframePlaylistFor(req.CopyVideoMPEGTS))
-	req.CopyAudioCodec = copiedAudioCodecV3(result)
 	if playback.IsAudioToAACStereoDownmixV3(req.SourceAudioChannels, req.TargetCodecAudio, req.TargetAudioChannels) {
 		// Remote attestation uses the explicit effective layout even though zero
 		// means stereo to the local AAC argument builder.
@@ -12718,33 +12875,19 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 	if !seekReanchor {
 		deliveryChange = deliveryChangeV3(record.CurrentPlan.Delivery, previousPlayMethod, result.Plan.Delivery, result.PlayMethod)
 	}
-	// A surround conversion refused by admission or route preparation is
-	// replaced once by the route it improved on, and the replacement is
-	// rebuilt from admission. A seek reanchor replays its frozen recipe, so
-	// it reports the refusal instead.
-	optionalFallbackUsed := false
-	optionalFallback := func(refusal *transportErrorV3) (playback.PlannerResultV3, bool) {
-		if seekReanchor || optionalFallbackUsed {
-			return result, false
-		}
-		// The fallback is planned as planReplanV3 plans: the attempt's pinned
-		// renditions, and no plan at all when a selected downloaded subtitle
-		// cannot be listed, so the refusal stands rather than turn it off.
-		fallback, ok := h.replanWithoutOptionalRouteV3(r.Context(), mode, func() (playback.PlannerInputV3, bool) {
-			additional, inventoryErr := h.listDownloadedSubtitlesV3(r.Context(), effectiveFile)
-			if inventoryErr != nil && selectsDownloadedSubtitleV3(effectiveFile, start) {
-				return playback.PlannerInputV3{}, false
-			}
-			input := h.plannerInputWithSubtitlesV3(r.Context(), planning.planningV3, start, effectiveFile, audioIndex, additional)
-			input.CueIndexedSubtitleTracks = planning.renditionTracks.cueIndexedSubtitleTracks(effectiveFile, start)
-			return input, true
-		}, result, refusal)
-		if ok {
-			optionalFallbackUsed = true
-			cancelReservation()
-			appendReplanDegradationWarningsV3(fallback.Plan, audioDegraded, subtitleDegraded, subtitleNotShown)
-		}
-		return fallback, ok
+	// The marker is scoped to the native v2 surface, like the deferred
+	// track-inventory hint (tracks_pending): the frozen /api/v1 bridge must not
+	// grow a new field, so a v1 response never exposes it. It is assigned — to
+	// nil on v1 and on a seek reanchor — unconditionally, never only when
+	// non-nil: a seek replays the durable route verbatim via
+	// frozenSeekReanchorResultV3, which copies record.CurrentPlan wholesale and
+	// therefore already carries any marker stamped on the recovery plan that
+	// produced the current route, so an omitted assignment would re-emit a stale
+	// A->B swap. A nil assignment clears it on both surfaces.
+	if isNativeAPIV2(r.Context()) {
+		result.Plan.DeliveryChange = deliveryChange
+	} else {
+		result.Plan.DeliveryChange = nil
 	}
 	// A client that ignores selection_unavailable and replays the exact same
 	// unhonorable subtitle pick would otherwise receive a brand-new playable
@@ -12827,27 +12970,19 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 		if frozenErr != nil {
 			return playback.DecisionResponseV3{}, *record, nil, subtitleArtifactErrorV3("Failed to freeze the selected subtitle identity.", frozenErr)
 		}
-	}()
-	for {
-		admissionErr := h.checkReplacementAdmissionV3(r.Context(), session, result)
-		if fallback, ok := optionalFallback(admissionErr); ok {
-			result = fallback
-			continue
-		}
-		if admissionErr != nil {
-			return playback.DecisionResponseV3{}, *record, nil, admissionErr
-		}
-		_, reservationHeld = h.sessionMgr.(replacementReservationCancellerV3)
-		if bounded, ok := h.sessionMgr.(replacementDeadlineV3); ok {
-			completeBy = bounded.ReplacementDeadline(session.ID)
-		}
-		if !completeBy.IsZero() {
-			preparation, cancel := context.WithDeadline(request.Context(), completeBy)
-			endPreparation = cancel
-			r = request.WithContext(preparation)
-		}
-		result.Plan.SessionID = session.ID
-		artifactRecipe = record.FrozenRecipe
+		artifactRecipe = frozenRecipe
+	}
+	// Resolve every fallible subtitle and frozen-route check before transport
+	// preparation publishes a stable proxy grant. An existing client can issue
+	// a GET against that grant immediately, even though this replan response has
+	// not returned yet, so errors after publication would require canceling an
+	// already admitted successor.
+	// Every replan keeps the SRT representation the attempt already published;
+	// a seek reanchor must also reproduce its frozen artifact exactly. An
+	// attempt started by a server that did not know subrip_sidecar_v1 may carry
+	// the feature beside WebVTT URLs.
+	artifactFeatures := replanSubtitleFeaturesV3(record, start.ClientFeatures)
+	if err := h.attachSubtitleArtifactV3(r.Context(), session.ID, effectiveFile, result.Plan, result.SubtitleTrackIndex, &artifactRecipe, artifactFeatures); err != nil {
 		if !seekReanchor {
 			return playback.DecisionResponseV3{}, *record, nil, subtitleArtifactErrorV3("Failed to prepare the selected subtitle artifact.", err)
 		}
@@ -12988,12 +13123,13 @@ func (h *PlaybackHandler) executeReplanV3(r *http.Request, record *playback.Atte
 			)
 		} else {
 			var transportErr *transportErrorV3
-			transport, transportErr = h.prepareTransportV3(r, session, effectiveFile, result, mode)
-			r = request
-			if fallback, ok := optionalFallback(routePreparationErrorV3(transportErr)); ok {
-				endPreparation()
-				result = fallback
-				continue
+			transportRequest := r
+			if proxyOriginRecovery {
+				policy := h.playbackRoutingPolicyForContextV3(r.Context())
+				policy.DirectPlayEgress = config.PlaybackEgressAPIOnly
+				policy.RemuxEgress = config.PlaybackEgressAPIOnly
+				policy.VideoTranscodeEgress = config.PlaybackEgressAPIOnly
+				transportRequest = r.WithContext(withPlaybackRoutingPolicySnapshotV3(r.Context(), policy))
 			}
 			// A decode-driven candidate rotation tells transport preparation to
 			// serve the plan's replacement candidate rather than the session's

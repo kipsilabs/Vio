@@ -737,8 +737,22 @@ type PlaybackHandler struct {
 	PlaybackConfig func() config.PlaybackConfig
 	FFmpegLogSink  playback.FFmpegLogSink
 	copySeekAnchor copySeekAnchorResolver
-	// plannedCopySeconds is a test seam; nil uses playback.PlannedCopySeconds.
-	plannedCopySeconds func(context.Context, playback.TranscodeOpts) float64
+	// copySeekAnchorLookup is a test seam for the lazy copy-video seek-anchor
+	// cache lookup that lets a proven cache hit skip the eager pinned-relay
+	// reopen. Nil uses the process-wide anchor cache. A test that installs
+	// copySeekAnchor without this seam owns the whole anchor path, so the
+	// process-wide cache is bypassed and its injected probe still runs.
+	copySeekAnchorLookup func(ffmpegPath string, sourceIdentity string, requestedSeekSeconds float64, segmentDuration int) (float64, int, bool)
+	// copySeekAnchorBackoff is a test seam for the bounded pause before
+	// retrying the same candidate after a transient provider (upstream 5xx)
+	// anchor failure. Nil uses the real timer wait.
+	copySeekAnchorBackoff func(ctx context.Context, d time.Duration) bool
+	// copySeekAnchorRefusals remembers retryable seek-anchor refusals this
+	// handler answered, so the viewer's next start for the same requested file
+	// and target is treated as the retry it is (see
+	// playback_seek_anchor_retry.go). Handler-scoped so test fixtures do not
+	// share one refusal history.
+	copySeekAnchorRefusals *seekAnchorRefusalTracker
 	// transcodeStart is a test seam; nil uses playback.ResolveTranscodeStart.
 	transcodeStart transcodeStartResolver
 	// autoTranscodePipelineV3 is a test seam for the hw_accel=auto fallback
@@ -2104,13 +2118,6 @@ func (h *PlaybackHandler) persistProgress(ctx context.Context, session *playback
 		// alone; the stop (persistStopAndHistory) refreshes it for the play,
 		// and marking the item watched refreshes it here.
 		notifySignalsChanged(ctx, h.signalsNotifier, session.UserID, session.ProfileID)
-		// Report the watch here too, not only at the stop: a play whose stop
-		// never arrives (closed tab, killed app) still finished the item, and
-		// the observer takes a finished movie off the watchlist.
-		if h.CompletionObserver != nil {
-			h.CompletionObserver.HandleWatchedCompleted(ctx, session.UserID, session.ProfileID, []string{targetID})
-		}
-		evt.PublishProfileState(context.WithoutCancel(ctx), h.EventsHub, session.UserID, session.ProfileID)
 	}
 }
 

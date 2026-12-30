@@ -187,7 +187,7 @@ func TestCacheTargetArtworkHoldsWorkerBudget(t *testing.T) {
 // other server recovers them as abandoned while they wait.
 func TestClaimedJobsPastTheirStartDeadlineGoBackToTheQueue(t *testing.T) {
 	claimStarted := time.Now()
-	if got, want := latestImageCacheJobStart(claimStarted).Sub(claimStarted), ImageCacheLeaseDuration-ImageCacheJobTimeout-imageCacheStoreReserve; got != want {
+	if got, want := latestImageCacheJobStart(claimStarted).Sub(claimStarted), ImageCacheLeaseDuration-ImageCacheJobTimeout; got != want {
 		t.Fatalf("start window = %s, want %s from the claim's start", got, want)
 	}
 
@@ -206,8 +206,8 @@ func TestClaimedJobsPastTheirStartDeadlineGoBackToTheQueue(t *testing.T) {
 
 	// A claim that began a full start window ago: the window ran out while
 	// the claim and the page waited.
-	stats := p.runClaimedJobs(context.Background(), "w1", claimed, 3,
-		time.Now().Add(-(ImageCacheLeaseDuration-ImageCacheJobTimeout-imageCacheStoreReserve)-time.Second), false)
+	stats := p.processClaimedJobs(context.Background(), "w1", claimed, 3,
+		time.Now().Add(-(ImageCacheLeaseDuration-ImageCacheJobTimeout)-time.Second))
 	if len(cacher.byteReqs) != 0 || stats.Succeeded != 0 {
 		t.Fatalf("copies = %d, stats = %+v; want none past the start deadline", len(cacher.byteReqs), stats)
 	}

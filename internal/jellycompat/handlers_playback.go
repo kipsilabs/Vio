@@ -338,35 +338,39 @@ type PlaybackWatchStopConfirmer interface {
 
 // PlaybackHandler serves Jellyfin playback negotiation endpoints.
 type PlaybackHandler struct {
-	cfg            *config.Config
-	content        ContentService
-	codec          *ResourceIDCodec
-	deviceProfiles *DeviceProfileStore
-	playbackStore  CompatPlaybackStore
-	sessionMgr     SessionManagerInterface
-	fileResolver   FilePathResolver
-	// itemFiles lists an item's files, to place a part on the whole item.
-	itemFiles     catalog.FileVersionFetcher
-	downloads     DownloadServer       // nil refuses /Items/{id}/Download
-	accessFilter  AccessFilterResolver // the viewer's scope for downloads
-	storeProvider userstore.UserStoreProvider
-	ScopeResolver ScopeResolver
-	NodePlanner   nodepool.SessionPlanner
-	JWTSecret     string
-	// StreamTokens mints proxy stream tokens in the format the proxy
-	// verifies; nil keeps every token HS256 under JWTSecret.
-	StreamTokens *auth.StreamTokens
-	// NodeKeys signs calls to transcode nodes with each node's own key.
-	NodeKeys nodeauth.Keyring
-	// SourceGrants grants a transcode node the source of each start; nil
-	// sends none.
-	SourceGrants    nodesource.FileGranter
-	signalsNotifier signalsChangedNotifier
-	// events tells Silo's own clients about a finished or stopped play. Optional.
-	events UserStateEvents
-	// completionObserver hears about each item a progress report marks
-	// watched; it takes a finished movie off the watchlist. Optional.
-	completionObserver      watchstate.CompletionObserver
+	cfg                            *config.Config
+	content                        ContentService
+	codec                          *ResourceIDCodec
+	deviceProfiles                 *DeviceProfileStore
+	DeviceProfilePersister         DeviceProfilePersister
+	VirtualMediaResolver           VirtualMediaResolver
+	VirtualMediaRefreshResolver    VirtualMediaRefreshResolver
+	VirtualMediaDetailedResolver   VirtualMediaDetailedResolver
+	VirtualPlaybackStreamLister    VirtualPlaybackStreamLister
+	VirtualSourceProber            VirtualSourceProber
+	VirtualSourceProberWithHeaders VirtualSourceProberWithHeaders
+	VirtualFileSaver               VirtualFileSaver
+	VirtualFileMetadataSaver       VirtualFileMetadataSaver
+	VirtualCandidateFileLookup     VirtualCandidateFileLookup
+	RemoteStreamRelay              RemoteStreamRelay
+	AllowInsecureVirtual           func(int) bool
+	AllowPrivateStreams            func(int) bool
+	compatBackgroundMu             sync.Mutex
+	compatBackgroundClosed         bool
+	compatBackgroundWG             sync.WaitGroup
+	playbackStore                  CompatPlaybackStore
+	sessionMgr                     SessionManagerInterface
+	fileResolver                   FilePathResolver
+	downloads                      DownloadServer       // nil refuses /Items/{id}/Download
+	accessFilter                   AccessFilterResolver // the viewer's scope for downloads
+	storeProvider                  userstore.UserStoreProvider
+	ScopeResolver                  ScopeResolver
+	NodePlanner                    nodepool.SessionPlanner
+	// NodeKeys signs calls to stream nodes with each node's own key when the
+	// deployment has issued them; nil keeps the shared JWT secret.
+	NodeKeys                nodeauth.Keyring
+	JWTSecret               string
+	signalsNotifier         signalsChangedNotifier
 	FFmpegPath              string
 	HWAccel                 string
 	TranscodeDir            string

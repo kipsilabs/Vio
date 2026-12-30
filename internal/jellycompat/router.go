@@ -212,9 +212,7 @@ func NewRouter(deps Dependencies) chi.Router {
 	if deps.RecWorker != nil {
 		playbackHandler.signalsNotifier = deps.RecWorker
 	}
-	playbackHandler.events = deps.UserStateEvents
-	playbackHandler.completionObserver = deps.WatchCompletionObserver
-	playbackHandler.ratings = shownRatings
+	playbackHandler.SettingsRepo = deps.SettingsRepo
 	playbackHandler.RecipeNodeStore = deps.RecipeNodeStore
 	itemsHandler.themeRouter = compatThemeRouter(deps, playbackHandler)
 	itemsHandler.themeFFmpegPath = func() string { return playback.ResolveFFmpegPath(playbackHandler.FFmpegPath) }

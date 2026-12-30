@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -901,176 +900,68 @@ func TestPollOnceDoesNotConfirmOnEnqueueFailure(t *testing.T) {
 	}
 }
 
-// endedContextStore fails writes made with an ended context, as the database
-// does. It can cancel the poll while its event is created or once its marker is
-// stored.
-type endedContextStore struct {
-	fakeStore
-	duringCreate  context.CancelFunc
-	advanceBlocks bool // AdvanceMarker waits until the poll's context ends
-	afterAdvance  context.CancelFunc
-}
+func TestPollNowStillSkipsWhenDisabledAndWebhookSources(t *testing.T) {
+	prov := &fakeProvider{paths: map[string][]string{"arr": {"/mnt/media/Show/S01/E01.mkv"}}, nextMarker: "m1"}
 
-func (f *endedContextStore) CreateEvent(ctx context.Context, event EventCreate) (int64, error) {
-	if f.duringCreate != nil {
-		f.duringCreate()
+	off := &fakeStore{
+		settings: Settings{Enabled: false, DefaultPollIntervalSeconds: 600, DebounceSeconds: 60},
+		sources:  []Source{{ID: "s1", PluginID: "silo.autoscan.arr", CapabilityID: "arr", Enabled: true}},
 	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
+	if err := newService(off, prov, &recordingQueuer{}, allowSuppressor{}).PollNow(context.Background()); err != nil {
+		t.Fatalf("PollNow: %v", err)
 	}
-	return f.fakeStore.CreateEvent(ctx, event)
-}
-
-func (f *endedContextStore) AdvanceMarker(ctx context.Context, adv MarkerAdvance) (bool, error) {
-	if f.advanceBlocks {
-		<-ctx.Done()
-		return false, ctx.Err()
-	}
-	ok, err := f.fakeStore.AdvanceMarker(ctx, adv)
-	if f.afterAdvance != nil {
-		f.afterAdvance()
-	}
-	return ok, err
-}
-
-func (f *endedContextStore) RecordError(ctx context.Context, failure PollFailure) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return f.fakeStore.RecordError(ctx, failure)
-}
-
-func (f *endedContextStore) FinishEvent(ctx context.Context, event EventFinish) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return f.fakeStore.FinishEvent(ctx, event)
-}
-
-// blockingQueuer holds an enqueue open until the poll's context ends.
-type blockingQueuer struct{ recordingQueuer }
-
-func (*blockingQueuer) EnqueueAutoscanScans(ctx context.Context, _ []scantrigger.Target, _ int64) ([]scantrigger.EnqueueOutcome, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-// endedContextProvider has the poll's context end while the provider call is
-// open.
-type endedContextProvider struct {
-	end   func()
-	calls int
-}
-
-func (p *endedContextProvider) PollChanges(ctx context.Context, _, _, _ string, _ ResolvedConnection, _ map[string]string) ([]Change, string, error) {
-	p.calls++
-	p.end()
-	<-ctx.Done()
-	return nil, "", ctx.Err()
-}
-
-// An event left running makes every later poll of its source skip, so a poll
-// whose context ends must still store its outcome.
-func TestPollStoresOutcomeAfterContextEnds(t *testing.T) {
-	marker := "m1"
-	newStore := func() *endedContextStore {
-		return &endedContextStore{fakeStore: fakeStore{
-			settings: Settings{Enabled: true},
-			sources:  []Source{{ID: "s1", PluginID: "p", CapabilityID: "c", Enabled: true, Marker: &marker}},
-		}}
+	if len(off.createdEvents) != 0 || len(off.advanced) != 0 {
+		t.Fatalf("PollNow must not poll while autoscan is disabled")
 	}
 
-	t.Run("canceled during the provider call", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		store := newStore()
-		svc := NewService(store, &endedContextProvider{end: cancel}, passthroughConnRes{}, fakeResolver{}, &recordingQueuer{}, allowSuppressor{}, nil)
-		if err := svc.PollNow(ctx); err != nil {
-			t.Fatalf("PollNow: %v", err)
-		}
-		if len(store.events) != 1 || store.events[0].Status != EventStatusError || store.events[0].MarkerAfter != marker {
-			t.Fatalf("finished events = %+v, want one error event holding marker %q", store.events, marker)
-		}
-		if len(store.failures) != 0 {
-			t.Fatalf("source errors = %+v, want none so the next cycle polls again", store.failures)
-		}
-		if len(store.advances) != 0 {
-			t.Fatalf("marker advances = %+v, want none", store.advances)
-		}
-	})
-
-	t.Run("deadline passed during the provider call", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			store := newStore()
-			svc := NewService(store, &endedContextProvider{end: func() {}}, passthroughConnRes{}, fakeResolver{}, &recordingQueuer{}, allowSuppressor{}, nil)
-			if err := svc.PollNow(ctx); err != nil {
-				t.Fatalf("PollNow: %v", err)
-			}
-			if len(store.events) != 1 || store.events[0].Status != EventStatusError {
-				t.Fatalf("finished events = %+v, want one error event", store.events)
-			}
-			if store.recorded["s1"] != pollTimedOutMessage {
-				t.Fatalf("source error = %q, want %q", store.recorded["s1"], pollTimedOutMessage)
-			}
-		})
-	})
-
-	for name, tc := range map[string]struct {
-		queue         Queuer
-		advanceBlocks bool
-	}{
-		"deadline passed while scans are queued":     {queue: &blockingQueuer{}},
-		"deadline passed while the marker is stored": {queue: &recordingQueuer{}, advanceBlocks: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-				defer cancel()
-				store := newStore()
-				store.advanceBlocks = tc.advanceBlocks
-				prov := &fakeProvider{paths: map[string][]string{"c": {"/mnt/media/Show/S01/E01.mkv"}}, nextMarker: "m2"}
-				svc := NewService(store, prov, passthroughConnRes{}, fakeResolver{}, tc.queue, allowSuppressor{}, nil)
-				if err := svc.PollNow(ctx); err != nil {
-					t.Fatalf("PollNow: %v", err)
-				}
-				if len(store.events) != 1 || store.events[0].Status != EventStatusError || store.events[0].MarkerAfter != marker {
-					t.Fatalf("finished events = %+v, want one error event holding marker %q", store.events, marker)
-				}
-				if store.recorded["s1"] == "" {
-					t.Fatal("the source has no recorded error, so it stays first in line")
-				}
-			})
-		})
+	webhook := &fakeStore{
+		settings: Settings{Enabled: true, DefaultPollIntervalSeconds: 600, DebounceSeconds: 60},
+		sources: []Source{{
+			ID: "s1", PluginID: "silo.autoscan.arr", CapabilityID: "arr", Enabled: true, DeliveryMode: DeliveryModeWebhook,
+		}},
 	}
+	if err := newService(webhook, prov, &recordingQueuer{}, allowSuppressor{}).PollNow(context.Background()); err != nil {
+		t.Fatalf("PollNow: %v", err)
+	}
+	if len(webhook.createdEvents) != 0 || len(webhook.advanced) != 0 {
+		t.Fatalf("PollNow must not poll webhook sources")
+	}
+}
 
-	t.Run("canceled while the event is created", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		store := newStore()
-		store.duringCreate = cancel
-		prov := &endedContextProvider{end: cancel}
-		svc := NewService(store, prov, passthroughConnRes{}, fakeResolver{}, &recordingQueuer{}, allowSuppressor{}, nil)
-		if err := svc.PollNow(ctx); err != nil {
-			t.Fatalf("PollNow: %v", err)
-		}
-		if prov.calls != 0 || len(store.failures) != 0 {
-			t.Fatalf("provider calls = %d, source errors = %+v, want neither", prov.calls, store.failures)
-		}
-	})
+// hiddenVanishedResolver answers like the real resolver for a deleted hidden
+// file: the path is missing, and the vanished-file retry rejects it as hidden.
+type hiddenVanishedResolver struct{ fakeResolver }
 
-	t.Run("canceled after the marker advanced", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		store := newStore()
-		store.afterAdvance = cancel
-		svc := NewService(store, &fakeProvider{nextMarker: "m2"}, passthroughConnRes{}, fakeResolver{}, &recordingQueuer{}, allowSuppressor{}, nil)
-		if err := svc.PollNow(ctx); err != nil {
-			t.Fatalf("PollNow: %v", err)
-		}
-		if len(store.events) != 1 || store.events[0].Status != EventStatusSuccess || store.events[0].MarkerAfter != "m2" {
-			t.Fatalf("finished events = %+v, want one success event at marker m2", store.events)
-		}
-	})
+func (hiddenVanishedResolver) Resolve(context.Context, scantrigger.Request) (*scantrigger.Target, error) {
+	return nil, &scantrigger.RequestError{Status: 400, Code: "bad_request", Message: "Path does not exist", Reason: scantrigger.ReasonPathMissing}
+}
+
+func (hiddenVanishedResolver) ResolveVanishedFile(context.Context, string, string) (*scantrigger.Target, error) {
+	return nil, &scantrigger.RequestError{Status: 400, Code: "bad_request", Message: "Hidden files are not scanned", Reason: scantrigger.ReasonPathIgnored}
+}
+
+func (hiddenVanishedResolver) ResolveVanishedPath(context.Context, string, string) (*scantrigger.Target, error) {
+	return nil, &scantrigger.RequestError{Status: 400, Code: "bad_request", Message: "Hidden files are not scanned", Reason: scantrigger.ReasonPathIgnored}
+}
+
+// A legacy change in a deleted hidden folder is ignored, and its library
+// counts as matched: scans skip hidden folders.
+func TestResolveAndClaimRecordsVanishedHiddenFolderAsIgnored(t *testing.T) {
+	svc := NewService(&fakeStore{}, nil, passthroughConnRes{}, hiddenVanishedResolver{}, nil, nil, nil)
+	records := make([]ChangeRecord, 1)
+	_, _, resolvedAny, _ := svc.resolveAndClaim(t.Context(), []Change{{SourcePath: "/mnt/media/.incoming/Film.mkv", Scope: ChangeScopeAuto}}, records, time.Minute)
+	if !resolvedAny || records[0].Outcome != ChangeOutcomeIgnored || records[0].Reason != string(scantrigger.ReasonPathIgnored) {
+		t.Fatalf("resolvedAny=%v outcome=%q reason=%q, want true ignored/path_ignored", resolvedAny, records[0].Outcome, records[0].Reason)
+	}
+}
+
+// A deleted hidden file is ignored, as it is while it exists, not unresolved.
+func TestResolveChangeRecordsVanishedHiddenFileAsIgnored(t *testing.T) {
+	svc := NewService(&fakeStore{}, nil, passthroughConnRes{}, hiddenVanishedResolver{}, nil, nil, nil)
+	var rec ChangeRecord
+	var stats resolveStats
+	target, _ := svc.resolveChange(t.Context(), Change{SourcePath: "/mnt/media/Film/._Film.mkv", Scope: ChangeScopeFile}, &stats, &rec)
+	if target != nil || rec.Outcome != ChangeOutcomeIgnored || rec.Reason != string(scantrigger.ReasonPathIgnored) {
+		t.Fatalf("target=%v outcome=%q reason=%q, want ignored/path_ignored", target, rec.Outcome, rec.Reason)
+	}
 }

@@ -3,9 +3,7 @@ package apiv2
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"testing"
-	"time"
 
 	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/downloads"
@@ -31,30 +29,35 @@ func (f *fakeSubscriptionSync) SyncSubscriptionPage(_ context.Context, user int,
 	}
 	return f.page, nil
 }
-
-// The first page of a sync can save the season of an initially empty series.
-// If the validator the client started with stopped working then, every later
-// page and retry would fail. An edit must still end it.
-func TestDownloadSubscriptionSyncKeepsItsValidatorWhenTheSeasonIsSaved(t *testing.T) {
+func TestSubscriptionSyncTransport(t *testing.T) {
 	row := syntheticDownloadSubscription()
-	row.Mode, row.SeasonNumbers = downloads.SubModeLatestSeason, nil
-	body, err := json.Marshal(map[string]string{"subscription_id": row.ID, "etag": downloadSubscriptionOf(row).ETag})
-	if err != nil {
+	svc := &fakeSubscriptionSync{row: row, page: downloads.SubscriptionSyncPage{Examined: 1, Next: &catalogpkg.EpisodePagePosition{SeasonNumber: 0, EpisodeNumber: 1, ContentID: "special"}}}
+	deps := pilotDeps(nil, nil)
+	deps.DownloadSubscriptionSync = svc
+	h := newTestHandler(t, deps)
+	device := with(with(bearer(memberToken), "X-Profile-Id", "p-owner"), "X-Vio-Device-Id", "device-one")
+	body, _ := json.Marshal(map[string]string{"subscription_id": "monitor", "etag": downloadSubscriptionOf(row).ETag})
+	path := Prefix + "/downloads/subscriptions/sync"
+	rec := do(t, h, "POST", path+"?limit=1", string(body), device)
+	var got DownloadSubscriptionSync
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	deps := fixtureDeps()
-	deps.DownloadSubscriptionSync = &fakeSubscriptionSync{row: row}
-	h := newTestHandler(t, deps)
-	sync := func() int {
-		headers := with(with(bearer(memberToken), "X-Profile-Id", "p-owner"), "X-Silo-Device-Id", "device-one")
-		return do(t, h, http.MethodPost, Prefix+"/downloads/subscriptions/sync", string(body), headers).Code
+	if rec.Code != 200 || got.Registered != 0 || !got.Page.HasMore || got.Page.NextCursor == "" || svc.user != 1 || svc.profile != "p-owner" || svc.device != "device-one" || svc.id != "monitor" || svc.limit != 1 {
+		t.Fatalf("%d %s %+v", rec.Code, rec.Body.String(), svc)
 	}
-	row.TargetSeason = new(8)
-	if code := sync(); code != http.StatusOK {
-		t.Fatalf("sync after the season was saved: %d", code)
+	rec = do(t, h, "POST", path+"?cursor="+got.Page.NextCursor, string(body), device)
+	if rec.Code != 200 || svc.after == nil || svc.after.ContentID != "special" {
+		t.Fatalf("cursor %d %+v", rec.Code, svc)
 	}
-	row.UpdatedAt = row.UpdatedAt.Add(time.Microsecond)
-	if code := sync(); code != http.StatusConflict {
-		t.Fatalf("sync after an edit: %d", code)
+	altered, _ := json.Marshal(map[string]string{"subscription_id": "other", "etag": downloadSubscriptionOf(row).ETag})
+	rec = do(t, h, "POST", path+"?cursor="+got.Page.NextCursor, string(altered), device)
+	if rec.Code != 400 {
+		t.Fatalf("foreign monitor cursor %d", rec.Code)
+	}
+	row.Active = !row.Active
+	rec = do(t, h, "POST", path, string(body), device)
+	if rec.Code != 409 {
+		t.Fatalf("stale monitor %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -110,21 +110,43 @@ func TestSyncDroppedDistrustsAnEmptyCompleteRead(t *testing.T) {
 	}
 }
 
-// Home hides a dropped show from Continue Watching, so a run that imports
-// nothing but a drop still has to announce the change.
-func TestSyncRunAnnouncesAnImportedDrop(t *testing.T) {
+func TestSyncDroppedSkipsAfterAccountRebind(t *testing.T) {
 	h := newDroppedHarness(t)
-	signals := &recordingSignalsNotifier{}
-	h.service.WithSignalsChangedNotifier(signals)
-	h.provider.batch = DroppedImportBatch{Rows: []RemoteDropped{h.remoteRow(droppedTestSeriesA, h.at(1))}, Complete: true}
-	// The second run reads the same list and changes nothing.
-	for range 2 {
-		if err := h.service.SyncConnection(t.Context(), h.conn, "manual"); err != nil {
-			t.Fatal(err)
-		}
+	h.store.drop(droppedTestSeriesA, h.at(1))
+	h.provider.batch = DroppedImportBatch{Rows: []RemoteDropped{h.remoteRow(droppedTestSeriesB, h.at(1))}, Complete: true}
+	h.provider.onFetch = func() {
+		key := connectionKey(h.conn.Provider, h.conn.UserID, h.conn.ProfileID)
+		rebound := h.repo.connections[key]
+		rebound.ProviderAccountID = "another-account"
+		h.repo.connections[key] = rebound
 	}
-	if !h.store.active(droppedTestSeriesA) || signals.calls != 1 {
-		t.Fatalf("drop imported = %v, announced %d times; want once", h.store.active(droppedTestSeriesA), signals.calls)
+
+	result := h.sync()
+
+	if h.store.active(droppedTestSeriesB) || len(h.provider.dropped) != 0 || len(h.repo.droppedStates) != 0 {
+		t.Fatal("a stale run must not apply drops")
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("a skipped stale run should warn")
+	}
+}
+
+func TestPersistConnectionRebindClearsDroppedStatesAndCursors(t *testing.T) {
+	h := newDroppedHarness(t)
+	h.agree(droppedTestSeriesA, true)
+	conn := h.repo.connections[connectionKey(h.conn.Provider, h.conn.UserID, h.conn.ProfileID)]
+	conn.SyncCursors = map[string]string{"simkl.dropped.shows": "t1", "simkl.watched.shows": "t2"}
+	h.repo.connections[connectionKey(h.conn.Provider, h.conn.UserID, h.conn.ProfileID)] = conn
+
+	saved, err := h.service.persistConnection(context.Background(), h.conn.Provider, h.conn.UserID, h.conn.ProfileID, TokenSet{AccessToken: "t"}, ProviderAccount{ID: "another-account"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.repo.droppedStates) != 0 {
+		t.Fatalf("states = %#v, want cleared", h.repo.droppedStates)
+	}
+	if _, ok := saved.SyncCursors["simkl.dropped.shows"]; ok || saved.SyncCursors["simkl.watched.shows"] != "t2" {
+		t.Fatalf("cursors = %v", saved.SyncCursors)
 	}
 }
 

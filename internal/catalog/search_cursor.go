@@ -55,9 +55,6 @@ type searchCursorSQL struct {
 	exactSQL     string
 	exactArgs    []any
 	err          error
-	// firstMixedPage is set only by searchFTSCursorRows. An ordered
-	// search needs the full candidate relation, including every episode.
-	firstMixedPage bool
 }
 
 func searchFTSTerms() []queryCursorTerm {
@@ -65,7 +62,7 @@ func searchFTSTerms() []queryCursorTerm {
 	for _, expression := range []string{"media_rank", "exact_title_match", "contiguous_title_match", "year_match", "phrase_rank", "title_prefix_rank", "overview_rank"} {
 		terms = append(terms, queryCursorTerm{expression: expression, kind: cursorKindNumber, descending: true, nullsLast: false})
 	}
-	return append(terms, queryCursorTerm{expression: "title_key", kind: cursorKindText, nullsLast: true}, queryCursorTerm{expression: cursorContentIDColumn, kind: cursorKindText, nullsLast: true})
+	return append(terms, queryCursorTerm{expression: searchLowerTitleExpression, kind: cursorKindText, nullsLast: true}, queryCursorTerm{expression: cursorContentIDColumn, kind: cursorKindText, nullsLast: true})
 }
 
 // searchCursorKeyColumns projects each searchFTSTerms key from the page CTE
@@ -74,7 +71,11 @@ func searchFTSTerms() []queryCursorTerm {
 func searchCursorKeyColumns() string {
 	keys := ""
 	for _, term := range searchFTSTerms() {
-		keys += ", (page." + term.expression + ")::text"
+		expression := "page." + term.expression
+		if term.expression == searchLowerTitleExpression {
+			expression = "LOWER(page.title)"
+		}
+		keys += ", (" + expression + ")::text"
 	}
 	return keys
 }
@@ -144,14 +145,7 @@ func (r *ItemRepository) searchCursorPage(ctx context.Context, query string, ite
 
 func (r *ItemRepository) searchFTSCursorRows(ctx context.Context, parsed parsedSearchQuery, itemTypes []string, limit int, after *SearchCursor, filter AccessFilter, includeTotal, jump bool, index int, request ...SearchCursorOptions) ([]*models.MediaItem, []QueryCursor, int, error) {
 	options := &searchCursorSQL{after: after, jump: jump, request: searchOptions(request)}
-	firstPage := !jump && (after == nil || len(after.Keys) == 0)
-	media, episodes := splitSearchItemTypes(itemTypes)
-	options.firstMixedPage = firstPage && episodes && (len(itemTypes) == 0 || len(media) > 0) &&
-		!options.request.GroupByWork && strings.TrimSpace(filter.NamePrefix) == "" && !searchDefinitionNeedsPredicate(options.request.Definition)
-	// Only a first page sees the entire match family before LIMIT. A
-	// continuation still counts separately, without its seek predicate.
-	pageTotal := includeTotal && options.firstMixedPage
-	sql, countSQL, args := r.buildMixedSearchCursorSQL(parsed, itemTypes, limit, index, filter, pageTotal, options)
+	sql, countSQL, args := r.buildMixedSearchCursorSQL(parsed, itemTypes, limit, index, filter, false, options)
 	if options.err != nil {
 		return nil, nil, 0, options.err
 	}
@@ -162,7 +156,7 @@ func (r *ItemRepository) searchFTSCursorRows(ctx context.Context, parsed parsedS
 	// query after a partial exact tier need a transaction to share one.
 	var q rowQuerier = r.pool
 	var tx pgx.Tx
-	if (includeTotal && !pageTotal) || options.exactSQL != "" {
+	if includeTotal || options.exactSQL != "" {
 		var err error
 		if tx, err = r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}); err != nil {
 			return nil, nil, 0, err
@@ -197,24 +191,13 @@ func (r *ItemRepository) searchFTSCursorRows(ctx context.Context, parsed parsedS
 		return nil, nil, 0, err
 	}
 	wrapped := &cursorRows{Rows: rows, terms: searchFTSTerms()}
-	var items []*models.MediaItem
-	var total int
-	if pageTotal {
-		items, total, err = scanItemsWithTotal(wrapped)
-	} else {
-		items, err = scanItems(wrapped)
-	}
+	items, err := scanItems(wrapped)
 	rows.Close()
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	switch {
-	case !includeTotal || pageTotal:
-	case firstPage && len(items) < limit:
-		// A first page that stops short of its limit holds every match, and the
-		// count would only repeat its candidate search to find that length.
-		total = len(items)
-	default:
+	total := 0
+	if includeTotal {
 		if err := tx.QueryRow(ctx, countSQL, searchPlanArgs(options.countArgs)...).Scan(&total); err != nil {
 			return nil, nil, 0, err
 		}

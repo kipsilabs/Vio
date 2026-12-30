@@ -9,36 +9,74 @@ import (
 	"testing"
 )
 
-func TestSidecarBelongsToMostSpecificVideo(t *testing.T) {
-	videos := []string{"Film.2010", "Film.2010.CD1", "Film.2010.cd1", "Film.2010.CD2"}
-	for base, owner := range map[string]string{
-		"Film.2010.CD2.en": "Film.2010.CD2",
-		"Film.2010.cd2.en": "Film.2010.CD2",
-		"Film.2010.cd1.en": "Film.2010.cd1", // only an exact match breaks a tie
-	} {
-		for _, video := range videos {
-			suffix, ok := sidecarSuffix(video, base, videos)
-			if ok != (video == owner) || ok && suffix != ".en" {
-				t.Errorf("sidecarSuffix(%q, %q) = %q, %t", video, base, suffix, ok)
+// Workers share one cache. With room for fewer directories than they read,
+// listings are evicted and read again while other workers use them.
+func TestExternalSubtitleDirCacheConcurrent(t *testing.T) {
+	root := t.TempDir()
+	var media []string
+	for _, title := range []string{"One", "Two", "Three", "Four"} {
+		for _, name := range []string{title + ".mkv", title + ".en.srt", "Subs/French.srt"} {
+			path := filepath.Join(root, title, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
 			}
 		}
+		media = append(media, filepath.Join(root, title, title+".mkv"))
+	}
+	cache := newExternalSubtitleDirCache("movies")
+	cache.size = 2
+	var wg sync.WaitGroup
+	for worker := range 16 {
+		wg.Go(func() {
+			for i := range media {
+				path := media[(worker+i)%len(media)]
+				got, err := cache.Detect(path)
+				if err != nil || len(got) != 2 {
+					t.Errorf("%s: Detect = %#v, %v", path, got, err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if len(cache.dirs) > cache.size || cache.recent.Len() != len(cache.dirs) {
+		t.Fatalf("cache holds %d directories (%d in order), want at most %d", len(cache.dirs), cache.recent.Len(), cache.size)
 	}
 }
 
-func TestVideoSubtitleFolderKeepsTagsOfAMoreSpecificName(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"Film.mkv", "Film.CD2.mkv", "Subs/Film/Film.CD2.de.forced.srt"} {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// A directory that has dropped out of the cache is read again, so its videos
+// get the same sidecars as they would from a cache that kept it.
+func TestExternalSubtitleDirCacheReadsADroppedDirectoryAgain(t *testing.T) {
+	root := t.TempDir()
+	var media []string
+	for _, name := range []string{"One/One.mkv", "One/One.en.srt", "One/Subs/One.fr.srt", "Two/Two.mkv", "Two/Two.de.srt", "One/One.part2.mkv"} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
 			t.Fatal(err)
+		}
+		if filepath.Ext(name) == ".mkv" {
+			media = append(media, path)
 		}
 	}
-	got, err := newExternalSubtitleDirCache("movies").Detect(filepath.Join(dir, "Film.mkv"))
-	if err != nil || len(got) != 1 || got[0].Language != "de" || !got[0].Forced {
-		t.Fatalf("Detect = %+v, %v; want one forced German sidecar", got, err)
+	cache := newExternalSubtitleDirCache("movies")
+	cache.size = 1
+	for _, path := range append(media, media...) {
+		got, err := cache.Detect(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := newExternalSubtitleDirCache("movies").Detect(path)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: bounded cache = %#v, fresh cache = %#v, error = %v", path, got, want, err)
+		}
+		if len(cache.dirs) > 1 || cache.recent.Len() != len(cache.dirs) {
+			t.Fatalf("cache holds %d directories (%d in order), want at most 1", len(cache.dirs), cache.recent.Len())
+		}
 	}
 }
 

@@ -5,31 +5,60 @@ import (
 	"testing"
 )
 
-func TestEpisodeCoordinateBoundaries(t *testing.T) {
-	for _, tc := range []struct {
-		stem   string
-		parent string
+func TestDetectSeriesRoot(t *testing.T) {
+	tests := []struct {
+		name        string
+		path        string
+		libraryType string
+		wantRoot    string
+		wantOK      bool
 	}{
-		{"Show.S01E01S01E02", "Show"},
-		{"Show - 01 - Preview", "Trailers"},
-		{"Show - 2024-03-15 - Title 2x4", "Show"},
-	} {
-		if token, ok := parseEpisodeToken(tc.stem, []string{tc.parent}, true, true, true); ok {
-			t.Errorf("%s/%s: unexpected episode %d", tc.parent, tc.stem, token.episode)
-		}
+		{
+			name:     "season directory case insensitive",
+			path:     "/tv/Show Name/season 03/Show.Name.S03E01.mkv",
+			wantRoot: "/tv/Show Name",
+			wantOK:   true,
+		},
+		{
+			name:     "one pace arc folder collapses to series root",
+			path:     "/television/anime/One Pace/Season 01 - Arc 01 - Romance Dawn/One.Piece.E01.1080p.mkv",
+			wantRoot: "/television/anime/One Pace",
+			wantOK:   true,
+		},
+		{
+			name:     "specials directory",
+			path:     "/tv/Show Name/Specials/Show.Name.S00E01.mkv",
+			wantRoot: "/tv/Show Name",
+			wantOK:   true,
+		},
+		{
+			name:     "1080p in path is not a season dir",
+			path:     "/movies/Movie Name/1080p/Movie.Name.mkv",
+			wantRoot: "",
+			wantOK:   false,
+		},
+		{
+			name:        "series library remains authoritative",
+			path:        "/tv/Standalone Folder/random-file.mkv",
+			libraryType: "series",
+			wantRoot:    "/tv/Standalone Folder",
+			wantOK:      true,
+		},
 	}
-}
 
-func TestDailyEpisodeTitleBoundaries(t *testing.T) {
-	if token, ok := parseEpisodeToken("News - 2024-03-15 - 2024x246", nil, false, false); !ok || token.season != 2024 || token.episode != 246 {
-		t.Errorf("coordinate directly after air date = %+v, %v", token, ok)
-	}
-	const stem = "News—2024-03-15 - The Update"
-	if date, end := parseAirDate(stem); date != "2024-03-15" || end != len("News") {
-		t.Errorf("date %q, title ends at %d, want 2024-03-15 after News", date, end)
-	}
-	if got := AirDateTitleSuffix(stem + ".mkv"); got != "The Update" {
-		t.Errorf("episode title = %q, want The Update", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, ok := DetectSeriesRoot(tt.path, tt.libraryType)
+			if ok != tt.wantOK {
+				t.Fatalf("DetectSeriesRoot(%q, %q) ok = %v, want %v", tt.path, tt.libraryType, ok, tt.wantOK)
+			}
+			if !tt.wantOK {
+				return
+			}
+			if root.RootPath != tt.wantRoot {
+				t.Errorf("DetectSeriesRoot(%q, %q) root = %q, want %q", tt.path, tt.libraryType, root.RootPath, tt.wantRoot)
+			}
+		})
 	}
 }
 

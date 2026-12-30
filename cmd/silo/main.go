@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"log"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -1009,7 +1008,6 @@ func main() {
 	}
 
 	if *migrateOnly {
-		startupMigrations.RequireAll = true
 		if migErr := database.MigrateAtStartup(ctx, pool, migrations.FS, "sql", startupMigrations); migErr != nil {
 			log.Fatalf("failed to run migrations: %v", migErr)
 		}
@@ -1028,7 +1026,7 @@ func main() {
 		if migErr := database.MigrateAtStartup(ctx, pool, migrations.FS, "sql", startupMigrations); migErr != nil {
 			log.Fatalf("failed to run migrations: %v", migErr)
 		}
-		slog.Info("database startup checks complete")
+		slog.Info("database migrations applied")
 	} else if bc.Mode == "frontend" {
 		// Frontends serve catalog requests but leave migrations to the primary.
 		if err := catalog.CheckRuleFunctions(ctx, pool); err != nil {
@@ -1104,8 +1102,7 @@ func main() {
 		settings["jellyfin_compat.server_id"] = serverID
 	}
 
-	// Step 5: Build config from DB
-	startSettings := maps.Clone(settings)
+	// Step 6: Build config from DB
 	cfg, err := config.LoadFromDB(settings)
 	if err != nil {
 		log.Fatalf("building config: %v", err)
@@ -1870,9 +1867,7 @@ func main() {
 		configureS3Clients(cfg, &deps)
 	}
 	// Runs after configureS3Clients: an S3 backend takes both buckets from deps.
-	if err := configureBlobStorage(appCtx, mode, cfg, &deps, settingsRepo, func(saved map[string]string) bool {
-		return handlers.StorageLocationChanged(startSettings, saved)
-	}); err != nil {
+	if err := configureBlobStorage(appCtx, mode, cfg, &deps, settingsRepo); err != nil {
 		fatalf("configure blob storage: %v", err)
 	}
 	if needsWorkers && deps.DB != nil {
@@ -2548,9 +2543,6 @@ func main() {
 			// library's roots. The process whose refresh discovers a sidecar
 			// copies it, so a server without the library mount never has to.
 			metadataImageCacheProcessor.SetLibraryRootResolver(deps.FolderRepo)
-			metadataImageCacheProcessor.SetStorageCheck(func(ctx context.Context) error {
-				return blobstore.CheckWritable(ctx, deps.Blobs.Assets)
-			})
 			metadataService.SetLocalArtworkCopier(metadataImageCacheProcessor)
 			// The admin image picker previews and applies the same local files,
 			// under the same confinement.
@@ -2642,7 +2634,6 @@ func main() {
 		personRefreshConfig := worker.DefaultPersonRefreshWorkerConfig()
 		personRefreshConfig.OnDemandOnly = quietSandbox
 		personRefreshConfig.ClaimLease = catalog.PersonRefreshAttemptLease
-		personRefreshConfig.Matching = metadataService.Matching
 		personRefreshQueue := worker.NewPersonRefreshWorker(personRefreshService, personRefreshConfig)
 		personRefreshQueue.SetRatePerMinute(cfg.Metadata.PersonRefreshPerMinute)
 		configWatcher.OnChange(func(_, updated *config.Config) {
@@ -3235,21 +3226,17 @@ func main() {
 				})
 			deps.RecWorker = recWorker
 			settingsRecWorker = recWorker
+			// Watch-provider syncs rebuild a profile's recommendations once
+			// per run that imported something.
+			if watchProviderService != nil {
+				watchProviderService.WithSignalsChangedNotifier(recWorker)
+			}
 			// A scope policy can change every profile's scope, and cached
 			// rows are built under it. The first node to load a new policy
 			// generation marks every profile stale; refreshes wait until
 			// their node has loaded it (WithPolicyCheck above).
 			policySystem.OnChangeApplied(recWorker.NotifyPolicyChanged)
 		}
-	}
-	// Watch-provider syncs tell open pages, and rebuild a profile's
-	// recommendations when they are on, once per run that imported something.
-	if watchProviderService != nil {
-		var recSignals evt.SignalsNotifier
-		if deps.RecWorker != nil {
-			recSignals = deps.RecWorker
-		}
-		watchProviderService.WithSignalsChangedNotifier(evt.NewImportedStateNotifier(deps.EventsHub, recSignals))
 	}
 
 	// Client IP resolver with trusted proxy config.
@@ -5258,15 +5245,13 @@ func trickplayURLResolver(deps *api.Dependencies) artworkurl.Resolver {
 
 // configureBlobStorage initializes blob storage only in processes that own the
 // catalog. Workers share settings but do not have storage clients.
-//
-// locationPending is blobstore.Options.LocationPending.
-func configureBlobStorage(ctx context.Context, mode string, cfg *config.Config, deps *api.Dependencies, settings blobstore.SettingsStore, locationPending func(map[string]string) bool) error {
+func configureBlobStorage(ctx context.Context, mode string, cfg *config.Config, deps *api.Dependencies, settings blobstore.SettingsStore) error {
 	if mode != "integrated" && mode != "api" {
 		return nil
 	}
 	stores, backend, err := blobstore.Open(ctx, blobstore.Options{
 		Backend: cfg.Artwork.StorageBackend, LocalPath: cfg.Artwork.LocalPath,
-		S3: deps.S3Public, S3Private: deps.S3Private, Settings: settings, LocationPending: locationPending,
+		S3: deps.S3Public, S3Private: deps.S3Private, Settings: settings,
 	})
 	if err != nil {
 		return err

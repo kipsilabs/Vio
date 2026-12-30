@@ -973,7 +973,7 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 			return false
 		} else if result != nil && !result.Updated && !result.Pinned {
 			w.logStatusUpdateFailure(ctx, contentID, "unmatched", "content_id", contentID, "file_id", file.ID, "path", file.FilePath)
-			if updateErr := w.updateMovieFailure(ctx, job, req, result.Decision); updateErr != nil {
+			if updateErr := w.updateMovieFailure(ctx, file.ID, job.LeaseToken, result.Decision); updateErr != nil {
 				slog.WarnContext(ctx, "metadata: failed to update movie queue error", "component", "metadata",
 					"file_id", file.ID,
 					"path", file.FilePath,
@@ -1466,7 +1466,7 @@ func (w *MatchWorker) processSeriesRoot(ctx context.Context, job models.SeriesRo
 				if result != nil && result.Pinned {
 					w.synthesizePinnedSeriesEpisodes(ctx, contentID)
 				} else if result != nil && !result.Updated {
-					if updateErr := w.updateSeriesFailure(ctx, job, req, result.Decision); updateErr != nil {
+					if updateErr := w.updateSeriesFailure(ctx, job.MediaFolderID, job.ObservedRootPath, job.LeaseToken, result.Decision); updateErr != nil {
 						return 0, updateErr
 					}
 					w.logStatusUpdateFailure(ctx, contentID, "unmatched",
@@ -1601,7 +1601,7 @@ func (w *MatchWorker) processSeriesRoot(ctx context.Context, job models.SeriesRo
 		} else if result != nil && result.Pinned {
 			w.synthesizePinnedSeriesEpisodes(ctx, contentID)
 		} else if result != nil && !result.Updated {
-			if updateErr := w.updateSeriesFailure(ctx, job, req, result.Decision); updateErr != nil {
+			if updateErr := w.updateSeriesFailure(ctx, job.MediaFolderID, job.ObservedRootPath, job.LeaseToken, result.Decision); updateErr != nil {
 				return 0, updateErr
 			}
 			w.logStatusUpdateFailure(ctx, contentID, "unmatched",
@@ -1776,23 +1776,12 @@ func matchFailureFromDecision(decision *MatchDecision) MatchFailure {
 	return MatchFailure{Kind: kind, Message: message, Decision: decision}
 }
 
-// updateMovieFailure records the failed match that req asked for on the job's
-// queue row.
-func (w *MatchWorker) updateMovieFailure(ctx context.Context, job models.MovieMatchJob, req ProcessRequest, decision *MatchDecision) error {
-	failure := matchFailureFromDecision(decision)
-	if decision != nil {
-		failure.inputDigest = w.service.failedMatchDigest(ctx, job.File.MediaFolderID, req, []string{job.File.FilePath}, decision)
-	}
-	return w.movieClaimer.UpdateFailure(ctx, job.File.ID, job.LeaseToken, failure)
+func (w *MatchWorker) updateMovieFailure(ctx context.Context, mediaFileID int, leaseToken string, decision *MatchDecision) error {
+	return w.movieClaimer.UpdateFailure(ctx, mediaFileID, leaseToken, matchFailureFromDecision(decision))
 }
 
-// updateSeriesFailure is updateMovieFailure for a series root.
-func (w *MatchWorker) updateSeriesFailure(ctx context.Context, job models.SeriesRootMatchJob, req ProcessRequest, decision *MatchDecision) error {
-	failure := matchFailureFromDecision(decision)
-	if decision != nil {
-		failure.inputDigest = w.service.failedMatchDigest(ctx, job.MediaFolderID, req, req.Hints.AllGroupFilePaths, decision)
-	}
-	return w.seriesClaimer.UpdateFailure(ctx, job.MediaFolderID, job.ObservedRootPath, job.LeaseToken, failure)
+func (w *MatchWorker) updateSeriesFailure(ctx context.Context, folderID int, observedRootPath, leaseToken string, decision *MatchDecision) error {
+	return w.seriesClaimer.UpdateFailure(ctx, folderID, observedRootPath, leaseToken, matchFailureFromDecision(decision))
 }
 
 func (w *MatchWorker) logStatusUpdateFailure(ctx context.Context, contentID, status string, attrs ...any) {
@@ -2019,9 +2008,7 @@ func truncateSeriesQueueError(errText string) string {
 }
 
 // RetryUnmatchedItemsByFolderAndPathPrefix revisits linked unmatched items in
-// scope once, except those a match queue should leave waiting (see
-// match_queue_waiting.go). Per-item retry failures are counted as warnings, not
-// fatal.
+// scope once. Per-item retry failures are counted as warnings, not fatal.
 // Items rekeyed since the list was taken are skipped uncounted; see
 // retryItemGone.
 func (w *MatchWorker) RetryUnmatchedItemsByFolderAndPathPrefix(ctx context.Context, folderID int, pathPrefix string) (retried int, stillUnmatched int, err error) {
@@ -2037,33 +2024,7 @@ func (w *MatchWorker) RetryUnmatchedItemsByFolderAndPathPrefix(ctx context.Conte
 		return 0, 0, err
 	}
 
-	var waiting map[string]struct{}
-	if len(contentIDs) > 0 {
-		processed, tried, retryErr := w.retryWaitingMatches(ctx, folderID, pathPrefix)
-		retried = processed
-		if ctx.Err() != nil {
-			return retried, 0, ctx.Err()
-		}
-		if tried {
-			// A match can change the item's ID. Get a fresh list.
-			contentIDs, err = w.itemLister.ListUnmatchedByFolderAndPathPrefix(ctx, folderID, pathPrefix, 0)
-			if err != nil {
-				return retried, 0, err
-			}
-		}
-		if retryErr == nil {
-			waiting = w.waitingItems(ctx, folderID, contentIDs)
-		} else {
-			// A title that changed may still be waiting: try every item.
-			slog.WarnContext(ctx, "metadata: retrying queued titles failed; retrying every unmatched item", "component", "metadata",
-				"folder_id", folderID, "path_prefix", pathPrefix, "error", retryErr)
-		}
-	}
 	for _, contentID := range contentIDs {
-		if _, ok := waiting[contentID]; ok {
-			stillUnmatched++
-			continue
-		}
 		if ctx.Err() != nil {
 			return retried, stillUnmatched, ctx.Err()
 		}
@@ -2131,35 +2092,6 @@ func (w *MatchWorker) RetryUnmatchedItemsByFolderAndPathPrefix(ctx context.Conte
 	}
 
 	return retried, stillUnmatched, nil
-}
-
-// tvQuietWindowFlusher is the series-root queue's quiet-window flush.
-type tvQuietWindowFlusher interface {
-	FlushQuietWindow(ctx context.Context, folderID int, pathPrefix string) (int, error)
-}
-
-// FlushTVQuietWindow makes the first match attempt at the TV roots queued under
-// pathPrefix due now rather than after the queue's quiet window. A finished
-// library or subtree scan calls it, since the files that window waits for have
-// all been seen. An empty pathPrefix covers the whole folder. A root already
-// attempted, leased, or backed off keeps its schedule.
-func (w *MatchWorker) FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error {
-	if w == nil || !w.enableTVSeriesRootQueue {
-		return nil
-	}
-	flusher, ok := w.seriesClaimer.(tvQuietWindowFlusher)
-	if !ok {
-		return nil
-	}
-	flushed, err := flusher.FlushQuietWindow(ctx, folderID, pathPrefix)
-	if err != nil {
-		return err
-	}
-	if flushed > 0 {
-		slog.DebugContext(ctx, "metadata: flushed TV match quiet window", "component", "metadata",
-			"folder_id", folderID, "path_prefix", pathPrefix, "roots", flushed)
-	}
-	return nil
 }
 
 // retryItemGone reports whether a scoped retry that did not resolve the listed

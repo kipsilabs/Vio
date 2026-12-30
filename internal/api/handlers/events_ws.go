@@ -13,9 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gorilla/websocket"
-	"github.com/oklog/ulid/v2"
-
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -426,10 +423,9 @@ func (h *EventsHandler) serveWebSocket(w http.ResponseWriter, r *http.Request, c
 		// one acknowledgement shape however it selected its channels — and
 		// still learns which of its requests were refused, and why.
 		if err := writeWebSocketJSON(conn, evt.EventsSubscribedMessage{
-			Type:            frameTypeSubscribed,
-			Channels:        declaredAccepted,
-			Rejected:        declaredRejected,
-			UserStateMarker: h.subscriptionMarker(r.Context(), claims, boundProfileID, declaredAccepted),
+			Type:     frameTypeSubscribed,
+			Channels: declaredAccepted,
+			Rejected: declaredRejected,
 		}); err != nil {
 			return
 		}
@@ -569,11 +565,10 @@ func (h *EventsHandler) handleEventsClientMessage(
 	nextSubs, accepted, rejected := resolveChannelSelection(message.Channels, allowed, boundProfileID)
 
 	if err := writeWebSocketJSON(conn, evt.EventsSubscribedMessage{
-		Type:            frameTypeSubscribed,
-		RequestID:       message.RequestID,
-		Channels:        accepted,
-		Rejected:        rejected,
-		UserStateMarker: h.subscriptionMarker(r.Context(), claims, boundProfileID, accepted),
+		Type:      frameTypeSubscribed,
+		RequestID: message.RequestID,
+		Channels:  accepted,
+		Rejected:  rejected,
 	}); err != nil {
 		return nil, false, false
 	}
@@ -585,25 +580,6 @@ func (h *EventsHandler) handleEventsClientMessage(
 	}
 
 	return nextSubs, true, true
-}
-
-func (h *EventsHandler) subscriptionMarker(ctx context.Context, claims *auth.Claims, profileID string, accepted []evt.EventChannel) string {
-	if claims.SessionID == "" || !slices.Contains(accepted, evt.ChannelUserState) {
-		return ""
-	}
-	return h.HomeMarker(ctx, claims.UserID, profileID)
-}
-
-// HomeMarker is the hub's marker for a viewer, bound to the access the request
-// or socket resolved. Access can change between the Home read and the socket's
-// ticket, and that socket then has no change of its own to report.
-func (h *EventsHandler) HomeMarker(ctx context.Context, userID int, profileID string) string {
-	scope, ok := access.GetScope(ctx)
-	marker := h.hub.UserStateMarker(userID, profileID)
-	if marker == "" || !ok || scope.PreferencesDegraded {
-		return ""
-	}
-	return marker + "." + eventsScopeFingerprint(scope)
 }
 
 // resolveChannelSelection decides which of the requested channels a connection

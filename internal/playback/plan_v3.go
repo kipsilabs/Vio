@@ -119,28 +119,20 @@ type PlannerInputV3 struct {
 	// HLS copy remux, whose executors are chosen under the remux routing
 	// policy and must advertise TransportFeatureHLSRemuxSubtitleRenditionV1.
 	RemuxSubtitleRenditionExecutable func() bool
-	// OnDemandSubtitleRenditionsExecutable and its remux twin report whether
-	// some policy-eligible executor of the delivery serves on-demand
-	// renditions (TransportFeatureHLSOnDemandSubtitleRenditionsV1). Nil means
-	// none can.
-	OnDemandSubtitleRenditionsExecutable      func() bool
-	RemuxOnDemandSubtitleRenditionsExecutable func() bool
-	// CueIndexedSubtitleTracks answers which of EffectiveFile's subtitle
-	// tracks, by container track number, the source's index can read, and in
-	// which file version (CueIndexedSubtitleTracks). Nil, or a nil answer,
-	// means none: the plan keeps the single pipeline rendition. Lazy because
-	// it reads the file.
-	CueIndexedSubtitleTracks func() *CueIndexedSubtitles
-	Now                      time.Time
-	AttemptedKeys            []string
-	AdditionalSubtitles      []SubtitleInventoryEntryV3
-	// SubtitleTrackFacts answers what the server learned about embedded tracks
-	// by reading them, for the native_embedded limitations a client declares.
-	// Nil means nothing is known, which never rules a track out.
-	SubtitleTrackFacts SubtitleTrackFactsV3
-	// IgnoreClientCache plans as if the client did not list
-	// hls_client_cache_v1, for a fallback from a refused optional route.
-	IgnoreClientCache bool
+	Now                              time.Time
+	AttemptedKeys                    []string
+	AdditionalSubtitles              []SubtitleInventoryEntryV3
+	ForceSoftwareVideoDecode         bool
+	DecodeAttemptDetail              string
+	// AudioShapeRetry rebuilds the current delivery's audio as a stereo AAC
+	// recipe after the client's audio output failed to initialize on a
+	// surround one. It is set only for the single bounded retry the handler
+	// allows per delivery, and it never changes the delivery itself.
+	AudioShapeRetry bool
+	// AudioInitFailureDetail names the client's audio-output failure when the
+	// attempt's most recent failure was one. The planner uses it to report a
+	// specific terminal instead of a generic adaptation refusal.
+	AudioInitFailureDetail string
 	// LocalNetwork reports that the request came from the server's local
 	// network (streamlocation.Local). False is treated as remote.
 	LocalNetwork bool
@@ -287,16 +279,11 @@ type PlannerResultV3 struct {
 	// (4K transcoding, tone mapping). A caller that could not load the settings
 	// planned without them, so it reports such a refusal as temporary.
 	SettingsDependentRefusal bool
-	// ClientCacheCopy marks an HLS copy chosen over a direct route only so
-	// the client can keep its segments (cacheableHLSCopyV3). The direct route
-	// still plays, so a server that cannot run the copy plans again without it.
-	ClientCacheCopy bool
-}
-
-// OptionalRoute reports a plan that improves on a route the client can
-// already play, so its refusal must not fail playback.
-func (r PlannerResultV3) OptionalRoute() bool {
-	return r.Plan != nil && (r.ClientCacheCopy || IsSurroundBitstreamConversionV3(r.Plan))
+	// RouteDowngrade names the server-side rule that kept a route the client's
+	// own claims would have allowed out of this plan (see
+	// RouteDowngradeUnverifiedContainerV3). Diagnostic only: it is logged next
+	// to decision_reason and is never serialized to a client.
+	RouteDowngrade string
 }
 
 // hlsToneMapCapabilities resolves the lazy pooled inventory when present and

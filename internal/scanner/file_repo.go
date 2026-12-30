@@ -5908,17 +5908,11 @@ func (r *FileRepository) GetByFolderAndPathPrefix(ctx context.Context, folderID 
 // pathPrefix. The range bounds let the (media_folder_id, file_path
 // text_pattern_ops) index narrow the subtree even under a generic plan, which
 // a parameterized LIKE cannot do.
-//
-// Rows come back in bytewise path order, the order a walk is sorted in. The
-// database's own collation compares paths by language rules, which makes sorting
-// a large library many times slower. The index could supply this order, but it
-// would then read the table a row at a time all over the disk, so the sort uses
-// COLLATE "C", which that index doesn't serve.
 func folderPathPrefixQuery(columns string, folderID int, pathPrefix string) (string, []any) {
 	clauses, args := pathscope.RangeCoverageClauses("file_path", []string{pathPrefix}, 2)
 	query := `SELECT ` + columns + ` FROM media_files
 		WHERE media_folder_id = $1 AND (` + strings.Join(clauses, " OR ") + `)
-		ORDER BY file_path COLLATE "C"`
+		ORDER BY file_path ASC`
 	return query, append([]any{folderID}, args...)
 }
 
@@ -6592,69 +6586,6 @@ func (r *FileRepository) ClearContentLinksByPathPrefix(ctx context.Context, fold
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	cleared, err := clearContentLinksByPathPrefix(ctx, tx, folderID, pathPrefix, "")
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit clearing media file content links transaction: %w", err)
-	}
-	return cleared, nil
-}
-
-// ClearSeriesForRefresh verifies the queued owner before clearing claims or
-// links. Lock files in the same order as Match Item. The snapshot also keeps
-// a newly scanned file out of the later UPDATE if it was not checked here.
-func (r *FileRepository) ClearSeriesForRefresh(ctx context.Context, folderID int, pathPrefix, root, seriesID, jobID string) error {
-	// A concurrent membership restore can invalidate the snapshot. Check
-	// ownership again in the same transaction as each unlink attempt.
-	return catalog.RetryOnDeadlock(ctx, func() error {
-		return r.clearSeriesForRefreshOnce(ctx, folderID, pathPrefix, root, seriesID, jobID)
-	})
-}
-
-func (r *FileRepository) clearSeriesForRefreshOnce(ctx context.Context, folderID int, pathPrefix, root, seriesID, jobID string) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var owned, resumable bool
-	err = tx.QueryRow(ctx, `
-		SELECT COALESCE(bool_and(content_id IS NOT DISTINCT FROM $4), false),
-		       count(content_id) < count(*) AND $5::text <> ''
-		       AND bool_and(refresh_unlink_job_id IS NOT DISTINCT FROM $5
-		                    AND (content_id IS NULL OR content_id=$4))
-		       AND EXISTS (
-		           SELECT FROM media_item_libraries WHERE media_folder_id=$1 AND content_id=$4
-		       )
-		FROM (
-			SELECT content_id, refresh_unlink_job_id FROM media_files
-			WHERE media_folder_id=$1 AND missing_since IS NULL AND extra_id IS NULL
-			  AND (file_path=$2 OR file_path LIKE $3)
-			ORDER BY id FOR UPDATE
-		) AS files`, folderID, pathPrefix, pathPrefixLike(pathPrefix), seriesID, jobID).Scan(&owned, &resumable)
-	if err != nil {
-		return fmt.Errorf("checking series refresh ownership: %w", err)
-	}
-	// A scan can stop after relinking only some files. While any remain
-	// unlinked, only the job that cleared them can resume the scan.
-	if resumable && seriesID != "" {
-		return nil
-	}
-	if !owned || seriesID == "" {
-		return errors.New("series refresh scope changed since the request was queued")
-	}
-	if err := catalog.ClearSeriesClaimsTx(ctx, tx, folderID, pathPrefix, root, seriesID); err != nil {
-		return err
-	}
-	if _, err := clearContentLinksByPathPrefix(ctx, tx, folderID, pathPrefix, jobID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func clearContentLinksByPathPrefix(ctx context.Context, tx pgx.Tx, folderID int, pathPrefix, jobID string) (int, error) {
 	var cleared int
 	var oldEpisodeIDs []string
 	var affectedSeriesIDs []string

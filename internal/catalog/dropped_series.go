@@ -24,27 +24,10 @@ import (
 // state lives in the SQLite user store never auto-undrop.
 //
 // droppedSeriesStateQuery lists a profile's drops ($1 user, $2 profile) with
-// whether each is active. It starts from the drops, so its cost follows the
-// number of drops, not the length of the profile's history: a profile without
-// drops costs one empty index read. seriesFilter narrows the drops, for
-// example to "AND series_id = ANY($3)".
-//
-// Each drop splits its series' episodes in two. An episode ID that carries
-// the series' anchor (episode-<provider>-<id>-…, contentid.ForEpisode) lies
-// in one key range of the progress and hidden-item primary keys, read with
-// one range seek; the rows newer than the drop are then checked against
-// episodes, as an ID in the range need not be an episode of the series.
-// Every other episode of the series (a generated ID, one kept from before the
-// series matched, a legacy series' episodes) comes from
-// idx_episodes_series_unanchored_id, whose predicate is the NOT starts_with
-// below and must stay identical to it, and is looked up by key. The two sets
-// cover every episode of any series, anchored or not.
-//
-// The OFFSET 0 fence keeps the second read a key lookup per episode: joined
-// freely, the planner may hash the profile's whole history against each
-// drop's episodes, as it can when statistics undercount the profile after a
-// bulk import. The range seek needs no fence, as its bounds come from the
-// drop row.
+// whether each is active. It reads only the profile's progress newer than its
+// oldest drop and probes episodes by content id, so a profile without drops
+// costs one empty index read and a large library is never scanned. seriesFilter
+// narrows the drops, for example to "AND series_id = ANY($3)".
 func droppedSeriesStateQuery(seriesFilter string) string {
 	return `
 		WITH d AS MATERIALIZED (
