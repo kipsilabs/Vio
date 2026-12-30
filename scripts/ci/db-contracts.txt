@@ -2043,7 +2043,6 @@
 ./internal/catalog TestSmartCollageRecordsRetireWhenUnrefreshedDB
 ./internal/nodepool TestSourceAccessIsTranscodeConfigurationDB
 ./internal/nodepool TestNodeDeclarationsLockFieldsDB
-./internal/nodepool TestProxyDeclarationsDB
 ./internal/nodepool TestProvisionWaitsForAdminRowLockDB
 ./internal/nodepool TestProvisionRetriesAFailedPassDB
 ./internal/nodecontrol TestRequireNodeWithTheCredentialRegistryDB

@@ -150,3 +150,10 @@ func TestPostgresRawPINWriteAdvancesPINRevision(t *testing.T) {
 		t.Fatalf("PINRevision after raw PIN clear = %d, want 3", got.PINRevision)
 	}
 }
+
+func TestPostgresProfilePINRevisionTransactions(t *testing.T) {
+	storetest.RunProfilePINRevisionTransactions(t, func(t *testing.T) userstore.UserStore {
+		pool, userID := newConstraintTestUser(t)
+		return newStore(pool, userID)
+	})
+}

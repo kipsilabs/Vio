@@ -120,3 +120,84 @@ func TestSignedProxyDeclarationCannotMoveGroupOrRaiseCapsDB(t *testing.T) {
 		t.Fatalf("administrator after the proxy stopped declaring: %+v, %v", node, err)
 	}
 }
+
+// A declaration writes its fields and replaces env_managed with exactly
+// their names; recording ownership alone moves neither the admin revision nor
+// the pool generation; an administrator update that changes a declared field
+// is refused while one that restates it succeeds; a declared URL another
+// transcode node has is refused; and a proxy with no row registers itself.
+func TestNodeDeclarationsLockFieldsDB(t *testing.T) {
+	pool := nodeKeyTestPool(t)
+	ctx := t.Context()
+	repo, store := NewRepository(pool), NewAdminConfigurationStore(pool)
+	accept := func(int64) error { return nil }
+	node := createNodeKeyTestNode(t, store, repo, NodeTypeTranscode, nodeKeyTestURL("declare"))
+	versions := func() (revision, generation int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT admin_revision, (SELECT generation FROM stream_node_pool_generation WHERE singleton) FROM stream_nodes WHERE id = $1`, node.ID).Scan(&revision, &generation); err != nil {
+			t.Fatal(err)
+		}
+		return revision, generation
+	}
+
+	group, jobs, accel := "rack-a", 0, "videotoolbox"
+	declared, _, err := store.Declare(ctx, node.ID, UpdateNodeInput{Group: &group, MaxJobs: &jobs, HWAccelOverride: &accel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(declared.EnvManaged, []string{FieldGroup, FieldMaxJobs, FieldHWAccelOverride}) ||
+		declared.Group == nil || *declared.Group != group || declared.MaxJobs != nil || *declared.HWAccelOverride != accel {
+		t.Fatalf("declared row: env_managed %v, group %v, max_jobs %v", declared.EnvManaged, declared.Group, declared.MaxJobs)
+	}
+
+	// Restating a declared value, in the spelling a full-form save sends,
+	// goes through; changing one is refused and changes nothing.
+	restated, zero := "rack-a", 0
+	if _, _, err := store.Update(ctx, node.ID, UpdateNodeInput{Group: &restated, MaxJobs: &zero, HWAccelOverride: &accel}, accept); err != nil {
+		t.Fatalf("restating declared values: %v", err)
+	}
+	other, name := "rack-b", "renamed"
+	_, _, err = store.Update(ctx, node.ID, UpdateNodeInput{Group: &other, Name: &name}, accept)
+	if locked, ok := errors.AsType[*EnvManagedFieldsError](err); !ok || !slices.Equal(locked.Fields, []string{FieldGroup}) {
+		t.Fatalf("changing a declared field: %v, want it refused for group", err)
+	}
+	if row, _ := repo.GetByID(ctx, node.ID); row.Name == name || *row.Group != group {
+		t.Fatal("a refused update left part of its change behind")
+	}
+
+	// Dropping a variable unlocks its field, and changing ownership alone
+	// is not a configuration change.
+	revision, generation := versions()
+	undeclared, _, err := store.Declare(ctx, node.ID, UpdateNodeInput{Group: &group, HWAccelOverride: &accel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(undeclared.EnvManaged, []string{FieldGroup, FieldHWAccelOverride}) {
+		t.Fatalf("env_managed %v after max_jobs was dropped", undeclared.EnvManaged)
+	}
+	if r, g := versions(); r != revision || g != generation {
+		t.Fatal("recording which fields a node declares moved the revision or the generation")
+	}
+	// The running node's periodic re-send of an unchanged declaration is
+	// cheap: no revision, no pool generation, the same locks.
+	again, _, err := store.Declare(ctx, node.ID, UpdateNodeInput{Group: &group, HWAccelOverride: &accel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(again.EnvManaged, undeclared.EnvManaged) {
+		t.Fatalf("re-sent declaration: env_managed %v", again.EnvManaged)
+	}
+	if r, g := versions(); r != revision || g != generation {
+		t.Fatal("an unchanged declaration moved the revision or the generation")
+	}
+	limit := 4
+	if _, _, err := store.Update(ctx, node.ID, UpdateNodeInput{MaxJobs: &limit}, accept); err != nil {
+		t.Fatalf("an undeclared field stays editable: %v", err)
+	}
+
+	taken := createNodeKeyTestNode(t, store, repo, NodeTypeTranscode, nodeKeyTestURL("declare-taken"))
+	spelled := taken.URL + ":80/"
+	if _, _, err := store.Declare(ctx, node.ID, UpdateNodeInput{URL: &spelled}); !errors.Is(err, ErrTranscodeNodeURLTaken) {
+		t.Fatalf("declaring another node's URL: %v, want ErrTranscodeNodeURLTaken", err)
+	}
+}

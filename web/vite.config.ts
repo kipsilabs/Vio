@@ -7,6 +7,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import os from "os";
+import { playerLicenses } from "./scripts/player-licenses";
 import { configDefaults } from "vitest/config";
 
 /// <reference types="vitest" />
@@ -345,6 +346,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [
+      playerLicenses(__dirname),
       catalogParts(),
       ignoreUnresolvableJassubFont(),
       react(),
