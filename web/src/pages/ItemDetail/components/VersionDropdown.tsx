@@ -391,10 +391,7 @@ function VersionDropdown({
                 >
                   <div className="min-w-0 flex-1">
                     {providerText && shortLabel ? (
-                      <span
-                        className="block text-sm font-medium break-words"
-                        title={providerText}
-                      >
+                      <span className="block text-sm font-medium break-words" title={providerText}>
                         {shortLabel}
                       </span>
                     ) : (
