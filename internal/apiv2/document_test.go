@@ -355,6 +355,9 @@ func TestGeneratedDocumentStatuses(t *testing.T) {
 	}
 	expect[opCreateProgressSnapshot] = map[int]bool{http.StatusCreated: true, http.StatusConflict: true, http.StatusRequestEntityTooLarge: true, http.StatusTooManyRequests: true}
 	expect[opGetProgressSnapshot] = map[int]bool{http.StatusOK: true, http.StatusConflict: true, http.StatusNotFound: true}
+	for _, id := range []string{"replaceAdminTVHomeRows", "listAdminTVHomeRows", "listAdminTVCollectionProfiles", "replaceAdminTVCollectionProfiles", "putAdminTVChannelGuide", "adoptAdminPluginGroupMappingAccounts", "replacePersonKey", "lookupAdminTVGuideSourceAddress", "listAdminTVSourceChannels", "denyAdminUserPendingKey", "listNotificationPluginChannels", "listAdminMetadataItems"} {
+		profileToken[id] = true
+	}
 	profileToken["createAdminStorageTransition"] = true
 	profileToken["getAdminStorageTransitionCapabilities"] = true
 	profileToken["getAdminStorageTransitionSourceHealth"] = true

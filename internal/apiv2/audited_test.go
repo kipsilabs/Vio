@@ -21,9 +21,12 @@ func TestAuditedOperationsAreExplicit(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"allowCollection", "allowCollectionTitles", "allowTitle", "changePassword", "completePasswordReset",
-		"createPersonalAPIKey", "createProfile", "deleteProfile", "deleteSession", "disallowCollection", "disallowTitle",
-		"endImpersonation", "revokePersonalAPIKey", "updateProfile"}
+	want := []string{"addAccountPassword", "allowCollection", "allowCollectionTitles", "allowTitle", "approvePendingAppKey",
+		"changePassword", "completePasswordReset", "createAppCode", "createPersonalAPIKey", "createProfile", "deleteProfile",
+		"deleteSession", "denyPendingAppKey", "disallowCollection", "disallowTitle", "endImpersonation", "enrollAppKeys",
+		"enrollDirectConnectionDevice", "introduceAppKey", "preapproveDeviceLogin", "putPasskeyApproval", "putProfileSet",
+		"redeemAppCode", "redeemAppKeyGrant", "redeemSignInLink", "replacePersonKey", "revokePersonalAPIKey",
+		"setSignInLinkPassword", "signInWithAppKey", "updateProfile"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("audited operations = %v, want %v", got, want)
 	}
