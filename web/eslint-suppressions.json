@@ -76,27 +76,52 @@
       "count": 1
     }
   },
+  "src/components/streaming/CustomFormatModal.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 29
+    }
+  },
   "src/components/streaming/IndexerReleaseList.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 5
+    },
     "silo/no-physical-direction": {
       "count": 1
     }
   },
   "src/components/streaming/ProviderResultDisplay.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 3
+    },
     "silo/no-physical-direction": {
       "count": 1
     }
   },
   "src/components/streaming/QualityProfileModal.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 52
+    },
     "silo/no-physical-direction": {
       "count": 1
     }
   },
   "src/components/streaming/QualityRankingSummary.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 10
+    },
     "silo/no-physical-direction": {
       "count": 3
     }
   },
+  "src/components/streaming/SortCriteriaSummary.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 1
+    }
+  },
   "src/components/streaming/VioScoringProfilesCard.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 88
+    },
     "silo/no-physical-direction": {
       "count": 12
     }
@@ -144,6 +169,11 @@
       "count": 1
     }
   },
+  "src/hooks/queries/progress.ts": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
   "src/hooks/queries/useRequests.ts": {
     "no-restricted-syntax": {
       "count": 8
@@ -180,6 +210,9 @@
     }
   },
   "src/pages/AdminVirtualLibrary.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 39
+    },
     "silo/no-physical-direction": {
       "count": 5
     }
@@ -317,6 +350,11 @@
       "count": 4
     }
   },
+  "src/pages/setup-wizard/steps/StorageStep.tsx": {
+    "silo-admin-text/no-admin-message": {
+      "count": 5
+    }
+  },
   "src/pages/setup-wizard/steps/StreamingStep.tsx": {
     "formatjs/no-literal-string-in-jsx": {
       "count": 24
@@ -328,6 +366,9 @@
   "src/pages/setup-wizard/steps/SubtitlesStep.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
+    },
+    "silo-admin-text/no-admin-message": {
+      "count": 3
     }
   },
   "src/pages/watchtogether/StartPartySheet.tsx": {
@@ -426,7 +467,7 @@
   },
   "src/player/components/VideoPlayer.tsx": {
     "formatjs/no-literal-string-in-jsx": {
-      "count": 36
+      "count": 35
     },
     "no-restricted-syntax": {
       "count": 2
@@ -438,6 +479,21 @@
   "src/player/components/WatchPage.tsx": {
     "formatjs/no-literal-string-in-jsx": {
       "count": 17
+    }
+  },
+  "src/player/engine/mediabunnyInternals.ts": {
+    "silo-mediabunny/no-mediabunny-internals": {
+      "count": 9
+    }
+  },
+  "src/player/engine/parallelRangeSource.test-support.ts": {
+    "silo-mediabunny/no-mediabunny-internals": {
+      "count": 2
+    }
+  },
+  "src/player/engine/parallelRangeSource.ts": {
+    "silo-mediabunny/no-mediabunny-internals": {
+      "count": 18
     }
   },
   "src/player/hooks/useNextEpisode.ts": {
