@@ -36,6 +36,9 @@ export interface VersionInfo {
   label: string;
   releaseName?: string;
   providerText?: string;
+  /** Compact display label for AltMount-style virtual releases; the raw
+   *  provider label stays available as a tooltip. */
+  shortLabel?: string;
   /** Release + structured size + source hint, shared with the item-page picker.
    *  Preferred over `releaseName` when present so both menus show the same. */
   detail?: string;
@@ -504,7 +507,16 @@ export function QualityMenu({
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             <span className="min-w-0">
-                              {v.providerText && <ProviderResultText text={v.providerText} />}
+                              {v.providerText && v.shortLabel ? (
+                                <span
+                                  className="block text-sm font-medium break-words"
+                                  title={v.providerText}
+                                >
+                                  {v.shortLabel}
+                                </span>
+                              ) : (
+                                v.providerText && <ProviderResultText text={v.providerText} />
+                              )}
                               {showDetails && <span className="block truncate">{v.label}</span>}
                               {detailLine && (
                                 <span className="block truncate text-[0.6875rem] text-white/50">

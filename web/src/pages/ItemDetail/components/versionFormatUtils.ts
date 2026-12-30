@@ -179,7 +179,7 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
   const tier = namedTier ?? source.resolution;
   const audioLabels = audioLanguageLabels(source.audio_tracks);
   const hasFrench =
-    audioLabels.some((label) => /^french/i.test(label)) || /\bFRE(NCH)?\b|\bVF\b/.test(scan);
+    audioLabels.some((label) => /^french/i.test(label)) || /\bFRE(NCH)?\b|\bVF\b/i.test(scan);
   const isMulti =
     audioLabels.length > 1 ||
     audioLabels.some((label) => /^multi/i.test(label)) ||
@@ -190,14 +190,25 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
     .join(" ");
   let group = source.release_group?.trim();
   if (!group) {
-    const text = source.release_name || source.file_name || raw;
-    const token =
-      text
+    // Provider candidates often carry the release name only inside the raw
+    // display label (file_name holds the internal result handle), so look for
+    // a trailing "-GROUP" token across the release name, raw label, then file
+    // name. A multi-line AltMount label keeps the release line in its middle.
+    for (const text of [source.release_name, raw, source.file_name]) {
+      if (!text) continue;
+      const tokens = text
         .split(/[\s.]+/)
         .map((part) => part.trim())
-        .filter(Boolean)
-        .at(-1) ?? "";
-    group = token.match(/-([A-Za-z0-9]+)$/)?.[1];
+        .filter(Boolean);
+      for (let i = tokens.length - 1; i >= 0; i--) {
+        const match = tokens[i]?.match(/-([A-Za-z0-9]+)$/);
+        if (match?.[1]) {
+          group = match[1];
+          break;
+        }
+      }
+      if (group) break;
+    }
   }
   const range = videoRangeLabel(source);
   const quality = range || (source.hdr ? "HDR" : source.codec_video?.toUpperCase());

@@ -928,6 +928,24 @@ it("shows original provider text and optionally adds quality and languages", asy
   expect(text).toBeInTheDocument();
 });
 
+it("shows the compact virtual release label with the raw provider text as tooltip", async () => {
+  localStorage.clear();
+  const original = "⚡ Cached · AltMount 4K - Movie (2026) [2160p]\nMovie.2026.h265-GRACE";
+  renderVersionMenu({
+    versions: [
+      makeVersionInfo({
+        providerText: original,
+        shortLabel: "⚡ ALT-4K - GRACE - DV",
+        label: "2160p · HEVC",
+      }),
+      makeVersionInfo({ fileId: 2, label: "Other version" }),
+    ],
+  });
+  const label = await screen.findByText("⚡ ALT-4K - GRACE - DV");
+  expect(label).toHaveAttribute("title", original);
+  expect(screen.queryByText(original)).not.toBeInTheDocument();
+});
+
 it("keeps provider enrichment in the keyboard order before refresh and Auto", () => {
   localStorage.clear();
   renderVersionMenu({

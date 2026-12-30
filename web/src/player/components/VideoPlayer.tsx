@@ -204,6 +204,7 @@ import {
   buildReleasePresentation,
   buildVersionDetailLine,
   profileLabelFromFilePath,
+  shortVersionLabel,
   subtitleLanguageLabels,
 } from "@/pages/ItemDetail/components/versionFormatUtils";
 import { toast } from "sonner";
@@ -1632,6 +1633,7 @@ export function VideoPlayer({
       versions.map((v) => ({
         fileId: v.file_id,
         providerText: providerResultText(v),
+        shortLabel: shortVersionLabel(v),
         // Scored release candidates lead with the Radarr-style release line;
         // everything else keeps the shared one-line quality summary, identical
         // to the item-page picker's for the same version fields.

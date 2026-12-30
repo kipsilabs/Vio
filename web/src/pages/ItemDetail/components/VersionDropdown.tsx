@@ -353,6 +353,7 @@ function VersionDropdown({
             ) : null}
             {visibleVersions.map((version) => {
               const providerText = providerResultText(version);
+              const shortLabel = shortVersionLabel(version);
               const showDetails = !providerText || enrichProviderResults;
               const isSelected = version.file_id === activeVersion?.file_id;
               // Scored release candidates lead with the Radarr-style release
@@ -389,7 +390,16 @@ function VersionDropdown({
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    {providerText && <ProviderResultText text={providerText} />}
+                    {providerText && shortLabel ? (
+                      <span
+                        className="block text-sm font-medium break-words"
+                        title={providerText}
+                      >
+                        {shortLabel}
+                      </span>
+                    ) : (
+                      providerText && <ProviderResultText text={providerText} />
+                    )}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <div className="flex items-center gap-2">
                         {showDetails && (
@@ -552,6 +562,7 @@ export default memo(VersionDropdown);
 function buildVersionTriggerSummary(version: FileVersion): string {
   return (
     buildReleasePresentation(version) ||
+    shortVersionLabel(version) ||
     buildQualitySummary(version) ||
     buildDetailLine(version) ||
     "Video version"

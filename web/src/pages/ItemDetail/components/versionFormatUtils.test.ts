@@ -1,7 +1,11 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import { buildReleasePresentation, type ReleasePresentationSource } from "./versionFormatUtils";
+import {
+  buildReleasePresentation,
+  type ReleasePresentationSource,
+  shortVersionLabel,
+} from "./versionFormatUtils";
 
 function makeSource(overrides: ReleasePresentationSource = {}): ReleasePresentationSource {
   return { ...overrides };
@@ -136,5 +140,29 @@ describe("buildReleasePresentation", () => {
         }),
       ),
     ).toBe("[Résumé, 日本語][1080p]-WØLF-Québec");
+  });
+});
+
+describe("shortVersionLabel", () => {
+  it("extracts the release group from the raw AltMount label when file_name is a provider handle", () => {
+    expect(
+      shortVersionLabel({
+        edition_raw:
+          "⚡ Cached · AltMount 4K - Movie (2026) [2160p]\nMovie.2026.DV.2160p.WEB.h265-GRACE\n💾 16.24 GB 🌐 NZBgeek",
+        file_name: "1732479?result=d488cfd172067c52b18f0c08",
+        resolution: "2160p",
+        audio_tracks: [{ language: "en" }, { language: "fr" }],
+        video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
+      }),
+    ).toBe("⚡ ALT-4K - MULTI French - GRACE - DV");
+  });
+
+  it("leaves ordinary non-virtual releases without a release group unshortened", () => {
+    expect(
+      shortVersionLabel({
+        edition_raw: "Director's cut",
+        resolution: "1080p",
+      }),
+    ).toBeUndefined();
   });
 });

@@ -2,6 +2,7 @@ import type { FileVersion } from "@/api/types";
 import type { ReportProblemVersion } from "@/components/issues/ReportProblemDialog";
 import { t } from "@/i18n";
 import { buildQualitySummary } from "./VersionFlyout";
+import { shortVersionLabel } from "./versionFormatUtils";
 
 /**
  * The versions a report can name, labelled with the edition and quality the
@@ -15,9 +16,10 @@ export function reportProblemVersions(
     const quality = buildQualitySummary(version);
     const edition = version.edition_raw?.trim();
     let label =
-      edition && quality
+      shortVersionLabel(version) ||
+      (edition && quality
         ? t("web.issues.version.editionQuality", { edition, quality })
-        : edition || quality || t("web.detail.versions.fileIdFallback", { id: version.file_id });
+        : edition || quality || t("web.detail.versions.fileIdFallback", { id: version.file_id }));
     const part = version.presentation_part_index;
     if ((version.presentation_part_total ?? 0) > 1 && part != null) {
       label = t("web.issues.version.part", { label, part });
