@@ -581,6 +581,15 @@ func (r *LibraryItemRepository) ReconcileBookCleanup(ctx context.Context, folder
 	return r.reconcileMemberships(ctx, folderID, nil, scope.ProtectedRoots, false, scope)
 }
 
+// ReconcileBookCleanupTx is ReconcileBookCleanup in the caller's transaction,
+// so a trash sweep of the same scope can read its staged observations.
+func (r *LibraryItemRepository) ReconcileBookCleanupTx(ctx context.Context, tx pgx.Tx, folderID int, scope *BookCleanupScope) (int, int, []string, error) {
+	if scope == nil {
+		scope = &BookCleanupScope{Full: true}
+	}
+	return r.reconcileMembershipsTx(ctx, tx, folderID, nil, scope.ProtectedRoots, false, scope)
+}
+
 func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx pgx.Tx, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool, scope *BookCleanupScope) (int, int, []string, error) {
 	if scope != nil && len(scope.SeenPaths) > 0 {
 		if _, err := tx.Exec(ctx, `CREATE TEMP TABLE book_scan_seen_paths (path text COLLATE "C" PRIMARY KEY) ON COMMIT DROP`); err != nil {

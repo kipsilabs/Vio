@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/fspath"
@@ -2627,23 +2629,35 @@ func (s *Scanner) sweepProtectedRoots(ctx context.Context, folder *models.MediaF
 // book scan, so a partial scan never removes books outside its scope.
 func (s *Scanner) sweepMissingBooks(ctx context.Context, folder *models.MediaFolder, scope *catalog.BookCleanupScope) (trashed, removedMemberships, deletedItems int, err error) {
 	var orphanedImageDirs []string
-	removedMemberships, deletedItems, orphanedImageDirs, err = s.libraryRepo.ReconcileBookCleanup(ctx, folder.ID, scope)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("reconciling book memberships for folder %d: %w", folder.ID, err)
-	}
-	if s.emptyTrashAfterScan {
-		trashed, err = s.fileRepo.DeleteMissingByFolderScoped(ctx, folder.ID, s.fileRemovalGrace, scope)
-		if err != nil {
-			return 0, removedMemberships, deletedItems, &TrashError{
-				Err:                fmt.Errorf("emptying trash for folder %d: %w", folder.ID, err),
-				MembershipsRemoved: removedMemberships,
-				ItemsDeleted:       deletedItems,
-			}
+	var trashErr error
+	err = pgx.BeginFunc(ctx, s.fileRepo.Pool(), func(tx pgx.Tx) error {
+		var recErr error
+		removedMemberships, deletedItems, orphanedImageDirs, recErr = s.libraryRepo.ReconcileBookCleanupTx(ctx, tx, folder.ID, scope)
+		if recErr != nil {
+			return fmt.Errorf("reconciling book memberships for folder %d: %w", folder.ID, recErr)
 		}
+		if s.emptyTrashAfterScan {
+			trashErr = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+				var e error
+				trashed, e = deleteMissingFilesWith(ctx, savepoint, folder.ID, s.fileRemovalGrace, nil, time.Time{}, scope)
+				return e
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	if s.artworkStore != nil && len(orphanedImageDirs) > 0 {
 		for _, dir := range orphanedImageDirs {
 			_, _ = s.artworkStore.DeletePrefix(ctx, dir)
+		}
+	}
+	if trashErr != nil {
+		return 0, removedMemberships, deletedItems, &TrashError{
+			Err:                fmt.Errorf("emptying trash for folder %d: %w", folder.ID, trashErr),
+			MembershipsRemoved: removedMemberships,
+			ItemsDeleted:       deletedItems,
 		}
 	}
 	return trashed, removedMemberships, deletedItems, nil

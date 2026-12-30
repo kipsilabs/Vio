@@ -5624,6 +5624,10 @@ func (r *FileRepository) DeleteMissingByFolderScoped(ctx context.Context, folder
 }
 
 func (r *FileRepository) deleteMissingByFolder(ctx context.Context, folderID int, gracePeriod time.Duration, protectedRoots []string, inventoryAt time.Time, scope *catalog.BookCleanupScope) (int, error) {
+	return deleteMissingFilesWith(ctx, r.pool, folderID, gracePeriod, protectedRoots, inventoryAt, scope)
+}
+
+func deleteMissingFilesWith(ctx context.Context, db fileQueryer, folderID int, gracePeriod time.Duration, protectedRoots []string, inventoryAt time.Time, scope *catalog.BookCleanupScope) (int, error) {
 	cutoff := time.Now().UTC().Add(-gracePeriod)
 	// Virtual plugin-backed files are not present on the local filesystem by
 	// design. They must never be treated as missing physical files by scanner
@@ -5663,7 +5667,7 @@ func (r *FileRepository) deleteMissingByFolder(ctx context.Context, folderID int
 	)` + catalog.ClearEmptiedExtraStillsCTE + `
 	SELECT count(*) FROM deleted`
 	var deleted int
-	if err := r.pool.QueryRow(ctx, query, args...).Scan(&deleted); err != nil {
+	if err := db.QueryRow(ctx, query, args...).Scan(&deleted); err != nil {
 		return 0, fmt.Errorf("deleting missing files for folder %d: %w", folderID, err)
 	}
 	return deleted, nil
