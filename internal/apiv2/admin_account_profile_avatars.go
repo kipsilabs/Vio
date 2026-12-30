@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/danielgtaylor/huma/v2"
 )
 
