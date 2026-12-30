@@ -315963,6 +315963,12 @@
           "watchlist"
         ],
         "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "the profile's own state, which the person allowed the app to keep"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -316142,6 +316148,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "the profile's own watchlist; for such a session no media request is made, followed or withdrawn"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       },
@@ -316327,6 +316339,12 @@
         ],
         "x-silo-class": "profile_scoped",
         "x-silo-demo-restricted": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "the profile's own watchlist; for such a session no media request is made, followed or withdrawn"
+          }
+        },
         "x-silo-retry-safety": "non_retryable",
         "x-silo-service-backed": true
       }
