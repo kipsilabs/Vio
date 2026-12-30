@@ -78,7 +78,7 @@ interface EditionOption {
   id: string;
   label: string;
   /** Full stored edition label, kept for tooltips; `label` may be its short display form. */
-  rawLabel?: string | undefined;
+  rawLabel: string | undefined;
   variant: PlaybackVariant;
   defaultVersion: FileVersion;
   versions: FileVersion[];

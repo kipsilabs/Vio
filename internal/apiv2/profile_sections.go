@@ -98,7 +98,8 @@ type SectionOverrideWrite struct {
 // SectionOverrideSet is the replaceProfileSectionOverrides body: the whole
 // override set for the addressed page. An empty array clears it.
 type SectionOverrideSet struct {
-	Overrides []SectionOverrideWrite `json:"overrides" doc:"The page's complete override set; replaces what was saved" maxItems:"500"`
+	Overrides []SectionOverrideWrite `json:"overrides" doc:"The page's override set. Without listed_ids it is the complete set and replaces what was saved; with listed_ids it replaces only the saved overrides of the listed rows and of the rows it names, and every other saved override stays" maxItems:"500"`
+	ListedIDs []string               `json:"listed_ids,omitempty" nullable:"false" maxItems:"5000" maxLength:"128" doc:"The id of every row the editor showed plus every profile-built row it deleted. A save that lists them keeps the saved override of every row it neither lists nor names. Absent: the save replaces the whole page."`
 }
 
 // SectionOverridesScopeInput addresses one override set.

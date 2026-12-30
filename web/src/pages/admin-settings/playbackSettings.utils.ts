@@ -289,7 +289,7 @@ function resolvedProbe(detection: HWAccelInfo): NodeDetectedBackend | undefined 
 }
 
 /** Whether detection verified working hardware for the backend it resolved to. */
-export function hardwareVerified(detection: HWAccelInfo | undefined): detection is HWAccelInfo {
+export function hardwareVerified(detection: HWAccelInfo | undefined): boolean {
   return Boolean(detection && detection.resolved !== "none" && resolvedProbe(detection)?.verified);
 }
 

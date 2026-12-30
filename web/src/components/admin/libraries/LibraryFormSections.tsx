@@ -29,6 +29,7 @@ import { Switch } from "@/components/ui/switch";
 import { useLibraryRealtimeMonitoring } from "@/hooks/queries/admin/libraries";
 import { numberText, useAppLanguage, useT, type Translate } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { asProvider, otherProvider, providerLabel, PROVIDERS } from "@/lib/seriesOrdering";
 import { extraKindGroupLabel, PROVIDER_TRAILER_KINDS } from "@/lib/extraKinds";
 import { languageOptions } from "@/player/utils/languageNames";
 
@@ -40,10 +41,9 @@ import {
 } from "./realtimeMonitoring";
 import { contentLevelLabel } from "./useLibraryForm";
 import type { LevelChainItem, LibraryFormController } from "./useLibraryForm";
-import type { LibrarySettingsController } from "./useLibrarySettings";
-import { LibraryDialogueCard } from "./LibraryDialogueCard";
-import { settingDescriptionId } from "./settingDescriptionId";
 import { LibraryTranslatePanel } from "./LibraryTranslatePanel";
+import { LibraryDialogueCard } from "./LibraryDialogueCard";
+import { SettingCard, SWITCH_TOUCH_TARGET } from "./SettingCard";
 
 // An example folder path, which is data in every language.
 const FOLDER_PATH_PLACEHOLDER = "/mnt/media/movies";
@@ -54,39 +54,8 @@ function libraryMetadataLanguages() {
   return languageOptions().filter((lang) => /^[a-z]{2}$/.test(lang.code));
 }
 
-// Widens a switch's hit area to 44px on a phone without changing how it looks.
-const SWITCH_TOUCH_TARGET =
-  "relative max-sm:after:absolute max-sm:after:-inset-x-2 max-sm:after:-inset-y-3.5";
-
 // Grows a native checkbox to a comfortable tap size on a phone.
 const CHECKBOX_SIZE = "size-5 shrink-0 sm:size-3.5";
-
-function SettingCard({
-  htmlFor,
-  title,
-  description,
-  children,
-  footer,
-}: {
-  htmlFor?: string;
-  title: string;
-  description: string;
-  children: ReactNode;
-  footer?: ReactNode;
-}) {
-  return (
-    <div className="border-border bg-surface rounded-xl border p-3.5">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <Label htmlFor={htmlFor}>{title}</Label>
-          <p className="text-muted-foreground text-xs leading-relaxed">{description}</p>
-          {footer}
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 export function GeneralFields({
   form,
@@ -399,7 +368,7 @@ function boxSetMinMovieOptions(current: number): number[] {
   return [...new Set<number>([...BOX_SET_MIN_MOVIE_OPTIONS, current])].sort((a, b) => a - b);
 }
 
-function BoxSetFields({ form }: { form: LibrarySettingsController }) {
+function BoxSetFields({ form }: { form: LibraryFormController }) {
   const t = useT();
   return (
     <div className="border-border bg-surface rounded-xl border p-3.5">
@@ -480,19 +449,79 @@ function BoxSetFields({ form }: { form: LibrarySettingsController }) {
   );
 }
 
-export function MetadataFields({
-  form,
-  withLanguage = true,
-}: {
-  form: LibrarySettingsController;
-  /** False where the language is asked elsewhere on the page. */
-  withLanguage?: boolean;
-}) {
+function EpisodeOrderField({ form }: { form: LibraryFormController }) {
+  const t = useT();
+  const current = form.episodeOrderProvider;
+  const provider = providerLabel(current);
+  const fallback = otherProvider(asProvider(current));
+  const other = providerLabel(fallback);
+  const episodeChain = form.remoteLevelChains["episode"] ?? [];
+  const fallbackOn =
+    episodeChain.length === 0 ||
+    episodeChain.some((item) => item.enabled && item.provider_slug.toLowerCase() === fallback);
+  return (
+    <div className="border-border bg-surface rounded-xl border p-3.5">
+      <div className="min-w-0 space-y-2.5">
+        <div className="space-y-1">
+          <Label id="episode-order-label">
+            {t("web.admin.common.libraryEditor.metadata.episodeOrder")}
+          </Label>
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            {t("web.admin.common.libraryEditor.metadata.episodeOrderHelp")}
+          </p>
+        </div>
+        <div
+          role="radiogroup"
+          aria-labelledby="episode-order-label"
+          className="border-border inline-flex gap-0.5 rounded-full border p-0.5"
+        >
+          {PROVIDERS.map((option) => {
+            const selected = current === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => form.setEpisodeOrderProvider(option)}
+                className={cn(
+                  "min-h-11 min-w-16 rounded-full px-3 py-0.5 text-xs font-medium transition-colors sm:min-h-0",
+                  selected
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {providerLabel(option)}
+              </button>
+            );
+          })}
+        </div>
+        <ul className="text-muted-foreground space-y-1 text-xs leading-relaxed">
+          <li>
+            {t(
+              fallbackOn
+                ? "web.admin.common.libraryEditor.metadata.episodeOrderFallback"
+                : "web.admin.common.libraryEditor.metadata.episodeOrderNoFallback",
+              { provider, other },
+            )}
+          </li>
+          <li>{t("web.admin.common.libraryEditor.metadata.episodeOrderOverride")}</li>
+          {form.episodeOrderChanged && (
+            <li className="text-foreground">
+              {t("web.admin.common.libraryEditor.metadata.episodeOrderChange")}
+            </li>
+          )}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+export function MetadataFields({ form }: { form: LibraryFormController }) {
   const t = useT();
   return (
     <div className="space-y-5">
-      {withLanguage ? (
-        <div className="space-y-1.5">
+      <div className="space-y-1.5">
         <Label>{t("web.admin.common.libraryEditor.metadata.language")}</Label>
         <Select value={form.metadataLanguage} onValueChange={form.setMetadataLanguage}>
           <SelectTrigger className="w-full data-[size=default]:h-11 sm:w-64 sm:data-[size=default]:h-9">
@@ -506,11 +535,10 @@ export function MetadataFields({
             ))}
           </SelectContent>
         </Select>
-          <p className="text-muted-foreground text-xs">
-            {t("web.admin.common.libraryEditor.metadata.languageHelp")}
-          </p>
-        </div>
-      ) : null}
+        <p className="text-muted-foreground text-xs">
+          {t("web.admin.common.libraryEditor.metadata.languageHelp")}
+        </p>
+      </div>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 space-y-0.5">
           <Label htmlFor="auto-translate-metadata">
@@ -528,6 +556,7 @@ export function MetadataFields({
         />
       </div>
       {form.library && <LibraryTranslatePanel libraryId={form.library.id} />}
+      {form.library && form.settingSupport.episodeOrder && <EpisodeOrderField form={form} />}
       {form.settingSupport.boxSets && <BoxSetFields form={form} />}
       {form.settingSupport.trailers && (
         <div className="space-y-1.5">
@@ -630,7 +659,7 @@ export function AdvancedFields({
   trickplaySupported,
   trickplaySidecarsSupported,
 }: {
-  form: LibrarySettingsController;
+  form: LibraryFormController;
   chapterThumbnailsSupported: boolean;
   /** Undefined when the server does not offer seek previews. */
   trickplaySupported?: boolean;
@@ -692,7 +721,6 @@ export function AdvancedFields({
         >
           <Switch
             id="trickplay-generate-switch"
-            aria-describedby={settingDescriptionId("trickplay-generate-switch")}
             className={SWITCH_TOUCH_TARGET}
             checked={form.trickplayGenerate}
             onCheckedChange={form.setTrickplayGenerate}
