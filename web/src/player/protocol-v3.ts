@@ -182,15 +182,33 @@ export const FEATURE_PLAN_INVALIDATED_V3 = "plan_invalidated_v1";
 export const FEATURE_DEFAULT_AUDIO_RECONCILE_RESPONSE_V3 = "default_audio_reconcile_response_v1";
 
 /**
- * `hls` delivery feature: the client keeps the segments it downloads
- * (`DiskBuffer`). The server then lists a copied title from its beginning
- * wherever playback starts, and prefers an unconverted HLS copy over the
- * original file, whose bytes the media element does not share.
+ * The client handles the realtime `source_committed` event: it re-keys its
+ * version menu to the effective source the transport committed to and adopts
+ * the declared audio inventory without waiting for a replan or probe. It is a
+ * best-effort UI promise, so the server may push the event to any connected
+ * session; a client that does not know it ignores it.
  */
-export const FEATURE_HLS_CLIENT_CACHE_V3 = "hls_client_cache_v1";
+export const FEATURE_SOURCE_COMMITTED_V3 = "source_committed_event_v1";
 
-/** This delivery can copy only 8-bit H.264, even if another decoder accepts High 10. */
-export const FEATURE_H264_8BIT_ONLY_V3 = "h264_8bit_only_v1";
+/**
+ * The client handles the realtime `inventory_updated` event: it replaces the
+ * declared track menu it took from `source_committed` or its plan with the
+ * probe-verified audio and subtitle inventory, gating on `inventory_revision`
+ * so a duplicate or stale push is a no-op. It only appears on /api/v2. The
+ * event is advisory: a client that does not advertise the token ignores it and
+ * keeps polling.
+ */
+export const FEATURE_INVENTORY_UPDATED_V3 = "inventory_updated_event_v1";
+
+/**
+ * The client handles a plan that defers its full track enumeration: it reads
+ * `tracks_pending` and `inventory_url` on the plan and keeps the provisional
+ * menu until the follow-up `inventory_updated` push (or a poll of the inventory
+ * URL) lands. The server only marks plans provisional for a client that sends
+ * this token, and a reused attempt that crossed surfaces without it is
+ * rejected, so advertising it is a promise to keep the loading state.
+ */
+export const FEATURE_DEFERRED_TRACK_INVENTORY_V3 = "deferred_track_inventory_v1";
 
 /**
  * `original_http` validated claim: the client maps `selected_tracks.audio.index`

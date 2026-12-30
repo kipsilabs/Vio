@@ -307,6 +307,65 @@
       "count": 1
     }
   },
+  "src/pages/setup-wizard/StepRail.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 1
+    }
+  },
+  "src/pages/setup-wizard/steps/AccountStep.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 14
+    }
+  },
+  "src/pages/setup-wizard/steps/DoneStep.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 6
+    },
+    "silo/no-physical-direction": {
+      "count": 1
+    }
+  },
+  "src/pages/setup-wizard/steps/LibraryStep.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 18
+    }
+  },
+  "src/pages/setup-wizard/steps/MetadataProvidersSection.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 10
+    }
+  },
+  "src/pages/setup-wizard/steps/PlaybackStep.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 18
+    }
+  },
+  "src/pages/setup-wizard/steps/RequestsStep.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 4
+    }
+  },
+  "src/pages/setup-wizard/steps/StorageStep.tsx": {
+    "silo-admin-text/no-admin-message": {
+      "count": 5
+    }
+  },
+  "src/pages/setup-wizard/steps/StreamingStep.tsx": {
+    "formatjs/no-literal-string-in-jsx": {
+      "count": 24
+    },
+    "silo/no-physical-direction": {
+      "count": 2
+    }
+  },
+  "src/pages/setup-wizard/steps/SubtitlesStep.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    },
+    "silo-admin-text/no-admin-message": {
+      "count": 3
+    }
+  },
   "src/pages/watchtogether/StartPartySheet.tsx": {
     "react-hooks/exhaustive-deps": {
       "count": 1

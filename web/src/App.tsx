@@ -79,8 +79,7 @@ import {
   showPage,
 } from "@/lib/pageOwner";
 import { toast } from "sonner";
-import { prefetchRoutes, scheduleWhenIdle, type RouteChunkImport } from "@/lib/routeChunkPrefetch";
-import { LIVE_PATH, LIVE_WATCH_PATH } from "@/lib/tv/paths";
+import { prefetchRouteChunks, type RouteChunkImport } from "@/lib/routeChunkPrefetch";
 import { loadImageCapabilities } from "@/lib/artworkWidths";
 import { useCriticalContentLoaded } from "@/lib/startupPriority";
 import { importCatalog } from "@/pages/catalogRoute";
@@ -186,12 +185,11 @@ const WatchTogetherRoomPage = lazy(() => import("@/pages/watchtogether/WatchToge
 const WatchRoute = lazy(() => import("@/pages/WatchRoute"));
 
 /**
- * Chunks Home warms after its rows finish loading and every other page warms
- * once idle, except under Save-Data or on 2G. Home links straight into item
- * details, mostly
- * movies and series, which also need the lazy-route text; item pages lead into
- * people and recommendations. Other routes warm on hover, focus, or search
- * intent instead.
+ * Routes a browsing session reaches within the first few interactions. Home
+ * links straight into item details and, through search and "see all", the
+ * catalog; the sidebar leads into libraries, and item pages into people and
+ * recommendations. Paying their chunk cost while the app is idle is cheaper
+ * than paying it inside a navigation.
  */
 const HOT_ROUTE_CHUNKS: readonly RouteChunkImport[] = [
   importItemDetail,
@@ -735,7 +733,7 @@ function AppRoutes() {
                             path="/"
                             element={
                               <OnboardingGate>
-                                <Home routesToPrefetch={HOT_ROUTE_CHUNKS} />
+                                <Home />
                               </OnboardingGate>
                             }
                           />
@@ -885,9 +883,6 @@ function AdminRealtimeEventChannels() {
   useEventChannel("settings");
   useEventChannel("download_preparations");
   useEventChannel("downloads");
-  // Subscribe immediately. Only the optional list and its timers can wait.
-  const rowsSettled = useCriticalContentLoaded("rows-settled");
-  if (!rowsSettled) return null;
   // A background helper on every page: if its chunk fails to load, go without
   // it rather than take the page down.
   return (
@@ -908,34 +903,6 @@ function PlaybackCapabilityPrewarmer() {
         // failed warm-up only costs that probe's wait when playback starts.
       });
   }, []);
-  useEffect(() => {
-    // A page closed mid-playback leaves its disk buffer behind. Signed in or
-    // not: signing out in one tab removes what another left.
-    return scheduleWhenIdle(() => {
-      void import("@/player/diskBuffer/segmentStore")
-        .then(({ deleteAbandonedStores }) => deleteAbandonedStores())
-        .catch(() => {});
-    });
-  }, [isAuthenticated]);
-  useEffect(() => {
-    // The browser decoder probe can start a GPU process and compile shaders,
-    // which takes seconds on some drivers. Only a signed-in session can play,
-    // so the login screen never pays for it, and it waits for an idle moment
-    // rather than competing with the first paint.
-    if (!isAuthenticated) return;
-    return scheduleWhenIdle(() => {
-      void Promise.all([import("@/player/engine/settings"), import("@/player/engine/capabilities")])
-        .then(([{ isBrowserDecodingEnabled }, { probeEngineCapabilities }]) => {
-          if (isBrowserDecodingEnabled()) {
-            return probeEngineCapabilities();
-          }
-          return null;
-        })
-        .catch(() => {
-          // The watch page probes on mount if idle warm-up failed.
-        });
-    });
-  }, [isAuthenticated]);
   return null;
 }
 
@@ -949,8 +916,7 @@ function PlaybackCapabilityPrewarmer() {
  */
 export function BandwidthProbePrewarmer() {
   const { user, profile } = useAuth();
-  const contentLoaded = useCriticalContentLoaded();
-  const profileId = user && contentLoaded ? profile?.id : undefined;
+  const profileId = user ? profile?.id : undefined;
   useEffect(() => {
     if (!profileId) return;
     let cancelled = false;
@@ -988,23 +954,16 @@ function ArtworkCapabilityReader() {
   return null;
 }
 
-/**
- * Warms the hot route chunks on every page but Home, which warms them itself
- * once its rows have loaded.
- */
-export function RouteChunkPrewarmer({
-  imports = HOT_ROUTE_CHUNKS,
-}: {
-  imports?: readonly RouteChunkImport[];
-}) {
-  const { user, profile } = useAuth();
-  const queryClient = useQueryClient();
-  // The profile picker leads to Home, so nothing is warmed before a choice.
-  const wanted = useLocation().pathname !== "/" && Boolean(user && profile);
+/** Warms the hot route chunks once the first screen has settled. */
+function RouteChunkPrewarmer() {
+  const { user } = useAuth();
+  const isAuthenticated = Boolean(user);
   useEffect(() => {
-    if (!wanted) return;
-    return prefetchRoutes(imports, queryClient, () => window.location.pathname !== "/");
-  }, [imports, queryClient, wanted]);
+    // Nothing behind these routes is reachable while signed out, and the login
+    // screen is exactly where bandwidth should stay free for the first paint.
+    if (!isAuthenticated) return;
+    return prefetchRouteChunks(HOT_ROUTE_CHUNKS);
+  }, [isAuthenticated]);
   return null;
 }
 

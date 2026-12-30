@@ -1,9 +1,3 @@
-import { DiskBuffer, type DiskBufferContents } from "../diskBuffer";
-import { diskBufferLimitBytes } from "../diskBuffer/settings";
-import { PartyActivityCard } from "@/components/watchtogether/PartyActivityCard";
-import { canSeekInParty } from "@/lib/watchTogether";
-import { ChevronDown, X } from "lucide-react";
-import { indexOfEpisodeRow } from "@/lib/episodeRange";
 import { airDateWithTitle, episodeAirDateLabel, episodeOwnTitle } from "@/lib/episodeCardLabels";
 import { useMediaSkipHandlers } from "../hooks/useMediaSkipHandlers";
 import {
@@ -497,10 +491,6 @@ interface VideoPlayerProps {
 }
 
 const EXIT_PROGRESS_FLUSH_TIMEOUT_MS = 1_000;
-// How far ahead the disk buffer downloads a transcode, which the server encodes
-// for this viewer only. A remux that copies the video costs it far less, even
-// one that converts the audio, so that one fills the whole limit.
-const TRANSCODE_DISK_AHEAD_SECONDS = 300;
 // MediaError.MEDIA_ERR_NETWORK: the media was usable, then fetching it failed.
 const MEDIA_ERR_NETWORK = 2;
 // MediaError.MEDIA_ERR_DECODE: the bytes arrived but this device could not
@@ -1064,7 +1054,6 @@ export function VideoPlayer({
   }, [pendingSeekTime]);
   const [duration, setDuration] = useState(propDuration ?? 0);
   const [buffered, setBuffered] = useState<TimeRanges | null>(null);
-  const [diskBuffered, setDiskBuffered] = useState<DiskBufferContents | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Whether the error overlay's failure can be repaired by starting the same
   // version again. Only the transient classes ask for it: a startup budget that
@@ -1451,73 +1440,6 @@ export function VideoPlayer({
   // controller, which lowers when Auto lowers on its own and otherwise calls
   // back to fail the plan. Set once the controller's hook has run below.
   const startDeadlinePassedRef = useRef<(fail: () => void) => void>((fail) => fail());
-
-  // -- Draining a dead HLS transport --
-  // After hls.js gives up on the network, the element plays on from what it
-  // buffered, so a server that is away for less than the buffer interrupts
-  // nothing yet. The reconnect starts when the buffer runs out: `waiting`
-  // with nothing buffered at the playhead, a seek that needs the server, or
-  // any further fatal error. One stream at a time, reset with the transport.
-  const hlsDrainingRef = useRef(false);
-  const activeDiskBufferRef = useRef<DiskBuffer | null>(null);
-  const drainCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stopDraining = useCallback(() => {
-    hlsDrainingRef.current = false;
-    if (drainCheckTimerRef.current !== null) {
-      clearTimeout(drainCheckTimerRef.current);
-      drainCheckTimerRef.current = null;
-    }
-  }, []);
-  const reconnectFromDrainedStream = useCallback(() => {
-    stopDraining();
-    reportConnectionLostRef.current();
-  }, [stopDraining]);
-
-  // `waiting` alone doesn't mean the buffer is empty: it also fires on a seek
-  // inside the buffer and on a brief decoder stall. A playhead that stays put
-  // with media buffered gets one more look; a stream stuck there needs
-  // replacing as much as an empty one. A viewer who paused meanwhile isn't
-  // waiting for anything: playing again fires `waiting` if the element still
-  // can't play. Ending the drain clears the check.
-  const scheduleDrainCheck = useCallback(() => {
-    if (!hlsDrainingRef.current || drainCheckTimerRef.current !== null) return;
-    let stalledAt: number | null = null;
-    const check = () => {
-      drainCheckTimerRef.current = null;
-      const video = videoRef.current;
-      if (!video || video.paused || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
-      if (hasMediaAhead(video) && video.currentTime !== stalledAt) {
-        stalledAt = video.currentTime;
-        drainCheckTimerRef.current = setTimeout(check, DRAIN_CHECK_DELAY_MS);
-        return;
-      }
-      reconnectFromDrainedStream();
-    };
-    drainCheckTimerRef.current = setTimeout(check, DRAIN_CHECK_DELAY_MS);
-  }, [reconnectFromDrainedStream]);
-
-  /**
-   * reportConnectionLost for a fatal hls.js network error: while the element
-   * still has media ahead of its playhead, the stream drains instead.
-   */
-  const reportHlsConnectionLost = useCallback((): boolean => {
-    const video = videoRef.current;
-    if (
-      onConnectionLost &&
-      video &&
-      streamFramedRef.current &&
-      connectionStatusRef.current === "connected" &&
-      hasMediaAhead(video)
-    ) {
-      hlsDrainingRef.current = true;
-      // The element may already be stalled, with its `waiting` long gone.
-      if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) scheduleDrainCheck();
-      return true;
-    }
-    return reportConnectionLost();
-  }, [onConnectionLost, reportConnectionLost, scheduleDrainCheck]);
-  const reportHlsConnectionLostRef = useRef(reportHlsConnectionLost);
-  reportHlsConnectionLostRef.current = reportHlsConnectionLost;
 
   // While the session reconnects, nothing plays: the element is paused (so
   // progress reports say so), and hls.js stops hammering the server. The
@@ -2456,22 +2378,6 @@ export function VideoPlayer({
           ? { sessionId: sessionIdRef.current, revision: planRevisionRef.current, seconds }
           : null;
         setCurrentTime(seconds);
-        reconnectFromDrainedStream();
-      };
-      if (canSeekAnywhere || isNativePositionInRanges(video.seekable, nativeSeconds)) {
-        takeSeek();
-        if (draining && hlsRef.current && activeDiskBufferRef.current?.holds(nativeSeconds)) {
-          // The disk needs no server. hls.js stopped loading when it gave up,
-          // and drains again where the disk runs out.
-          stopDraining();
-          video.currentTime = nativeSeconds;
-          hlsRef.current.startLoad(nativeSeconds, true);
-          return true;
-        }
-        if (draining && !hasMediaAhead(video, nativeSeconds)) {
-          reconnectFromDrainedStream();
-          return true;
-        }
         if (isHlsStream) video.currentTime = nativeSeconds;
         else handleSeek(nativeSeconds);
         return true;
@@ -2490,7 +2396,6 @@ export function VideoPlayer({
       rememberPendingSeek,
       resetRoomCatchupRate,
       resumeAfterEnd,
-      stopDraining,
     ],
   );
 
@@ -3564,32 +3469,70 @@ export function VideoPlayer({
   const originalRouteInputRef = useRef({ plan, browserEngine, nativeOriginalSupport, audioTracks });
   originalRouteInputRef.current = { plan, browserEngine, nativeOriginalSupport, audioTracks };
 
-  // The last transport's disk buffer. The next transport takes it when the
-  // stream is the same one, as after a subtitle change; otherwise it goes.
-  const parkedDiskBufferRef = useRef<{ stream: string; buffer: DiskBuffer } | null>(null);
-  // The address as the server issued it, which it repeats only for the stream
-  // already playing. The player's own adds the login token, which changes.
-  const diskBufferStream = JSON.stringify([
-    plan.session_id,
-    plan.effective_media_file_id,
-    plan.stream.url,
-    plan.selected_tracks.audio?.index,
-    // A signed address changes with these. One that names only the session
-    // does not, and a new encode numbers its segments like the old.
-    plan.delivery,
-    plan.effective_recipe,
-    plan.transformations,
-    plan.timeline.stream_origin_seconds,
-    plan.subtitle.mode === "burn_in" ? plan.selected_tracks.subtitle?.index : null,
-  ]);
-  const isLiveChannel = live !== undefined;
+  // Starts the live transport again after hls.js re-creates its MediaSource.
+  // Assigning the element's `src` runs the HTML media element load algorithm,
+  // which clears `paused` without firing `pause` (so `onPause` never runs) and
+  // rejects a pending `play()` with AbortError. A transport that had already
+  // played is past its startup ladder, so nothing else calls `play()` again:
+  // without this, a playlist reload or media-source recovery leaves a frame on
+  // screen under controls that still say "playing". The transport effect owns
+  // the current closure; a stale transport leaves the no-op in place.
+  const resumeReloadedTransportRef = useRef<() => void>(() => {});
+  // Set when a reload was asked to resume but hls.js had not yet paused the
+  // element. The MediaSource re-create is asynchronous: the load algorithm
+  // clears `paused` and reports `emptied` later, in its own task. Latching the
+  // request lets the `emptied` listener start the transport at the moment it
+  // actually became paused, instead of racing that task and finding it still
+  // unpaused.
+  const resumeAfterReloadRef = useRef(false);
+
+  // A delivered segment that presents no frames leaves the element on its last
+  // frame while hls.js keeps buffering: every later load succeeds, so the load
+  // ladder never sees a failure and nothing above it has a deadline for the
+  // silence. Bound that state and recover the media source a bounded number of
+  // times per transport, logging the expiry so the cause is visible.
+  const deliveredNoFramesRef = useRef<DeliveredNoFramesDeadline | null>(null);
+  if (deliveredNoFramesRef.current === null) {
+    deliveredNoFramesRef.current = new DeliveredNoFramesDeadline({
+      now: () => performance.now(),
+      onExpire: ({ waitedMs, recoveries }: DeliveredNoFramesExpiry) => {
+        console.warn("[player] a delivered segment presented no frames", {
+          waited_ms: Math.round(waitedMs),
+          recoveries,
+        });
+        // Recreate the media source and reload around the playhead, so the
+        // frameless fragment is fetched and parsed again instead of being kept
+        // as buffered media.
+        hlsRef.current?.recoverMediaError();
+        // `recoverMediaError` detaches and re-attaches the MediaSource, which
+        // clears `paused` silently. The recovery is not finished while the
+        // element stays paused, so start it again as the reload does.
+        resumeReloadedTransportRef.current();
+      },
+    });
+  }
 
   // -- hls.js lifecycle --
   useEffect(() => {
-    if (parkedDiskBufferRef.current && parkedDiskBufferRef.current.stream !== diskBufferStream) {
-      parkedDiskBufferRef.current.buffer.destroy();
-      parkedDiskBufferRef.current = null;
-    }
+    // Where the transport this one replaces had got to, on the player clock this
+    // plan uses. A replan the viewer did not seek for (a lowering, a re-offer of
+    // the same route) can land on the generation's origin while the transport it
+    // replaces has played past it; beginning there asks the live generation for
+    // segments it produced long ago, and the segment layer answers them with a
+    // 412 that ends in a terminal recovery. A transport of a new session keeps
+    // the plan's own start. See reloadStartSeconds.
+    const replacedPlayhead = replacedTransportPlayheadSeconds(
+      transportSessionRef.current === sessionIdRef.current,
+      currentTimeRef.current,
+      timelineOffsetRef.current,
+    );
+    // Whether this transport replaces one that already played in this same
+    // session: an audio switch, a quality change, an output refresh. It is not
+    // a seek reanchor, whose start is the seek target and keeps the existing
+    // path, and not a new session, which starts at its own plan.
+    const replacesTransport =
+      transportSessionRef.current !== null && transportSessionRef.current === sessionIdRef.current;
+    transportSessionRef.current = sessionIdRef.current;
     // "Played" belongs to one transport. A replacement that has not shown a
     // frame yet may be a route this browser cannot reach, so its network
     // failures go through startup recovery rather than the reconnect.
@@ -3618,7 +3561,6 @@ export function VideoPlayer({
 
     let hls: HlsType | null = null;
     let engineSession: BrowserEngineSession | null = null;
-    let diskBuffer: DiskBuffer | null = null;
     let destroyed = false;
     // Restarts this transport after hls.js re-creates the MediaSource. The
     // load algorithm pauses the element silently, and a transport that already
@@ -4358,16 +4300,7 @@ export function VideoPlayer({
                 )
               : undefined;
 
-            const meter = meterMedia(true);
-            diskBuffer = parkedDiskBufferRef.current?.buffer ?? null;
-            parkedDiskBufferRef.current = null;
-            if (!diskBuffer) {
-              const limitBytes = isLiveChannel ? 0 : diskBufferLimitBytes();
-              if (limitBytes > 0) diskBuffer = new DiskBuffer(limitBytes);
-            }
-
             hls = new Hls({
-              ...(diskBuffer ? { fLoader: diskBuffer.fragmentLoader() } : {}),
               lowLatencyMode: false,
               backBufferLength: Infinity,
               maxBufferLength,
@@ -4742,6 +4675,7 @@ export function VideoPlayer({
             });
             // Each load gets its own stats object, which hls.js fills in as
             // the fragment arrives. Subtitles are not the plan's media.
+            const meter = meterMedia(true);
             hls.on(Hls.Events.FRAG_LOADING, (_event, { frag }) => {
               if (destroyed || frag.type === "subtitle") return;
               // A media request is the evidence a fence recovery is working;
@@ -4750,15 +4684,35 @@ export function VideoPlayer({
               clearFenceWatchdog();
               const stats = frag.stats;
               meter.watch(stats, () => ({
-                bytes: diskBuffer?.servedFromDisk(stats) ? 0 : stats.loaded,
+                bytes: stats.loaded,
                 first: stats.loading.first,
                 done: stats.aborted || stats.loading.end > 0 || failedLoads.has(stats),
               }));
             });
             hls.on(Hls.Events.FRAG_LOADED, (_event, { frag }) => {
               if (destroyed || frag.type === "subtitle") return;
-              if (diskBuffer?.servedFromDisk(frag.stats)) return;
-              const { loaded, loading, aborted } = frag.stats;
+              // The transport delivered a fragment, so failures since the last
+              // one were hiccups rather than a segment it cannot serve.
+              segmentRetry.reset();
+              // Media served ends the fence episode: a later fence gets its own
+              // refetch and rebuild bound instead of inheriting a spent one.
+              fenceParkedRef.current = false;
+              fenceEscalated = false;
+              fenceRecoveryAttempts = 0;
+              fenceRecoveryInFlight = false;
+              fenceRecoveryPlayhead = null;
+              fenceRequestSeen = true;
+              staleGenerationRecoveries = 0;
+              staleSeekReanchorTarget = null;
+              clearFenceWatchdog();
+              // A delivered fragment that yields no frame is invisible to the
+              // load ladder; the no-frame deadline owns that case. Whether a
+              // frame is expected is the player's intent to play, not the
+              // element's `paused` flag: a MediaSource re-attach clears
+              // `paused` silently, and that is exactly the state from which a
+              // frameless segment must still be able to recover.
+              deliveredNoFramesRef.current?.delivered();
+              const { loaded, loading } = frag.stats;
               meter.received(frag.stats, loaded, loading.first, loading.end);
               // A fragment fetched again before it buffered was discarded, not
               // delivered: hls.js answers an append it cannot complete by
@@ -4809,20 +4763,6 @@ export function VideoPlayer({
             hls.loadSource(effectiveStreamUrl);
             hls.attachMedia(video);
             hlsRef.current = hls;
-            activeDiskBufferRef.current = diskBuffer;
-            diskBuffer?.attach({
-              hls,
-              video,
-              maxAheadSeconds: isCopyOriginalHLS ? Infinity : TRANSCODE_DISK_AHEAD_SECONDS,
-              onChange: (contents) => {
-                if (!destroyed) setDiskBuffered(contents.bytes > 0 ? contents : null);
-              },
-              onDownload: (request, bytes, first, last) => {
-                if (destroyed) return;
-                meter.received(request, bytes, first, last);
-                meter.completedSegment(bytes, first, last);
-              },
-            });
           } else {
             if (
               !reportCurrentPlanFailureRef.current({
@@ -5095,12 +5035,6 @@ export function VideoPlayer({
         hls.destroy();
         hlsRef.current = null;
       }
-      if (diskBuffer) {
-        diskBuffer.detach();
-        activeDiskBufferRef.current = null;
-        parkedDiskBufferRef.current = { stream: diskBufferStream, buffer: diskBuffer };
-      }
-      setDiskBuffered(null);
       // Flush the video element's internal buffers so pre-downloaded
       // segments from a previous quality level don't play through
       // before the new quality takes effect.
@@ -5132,12 +5066,9 @@ export function VideoPlayer({
     // a transport that never settled.
   }, [
     applyElementDuration,
-    diskBufferStream,
     effectiveStreamUrl,
-    effectiveInitialPosition,
-    isCopyOriginalHLS,
+    effectiveTransportRevision,
     isHlsStream,
-    isLiveChannel,
     isPlayerReady,
     isProgressiveRemux,
     playsOriginalFile,
@@ -5148,14 +5079,46 @@ export function VideoPlayer({
     setPlayerError,
   ]);
 
-  // After the lifecycle effect, whose cleanup parks the buffer first.
-  useEffect(
-    () => () => {
-      parkedDiskBufferRef.current?.buffer.destroy();
-      parkedDiskBufferRef.current = null;
-    },
-    [],
-  );
+  // A 412 stops hls.js so it cannot retry the fenced URL. When the reanchor
+  // the server answered reuses that same generation (the target is inside its
+  // window, or playback simply continues), no transport effect runs and the
+  // stopped instance would never load again. Refetch its playlist with the live
+  // token and resume at the recovery position, the same reload ordinary
+  // playback uses. This is also the "reload" half of a parked seek press.
+  //
+  // Only a reanchor that kept the same transport generation may do this. The
+  // transport identity is checked before the new hls.js instance even exists
+  // (its construction is asynchronous), so a reanchor that builds a new
+  // generation cannot make the stopped one refetch a playlist and request the
+  // fenced segment a second time only to be aborted by the replacement.
+  useEffect(() => {
+    const stopped = stoppedHlsForFenceRef.current;
+    stoppedHlsForFenceRef.current = null;
+    if (!stopped) return;
+    const video = videoRef.current;
+    if (!video || hlsRef.current !== stopped.hls) return;
+    if (
+      effectiveStreamUrl !== stopped.streamUrl ||
+      effectiveTransportRevision !== stopped.transportRevision
+    ) {
+      return;
+    }
+    const target = pendingSeekTimeRef.current;
+    const resume =
+      target !== null
+        ? toPlayerTime(target, timelineOffsetRef.current)
+        : stopped.resumePlayerSeconds;
+    recoverFromStaleGeneration(
+      stopped.hls as unknown as Parameters<typeof recoverFromStaleGeneration>[0],
+      resume,
+    );
+    // Refetching the playlist re-creates the MediaSource, which clears
+    // `paused` silently. The viewer asked to keep playing when this recovery
+    // was issued, so the transport this attempt just restarted must actually
+    // start: otherwise the recovery lands on a frame under a Pause control and
+    // neither a Play click nor the no-frame deadline can tell.
+    resumeReloadedTransportRef.current();
+  }, [effectiveStreamUrl, effectiveTransportRevision, planRevision]);
 
   // -- Video event listeners --
   useEffect(() => {
@@ -5427,8 +5390,8 @@ export function VideoPlayer({
       if (endStateRef.current !== "playing") return;
       endStateRef.current = "ended";
       setHasEnded(true);
-      // The setting promises this. Seeking back plays from the server.
-      activeDiskBufferRef.current?.clear();
+      // Cancel any active credits countdown to prevent it racing with post-roll.
+      cancelNextEpisodeAutoPlayRef.current();
       // Flush progress so the server records the final position.
       flushWatchProgressRef.current().catch(() => {});
       // Use ref to get the latest callback, avoiding stale closure issues
@@ -8431,8 +8394,6 @@ export function VideoPlayer({
           currentTime={roomHeldSeek ?? currentTime}
           duration={duration}
           buffered={buffered}
-          diskRanges={diskBuffered?.ranges}
-          bufferOffset={timelineOffsetRef.current}
           chapters={chapters}
           trickplay={trickplay}
           trickplayUpdatedAt={trickplayUpdatedAt}
@@ -8542,8 +8503,6 @@ export function VideoPlayer({
           currentSourceVersion={effectiveVersion}
           requestedVersion={selectedVersion}
           browserEngine={browserEngineActive}
-          browserOutput={browserOutput}
-          diskBuffered={diskBuffered}
           onClose={() => setShowPlaybackInfo(false)}
         />
       )}

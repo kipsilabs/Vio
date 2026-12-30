@@ -415,63 +415,68 @@ describe("buildWatchPageProps", () => {
     });
   });
 
-  // Auto adds English subtitles only to other audio.
-  function plannedSubtitles(audioTrackIndex: number, versions: Partial<FileVersion>[]) {
-    return buildWatchPageProps({
-      request: { ...makeRequest("fileId=7"), audioTrackIndex },
-      item: makeWatchDetail({
-        versions: versions.map((version, index) => ({
-          file_id: 7 + index,
-          resolution: "1080p",
-          codec_video: "h264",
-          codec_audio: "aac",
-          hdr: false,
-          container: "mkv",
-          file_size: 1,
-          duration: 1,
-          bitrate: 1,
-          subtitle_tracks: [{ language: "en", codec: "subrip", external: false }],
-          ...version,
-        })),
-        effective_subtitle_mode: "auto",
-        effective_subtitle_language: "en",
-      }),
-      currentProfile: profile,
-    }).initialSubtitleTrackIndexByFileId;
-  }
-  const english = { language: "en", codec: "aac" };
-  const spanish = { language: "es", codec: "aac" };
+  it.each([
+    ["dvd_subtitle", { 42: 0 }],
+    // Embedded PGS arrives as a sidecar the player draws, so a refused start
+    // is not the subtitle's doing.
+    ["pgs", {}],
+  ] as const)(
+    "passes a selected %s subtitle ordinal into the initial playback request",
+    (codec, bitmapIndexes) => {
+      const props = buildWatchPageProps({
+        request: createWatchRouteRequest({
+          contentId: "movie-1",
+          fileId: 42,
+          prePlaySubtitleMode: "explicit",
+          prePlaySubtitleSelection: {
+            source: "embedded",
+            language: "en",
+            codec,
+            label: "English PGS",
+            track_index: 4,
+          },
+        }),
+        item: makeWatchDetail({
+          versions: [
+            {
+              file_id: 42,
+              resolution: "2160p",
+              codec_video: "hevc",
+              codec_audio: "truehd",
+              hdr: true,
+              container: "mkv",
+              file_size: 1,
+              duration: 120,
+              bitrate: 25_000,
+              effective_audio_track_index: 0,
+              effective_audio_language: "en",
+              subtitle_tracks: [
+                {
+                  index: 4,
+                  language: "en",
+                  codec,
+                  title: "English PGS",
+                },
+              ],
+            },
+          ],
+          subtitles: [
+            {
+              source: "embedded",
+              language: "en",
+              codec,
+              forced: false,
+              title: "English PGS",
+            },
+          ],
+        }),
+        currentProfile: profile,
+      });
 
-  it("plans subtitles for a picked audio language on every version", () => {
-    // Each file's resolved track was read before the pick.
-    const planned = plannedSubtitles(1, [
-      { audio_tracks: [spanish, english], effective_audio_track_index: 0 },
-      { audio_tracks: [english, spanish], effective_audio_track_index: 1 },
-    ]);
-
-    expect(planned).toEqual({});
-  });
-
-  it("plans subtitles for another version whose picked language cannot play", () => {
-    // The server skips the English track, whose codec alone is unknown.
-    const planned = plannedSubtitles(1, [
-      { audio_tracks: [spanish, english], effective_audio_track_index: 0 },
-      { audio_tracks: [spanish, { language: "en" }], effective_audio_track_index: 0 },
-    ]);
-
-    expect(planned).toEqual({ 8: 0 });
-  });
-
-  it("does not take the title's language for that of an untagged pick", () => {
-    const planned = plannedSubtitles(0, [
-      {
-        audio_tracks: [{ codec: "aac" }, { codec: "ac3" }],
-        effective_audio_track_index: 0,
-        effective_audio_language: "en",
-      },
-      { audio_tracks: [english, { codec: "aac" }], effective_audio_track_index: 0 },
-    ]);
-
-    expect(planned).toEqual({ 8: 0 });
-  });
+      // Bitmap burn-in rides the normal start request, while its separate marker
+      // enables the subtitle-free fallback if that start is refused.
+      expect(props.initialSubtitleTrackIndexByFileId).toEqual({ 42: 0 });
+      expect(props.initialBitmapSubtitleTrackIndexByFileId).toEqual(bitmapIndexes);
+    },
+  );
 });

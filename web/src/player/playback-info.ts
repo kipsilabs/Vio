@@ -10,9 +10,7 @@ import {
   mentionsAtmos,
 } from "@/lib/mediaFormat";
 import { videoRangeLabel } from "@/lib/videoRange";
-import type { DiskBufferContents } from "./diskBuffer";
-import type { BrowserEngineOutput } from "./engine";
-import type { DeliveryV3, PlanV3 } from "./protocol-v3";
+import type { DeliveryV3, EffectiveRecipeV3, PlanV3, SourceDescriptorV3 } from "./protocol-v3";
 import {
   QUALITY_ORIGINAL_V3,
   normalizeQualityPreferenceV3,
@@ -20,11 +18,6 @@ import {
   TRANSFORMATION_VIDEO_TO_H264_V3,
 } from "./protocol-v3";
 import type { PlayerAudioTrack, PlayerFileVersion, PlayerVideoTrack, QualityOption } from "./types";
-import { formatDecimal } from "@/lib/numberFormat";
-import { formatTime } from "./utils/formatTime";
-
-/** `t`, or a component's `useT()` result. */
-type Translate = (id: MessageKey, values?: TextValues) => string;
 
 export interface RuntimePlaybackStats {
   playerWidth?: number;
@@ -33,8 +26,6 @@ export interface RuntimePlaybackStats {
   videoHeight?: number;
   droppedFrames?: number | null;
   corruptedFrames?: number | null;
-  /** Player time. */
-  currentTime?: number;
 }
 
 export interface PlaybackInfoRow {
@@ -55,8 +46,6 @@ interface BuildPlaybackInfoSectionsInput {
   runtimeStats: RuntimePlaybackStats;
   /** True while the browser decode engine plays the stream instead of the media element. */
   browserEngine?: boolean;
-  browserOutput?: BrowserEngineOutput;
-  diskBuffered?: DiskBufferContents | null;
 }
 
 export function buildPlaybackInfoSections({
@@ -66,8 +55,6 @@ export function buildPlaybackInfoSections({
   requestedVersion,
   runtimeStats,
   browserEngine = false,
-  browserOutput,
-  diskBuffered,
 }: BuildPlaybackInfoSectionsInput): PlaybackInfoSection[] {
   const videoTrack = currentSourceVersion ? pickVideoTrack(currentSourceVersion) : undefined;
   const audioTrack = currentSourceVersion ? pickAudioTrack(currentSourceVersion) : undefined;
@@ -82,42 +69,11 @@ export function buildPlaybackInfoSections({
     {
       title: "Player",
       rows: [
-        {
-          label: t("web.player.info.player"),
-          value: browserEngine
-            ? t("web.player.info.playerBrowserDecoder")
-            : t("web.player.info.playerHtmlVideo"),
-        },
-        ...(browserOutput
-          ? [
-              {
-                label: t("web.player.info.videoRangeType"),
-                value: browserOutput.dynamicRange.toUpperCase(),
-              },
-              ...(browserOutput.audioChannels
-                ? [
-                    {
-                      label: t("web.player.info.audioCodec"),
-                      value: `PCM ${browserOutput.audioChannels === 8 ? "7.1" : browserOutput.audioChannels === 6 ? "5.1" : "2.0"}`,
-                    },
-                  ]
-                : []),
-            ]
-          : []),
-        { label: t("web.player.info.playMethod"), value: formatDelivery(plan.delivery) },
-        { label: t("web.player.info.protocol"), value: formatProtocol(streamUrl) },
-        { label: t("web.player.info.streamType"), value: formatStreamType(plan) },
-        ...(diskBuffered
-          ? [
-              {
-                label: t("web.player.info.diskBuffer"),
-                value: formatDiskBuffer(diskBuffered, runtimeStats.currentTime ?? 0),
-              },
-            ]
-          : []),
-        ...(requestedSource
-          ? [{ label: t("web.player.info.autoSwitchedFrom"), value: requestedSource }]
-          : []),
+        { label: "Player", value: browserEngine ? "Browser decoder" : "HTML Video Player" },
+        { label: "Play method", value: formatDelivery(plan.delivery) },
+        { label: "Protocol", value: formatProtocol(streamUrl) },
+        { label: "Stream type", value: formatStreamType(plan) },
+        ...(requestedSource ? [{ label: "Auto-switched from", value: requestedSource }] : []),
       ],
     },
     {
@@ -590,12 +546,4 @@ function displayValue(value?: string): string {
 
 function isPositive(value?: number): value is number {
   return Number.isFinite(value) && value != null && value > 0;
-}
-
-function formatDiskBuffer({ bytes, ranges }: DiskBufferContents, currentTime: number): string {
-  const current = ranges.find(([start, end]) => start <= currentTime && currentTime < end);
-  return t("web.player.info.diskBufferValue", {
-    size: formatFileSize(bytes),
-    time: formatTime(current ? current[1] - currentTime : 0),
-  });
 }
