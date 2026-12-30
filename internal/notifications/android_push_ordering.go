@@ -113,35 +113,41 @@ func (r *PushDeviceRepository) ApplyAndroidPush(ctx context.Context, cmd Android
 	keyHash := pushDigest([]byte(cmd.InstallationKey))
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return result, fmt.Errorf("begin ordered push registration: %w", err)
+		return result, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	generation, err := lockAndroidPushInstallation(ctx, tx, cmd.DeviceID)
 	if err != nil {
-		return result, fmt.Errorf("lock ordered push installation: %w", err)
+		return result, err
 	}
 	var storedKey, storedIntent, profile string
 	var user int
 	err = tx.QueryRow(ctx, `SELECT installation_key_hash,intent_hash,user_id,profile_id,generation,registration_id,server_device_id,push_mode,removed FROM android_push_installations WHERE device_id=$1`, cmd.DeviceID).Scan(&storedKey, &storedIntent, &user, &profile, &result.Generation, &result.RegistrationID, &result.ServerDeviceID, &result.PushMode, &result.Removed)
 	if err != nil {
-		return result, fmt.Errorf("load ordered push installation: %w", err)
+		return result, err
 	}
 	if generation > 0 {
 		if !hmac.Equal([]byte(storedKey), []byte(keyHash)) {
+			if user == cmd.UserID {
+				return AndroidPushReceipt{}, ErrPushInstallationKeyMismatch
+			}
 			return AndroidPushReceipt{}, ErrPushInstallationProof
 		}
-		if cmd.Generation < generation || (cmd.Generation == generation && intent != storedIntent) {
+		// A retirement that fenced a reset stored no profile, because the reset
+		// cleared it, so a removal from any of the owner's profiles matches it.
+		fencedReset := cmd.Remove && result.Removed && profile == "" && user == cmd.UserID
+		if cmd.Generation < generation || (cmd.Generation == generation && intent != storedIntent && !fencedReset) {
 			return AndroidPushReceipt{}, ErrPushGenerationConflict
 		}
 		if cmd.Generation == generation {
-			if err := tx.Commit(ctx); err != nil {
-				return result, fmt.Errorf("commit ordered push registration: %w", err)
-			}
-			return result, nil
+			return result, tx.Commit(ctx)
 		}
-		if cmd.Remove && (user != cmd.UserID || profile != cmd.ProfileID) {
+		if cmd.Remove && !fencedReset && (user != cmd.UserID || profile != cmd.ProfileID) {
 			return AndroidPushReceipt{}, ErrPushGenerationConflict
 		}
+	} else if user != 0 && user != cmd.UserID {
+		// A reset keeps the owning account until that account registers again.
+		return AndroidPushReceipt{}, ErrPushInstallationProof
 	} else {
 		// Bootstrap cannot take over an existing legacy registration owned by a
 		// different account. Bind while its existing account is still selected.
@@ -152,7 +158,7 @@ func (r *PushDeviceRepository) ApplyAndroidPush(ctx context.Context, cmd Android
 			var foreign bool
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM push_devices WHERE device_id=$1 AND platform=$2 AND profile_id<>$3)`, cmd.DeviceID, PushPlatformAndroid, cmd.ProfileID).Scan(&foreign)
 			if err != nil {
-				return result, fmt.Errorf("check ordered push profile: %w", err)
+				return result, err
 			}
 			if foreign {
 				return AndroidPushReceipt{}, ErrPushGenerationConflict
@@ -163,19 +169,19 @@ func (r *PushDeviceRepository) ApplyAndroidPush(ctx context.Context, cmd Android
 	// Cascading deletion retires old pending/retry attempts; it cannot unsend an
 	// external request that already left the server.
 	if _, err = tx.Exec(ctx, `DELETE FROM push_devices WHERE device_id=$1 AND platform=$2`, cmd.DeviceID, PushPlatformAndroid); err != nil {
-		return result, fmt.Errorf("retire ordered push predecessors: %w", err)
+		return result, err
 	}
 	result = AndroidPushReceipt{Generation: cmd.Generation, Removed: cmd.Remove}
 	if !cmd.Remove {
 		device, err := r.insertFCM(ctx, tx, FCMPushDeviceRegistration{UserID: cmd.UserID, ProfileID: cmd.ProfileID, DeviceID: cmd.DeviceID, FCMToken: cmd.Token, PushMode: cmd.PushMode, LoginSessionID: cmd.LoginSessionID}, cipher)
 		if err != nil {
-			return result, fmt.Errorf("insert ordered push registration: %w", err)
+			return result, err
 		}
 		result.RegistrationID, result.ServerDeviceID, result.PushMode = device.ID, device.ServerDeviceID, device.PushMode
 	}
 	_, err = tx.Exec(ctx, `UPDATE android_push_installations SET installation_key_hash=$2,generation=$3,user_id=$4,profile_id=$5,intent_hash=$6,registration_id=$7,server_device_id=$8,push_mode=$9,removed=$10 WHERE device_id=$1`, cmd.DeviceID, keyHash, cmd.Generation, cmd.UserID, cmd.ProfileID, intent, result.RegistrationID, result.ServerDeviceID, result.PushMode, result.Removed)
 	if err != nil {
-		return result, fmt.Errorf("store ordered push registration: %w", err)
+		return result, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return result, fmt.Errorf("commit ordered push registration: %w", err)
@@ -217,7 +223,11 @@ func validateAndroidPushRetirement(cmd AndroidPushRetirement) error {
 // that generation replays and a registration there conflicts. A later
 // registration with a higher generation and the same key resumes through
 // ApplyAndroidPush. An installation with no ordered record has no key to check;
-// the call then answers removed and writes nothing.
+// the call then answers removed and writes nothing. An installation its owner
+// reset keeps the key the reset was sent with, and a registration sent before
+// this retirement may still arrive, so a retirement with that key stores its
+// generation as a fence. A retirement with any other key writes nothing, as for
+// an installation the server never ordered.
 func (r *PushDeviceRepository) RetireAndroidPush(ctx context.Context, cmd AndroidPushRetirement) (AndroidPushReceipt, error) {
 	if r == nil || r.pool == nil {
 		return AndroidPushReceipt{}, ErrPushDeviceUnavailable
@@ -237,8 +247,25 @@ func (r *PushDeviceRepository) RetireAndroidPush(ctx context.Context, cmd Androi
 	if err != nil {
 		return AndroidPushReceipt{}, err
 	}
+	keyHash := pushDigest([]byte(cmd.InstallationKey))
 	if generation == 0 {
-		return retired, nil
+		var reservedFor int
+		var resetKey string
+		if err = tx.QueryRow(ctx, `SELECT user_id,installation_key_hash FROM android_push_installations WHERE device_id=$1`, cmd.DeviceID).Scan(&reservedFor, &resetKey); err != nil {
+			return AndroidPushReceipt{}, err
+		}
+		// Only the key the owner's reset was sent with can fence. Any other key
+		// gets the same answer as an installation the server never ordered.
+		if reservedFor == 0 || !hmac.Equal([]byte(resetKey), []byte(keyHash)) {
+			return retired, nil
+		}
+		// The reset already deleted the ordered rows. Rows a legacy writer added
+		// since are left alone: this call has no proof that they belong to it.
+		intent := androidPushIntent(AndroidPushCommand{UserID: reservedFor, Remove: true})
+		if _, err = tx.Exec(ctx, `UPDATE android_push_installations SET generation=$2,intent_hash=$3,registration_id='',server_device_id='',push_mode='',removed=true WHERE device_id=$1`, cmd.DeviceID, cmd.Generation, intent); err != nil {
+			return AndroidPushReceipt{}, err
+		}
+		return retired, tx.Commit(ctx)
 	}
 	var storedKey, profile string
 	var user int
@@ -246,7 +273,7 @@ func (r *PushDeviceRepository) RetireAndroidPush(ctx context.Context, cmd Androi
 	if err = tx.QueryRow(ctx, `SELECT installation_key_hash,user_id,profile_id,removed FROM android_push_installations WHERE device_id=$1`, cmd.DeviceID).Scan(&storedKey, &user, &profile, &removed); err != nil {
 		return AndroidPushReceipt{}, err
 	}
-	if !hmac.Equal([]byte(storedKey), []byte(pushDigest([]byte(cmd.InstallationKey)))) {
+	if !hmac.Equal([]byte(storedKey), []byte(keyHash)) {
 		return AndroidPushReceipt{}, ErrPushInstallationProof
 	}
 	if cmd.Generation < generation || (cmd.Generation == generation && !removed) {

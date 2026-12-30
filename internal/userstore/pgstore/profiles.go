@@ -14,6 +14,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
+	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -409,12 +410,20 @@ func updateProfile(
 		return nil
 	}
 
-	var exists bool
-	if err := exec.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_profiles WHERE user_id = $1 AND id = $2)", userID, id).Scan(&exists); err != nil {
-		return fmt.Errorf("checking profile %s existence: %w", id, err)
+	// An edit to a profile from a set is recorded by comparing the fields
+	// a set carries before and after, under the row lock the UPDATE takes.
+	before, err := readRecordedFields(ctx, exec, userID, id, u)
+	if err != nil {
+		return err
 	}
-	if !exists {
-		return fmt.Errorf("profile %s not found", id)
+	if before == nil {
+		var exists bool
+		if err := exec.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_profiles WHERE user_id = $1 AND id = $2)", userID, id).Scan(&exists); err != nil {
+			return fmt.Errorf("checking profile %s existence: %w", id, err)
+		}
+		if !exists {
+			return fmt.Errorf("profile %s not found", id)
+		}
 	}
 
 	if len(setClauses) > 0 {
@@ -442,6 +451,9 @@ func updateProfile(
 		if _, err := exec.Exec(ctx, "UPDATE users SET access_policy_revision = access_policy_revision + 1 WHERE id = $1", userID); err != nil {
 			return fmt.Errorf("bumping access policy revision for user %d: %w", userID, err)
 		}
+	}
+	if before != nil {
+		return profileedits.RecordFields(ctx, exec, userID, id, before.changedFields(u))
 	}
 	return nil
 }

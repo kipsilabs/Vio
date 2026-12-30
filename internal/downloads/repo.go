@@ -117,21 +117,20 @@ func (r *Repository) PruneEphemeralOlderThan(ctx context.Context, cutoff time.Ti
 // An account-level transfer is served by one API process, which renews its
 // row when serving starts and every transferLeaseRenewal after that
 // (Service.ServeFile). A row that has gone unrenewed for transferLease belongs
-// to a process that died mid-transfer: it no longer holds a concurrent slot,
-// and a later request fails it instead of serving it. The lease spans several
+// to a process that died mid-transfer, and a later request fails it instead of
+// serving it. The concurrent slot has a shorter hold of its own
+// (AdmitTransfer). The lease spans several
 // renewals so a slow database write doesn't drop a live transfer.
 const (
 	transferLeaseRenewal = time.Minute
 	transferLease        = 5 * transferLeaseRenewal
 )
 
-// UpdateStatus sets the status and optionally the bytes_sent and completed_at fields.
 // concurrentSlotPredicate matches the download rows that count toward an
 // account's concurrent limit: an entry whose file is being prepared, and an
-// account-level row that waits to be sent or is being sent under a live
-// transfer lease. A file that is being sent counts as a transfer
-// (download_transfers), whatever its row says.
-var concurrentSlotPredicate = fmt.Sprintf(`(status = 'preparing' OR (device_id IS NULL AND (status = 'queued' OR (status = 'downloading' AND updated_at >= now() - make_interval(secs => %d)))))`, int(transferLease.Seconds()))
+// account-level row that waits to be sent. A file that is being sent counts as
+// a transfer (download_transfers), whatever its row says.
+const concurrentSlotPredicate = `(status = 'preparing' OR ` + awaitsSendingPredicate + `)`
 
 // awaitsSendingPredicate matches the rows of those that hold a place among the
 // files being sent. A file being prepared holds none there: otherwise files

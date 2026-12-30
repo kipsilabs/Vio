@@ -99,7 +99,9 @@ func TestRefreshSeriesEpisodeMetadataStateDebtQueries(t *testing.T) {
 				t.Logf("complete=%d mixed=%t queries=%d elapsed=%s", count, mixed, queries, time.Since(started))
 				wantQueries := 2
 				if mixed {
-					wantQueries += 2
+					// Two actionable episodes; this fork syncs each episode's row
+					// separately (one attempt-count read and one success write each).
+					wantQueries += 4
 				}
 				if queries != wantQueries {
 					t.Fatalf("queries = %d, want %d", queries, wantQueries)

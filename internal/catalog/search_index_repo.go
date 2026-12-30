@@ -649,6 +649,11 @@ func (r *SearchIndexEventRepository) UpdateStateAfterRebuild(ctx context.Context
 		return nil
 	}
 	_, err := r.pool.Exec(ctx, `
+		WITH retired AS (
+			DELETE FROM catalog_search_unconfirmed_writes
+			WHERE provider = $1
+			  AND index_uid <> $2
+		)
 		INSERT INTO catalog_search_index_state (
 			provider, active_index_uid, schema_version, document_count,
 			last_rebuild_at, last_sync_at, last_processed_event_id, updated_at,
