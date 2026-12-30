@@ -6,6 +6,7 @@
       "episode_number": 8,
       "title": "The Last Beacon",
       "air_date": "2022-03-25",
+      "release_state": "released",
       "runtime": 0
     },
     {
@@ -14,6 +15,7 @@
       "episode_number": 10,
       "title": "Next Week",
       "air_date": "2099-01-07",
+      "release_state": "upcoming",
       "runtime": 0
     }
   ]

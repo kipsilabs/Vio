@@ -271,6 +271,7 @@ export const v2Operations = {
   "GET /api/v2/admin/markers/items/{id}/history": "listAdminItemMarkerHistory",
   "GET /api/v2/admin/markers/providers": "listAdminMarkerProviders",
   "GET /api/v2/admin/media-transfers": "listAdminMediaTransfers",
+  "GET /api/v2/admin/metadata/items": "listAdminMetadataItems",
   "GET /api/v2/admin/network-access/{provider}/status": "getAdminNetworkAccessStatus",
   "GET /api/v2/admin/node-pairings/{id}": "getAdminNodePairing",
   "GET /api/v2/admin/node-sessions": "listAdminNodeSessions",
@@ -421,8 +422,14 @@ export const v2Operations = {
     "listAdminUserProfileAllowedCollections",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles":
     "listAdminUserProfileAllowedTitles",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog": "listAdminUserProfileCatalogItems",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/filters":
+    "getAdminUserProfileCatalogFilters",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/items/{item_id}":
+    "getAdminUserProfileCatalogItem",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/home/dismissals":
     "listAdminUserProfileHomeDismissals",
+  "GET /api/v2/admin/users/{id}/profiles/{profile_id}/libraries": "listAdminUserProfileLibraries",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections":
     "listAdminUserProfileSectionOverrides",
   "GET /api/v2/admin/users/{id}/profiles/{profile_id}/sections/settings":
@@ -625,6 +632,10 @@ export const v2Operations = {
   "GET /api/v2/playback/sessions/{session_id}/control/ws": "connectPlaybackControlSocket",
   "GET /api/v2/playback/transcode/{session_id}/master.m3u8": "getPlaybackManifest",
   "GET /api/v2/playback/transcode/{session_id}/segment/{name}": "getPlaybackSegment",
+  "GET /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8":
+    "getPlaybackManifestByReference",
+  "GET /api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}":
+    "getPlaybackSegmentByReference",
   "GET /api/v2/playback/{session_id}/inventory": "getPlaybackInventory",
   "GET /api/v2/plugin-content/capabilities": "getPluginContentCapabilities",
   "GET /api/v2/policy/capability": "getPolicyCapability",
@@ -761,6 +772,9 @@ export const v2Operations = {
   "HEAD /api/v2/downloads/{id}/file-proxy": "headDownloadFileViaProxy",
   "HEAD /api/v2/ebooks/{content_id}/files/{file_id}/read": "headEbookFile",
   "HEAD /api/v2/overlay-images/{ref}": "headOverlayImage",
+  "HEAD /api/v2/playback/transcode/{session_id}/master.m3u8": "headPlaybackManifest",
+  "HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8":
+    "headPlaybackManifestByReference",
   "HEAD /api/v2/stream/{session_id}": "headPlaybackMedia",
   "HEAD /api/v2/stream/{session_id}/subtitles/{track}": "headPlaybackSubtitle",
   "HEAD /api/v2/tv/channel-logos/{channel_id}/{digest}": "headTVChannelLogo",
@@ -998,6 +1012,8 @@ export const v2Operations = {
   "POST /api/v2/admin/users/{id}/profiles": "createAdminUserProfile",
   "POST /api/v2/admin/users/{id}/profiles/{profile_id}/allowed-titles/copy-collection":
     "allowAdminUserProfileCollectionTitles",
+  "POST /api/v2/admin/users/{id}/profiles/{profile_id}/catalog/query":
+    "queryAdminUserProfileCatalogItems",
   "POST /api/v2/admin/users/{id}/transfer-ownership": "transferAdminUserOwnership",
   "POST /api/v2/admin/users/{user_id}/keys/pending/{id}/deny": "denyAdminUserPendingKey",
   "POST /api/v2/admin/users/{user_id}/sign-in-links": "createAdminUserSignInLink",
