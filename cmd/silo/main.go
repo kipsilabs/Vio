@@ -4264,6 +4264,11 @@ func main() {
 			slog.WarnContext(ctx, "publish session revocation failed", "user_id", userID, "error", err)
 		}
 	}
+	deps.OnUserOtherSessionsRevoked = func(ctx context.Context, userID int, keptSessionID string) {
+		if deps.OnUserSessionsRevoked != nil {
+			deps.OnUserSessionsRevoked(ctx, userID)
+		}
+	}
 	// Jellyfin-compatible downloads go through the router's download service,
 	// so they meet the same policy and share its bandwidth limiters. It stays
 	// a nil interface when the router builds no service, which refuses them.

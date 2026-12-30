@@ -1,5 +1,5 @@
 import type { EpisodeListItem } from "@/api/types";
-import { useSeasonEpisodes } from "@/hooks/queries/episodes";
+import { useItemEpisodes } from "@/hooks/queries/episodes";
 
 /**
  * The episodes playback picks from, for a list read under `libraryId`.
@@ -11,20 +11,15 @@ import { useSeasonEpisodes } from "@/hooks/queries/episodes";
  * if it fails), and `episodes` falls back to the scoped list meanwhile.
  */
 export function useEpisodePlaybackList(
-  seriesId: string,
-  seasonNumber: number,
+  itemId: string | undefined,
   libraryId: number | undefined,
   episodes: EpisodeListItem[],
 ) {
   const needsUnscopedFiles =
     libraryId !== undefined && episodes.some((episode) => (episode.files?.length ?? 0) === 0);
-  const { data, isError, refetch } = useSeasonEpisodes(
-    needsUnscopedFiles ? seriesId : undefined,
-    seasonNumber,
-  );
+  const { data } = useItemEpisodes(needsUnscopedFiles ? itemId : undefined);
   return {
     episodes: (needsUnscopedFiles ? data?.episodes : undefined) ?? episodes,
     pending: needsUnscopedFiles && !data,
-    retry: needsUnscopedFiles && !data && isError ? () => void refetch() : undefined,
   };
 }
