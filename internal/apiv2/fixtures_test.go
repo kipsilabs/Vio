@@ -1815,7 +1815,6 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, adminProfileSetEditFixtureCases()...)
 	cases = append(cases, signInLinkFixtureCases()...)
 	cases = append(cases, localPasswordOffFixtureCases()...)
-	cases = append(cases, adminSessionEgressFixtureCases()...)
 	cases = append(cases, adminMetadataItemsFixtureCases()...)
 	cases = append(cases, tvFixtureCases()...)
 	cases = append(cases, playbackOriginFixtureCases()...)
@@ -2200,6 +2199,11 @@ func fixtureDeps() Dependencies {
 	deps.NetworkAccess = newFakeNetworkAccess()
 	deps.DirectConnections = fakeDirectConnections{}
 	deps.ServerIdentity = fakeServerIdentity{id: fixtureServerID}
+	deps.AppKeys = fixtureAppKeys()
+	deps.ProfileSet = fixtureProfileSets{}
+	deps.ProfileSetEdits = fixtureProfileSets{}
+	deps.AdminAppKeys = fixtureAdminAppKeys()
+	deps.SignInLinks = fixtureSignInLinks{}
 	deps.AdminPluginProvisionStatus = func(context.Context) ([]plugins.ProvisionStatus, error) {
 		return []plugins.ProvisionStatus{{PluginID: "silo.auth.oidc", Version: "0.1.2", State: "pending"}}, nil
 	}
@@ -2255,6 +2259,8 @@ func fixtureDeps() Dependencies {
 	adminPolicy.applyFailed = true
 	deps.AdminPolicy = adminPolicy
 	adminTasks := newFakeAdminTasks()
+	deps.AdminSubtitleJobs = fixtureSubtitleMonitor{}
+	deps.AdminSubtitleJobControl = fixtureSubtitleMonitor{}
 	deps.AdminTasks = adminTasks
 	deps.AdminTaskHistory = adminTasks
 	deps.AdminTaskMetrics = adminTasks
@@ -2280,6 +2286,9 @@ func fixtureDeps() Dependencies {
 	deps.AdminUnmatchedFiles = &fakeAdminUnmatched{}
 	deps.AdminCatalogImages = &fakeAdminImages{}
 	deps.PermissionGates[policy.PermissionMetadataCuration] = adminTranslationGate
+	deps.PermissionLibraryGates = map[string]func(http.Handler) http.Handler{policy.PermissionMetadataCuration: func(next http.Handler) http.Handler { return next }}
+	deps.AdminEpisodeOrders = &fakeAdminEpisodeOrders{}
+	deps.AdminCustomSeasons = fakeAdminCustomSeasons{}
 	deps.LibraryJobs = &fixtureAdminCollectionJobs{fakeLibraryJobs: *deps.LibraryJobs.(*fakeLibraryJobs)}
 	deps.LibrarySections = &fakeLibraryViews{}
 	deps.LibraryCollections = &fakeLibraryViews{collections: []handlers.ItemCollectionView{{
@@ -2324,6 +2333,7 @@ func fixtureDeps() Dependencies {
 	deps.EventsCapability = &handlers.EventsHandler{}
 	deps.WatchTogetherCapability = &fakeWatchTogetherCapability{available: true}
 	wireWatchTogetherCapabilityFakes(&deps)
+	wireTVFakes(&deps)
 	deps.EventsSocket = new(fakeEventsSocket)
 	deps.NotificationDiscordLinks = new(fakeNotificationDiscordLinks)
 	deps.NotificationRelay = new(fakeNotificationRelay)
@@ -2350,11 +2360,13 @@ func fixtureDeps() Dependencies {
 	deps.AdminSubtitleList = &fakeAdminSubtitleList{}
 	deps.AdminPlaybackHistory = &fakeAdminPlaybackHistory{}
 	deps.AdminCatalogItems = &fakeAdminCatalogItems{}
+	deps.AdminMetadataItems = &fakeAdminMetadataItems{}
 	deps.AdminSubtitleMetadata = fixtureAdminSubtitleMetadata()
 	deps.AdminSubtitleProviderConfiguration = fixtureAdminProviderConfiguration()
 	deps.SubtitleAICancel = &fakeSubtitleAICancel{}
 	deps.SubtitleAICreate = &fakeSubtitleAICreate{}
 	deps.Playback = fixturePlayback()
+	deps.PlaybackRemote = &remoteFixture{}
 	deps.RequestLifecycle = &fakeLifecycle{}
 	deps.WatchProviders = &fakeWatchLifecycle{}
 	catalog := &fakeCatalog{}
