@@ -1,3 +1,6 @@
+# Base images are pinned to checked-in patches so an upstream bump cannot
+# silently invalidate the build/runtime layers or the Go build cache (the Go
+# cache is toolchain-version-specific). Bump them as a deliberate change.
 # Node.js for the runtime Jellyfin Web installer, which builds upstream
 # jellyfin-web in the container. Jellyfin Web 12.x requires Node.js >=24,
 # independent of the Silo frontend toolchain. The installer runs the npm
@@ -5,7 +8,9 @@
 FROM node:24-slim AS jellyfin_web_node
 
 # Stage 1: Build frontend
-FROM node:24-slim AS frontend
+FROM node:22.23.2-slim AS node-base
+
+FROM node-base AS frontend
 RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
 WORKDIR /app/web
 COPY web/package.json web/pnpm-lock.yaml ./
@@ -26,11 +31,10 @@ RUN pnpm run build
 FROM scratch AS frontend_dist
 COPY --from=frontend /app/web/dist/. /
 
-# Match the runtime distribution and keep the native build cached across Go changes.
-FROM golang:1.27-trixie AS libvips
+# Build libvips before copying the module and sources so Go changes reuse the
+# native layer, matching the runtime distribution.
+FROM golang:1.27.5 AS build
 RUN --mount=type=bind,source=scripts/build-libvips.sh,target=/tmp/build-libvips.sh sh /tmp/build-libvips.sh
-
-FROM libvips AS build
 ENV CGO_ENABLED=1
 ENV GOPROXY=https://proxy.golang.org,direct
 ENV GOPRIVATE=github.com/Silo-Server/*
@@ -45,7 +49,7 @@ COPY migrations/ migrations/
 # manifest, so the binary carries the exact bytes it was built from. It lives
 # outside internal/ because clients vendor these files.
 COPY contracts/ contracts/
-RUN --network=none go build ./internal/... ./migrations/... ./contracts/...
+RUN --mount=type=cache,target=/root/.cache/go-build --network=none go build ./internal/... ./migrations/... ./contracts/...
 COPY cmd/ cmd/
 COPY web/embed.go web/embed.go
 COPY --from=frontend_dist / web/dist
@@ -54,7 +58,7 @@ ARG BUILD_REVISION
 ARG BUILD_DIRTY=false
 ARG BUILD_NUMBER
 ARG BUILD_DATE
-RUN --network=none go build \
+RUN --mount=type=cache,target=/root/.cache/go-build --network=none go build \
     -ldflags "-X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
     -o /silo ./cmd/silo/
 
@@ -67,7 +71,7 @@ COPY --from=build /silo /silo
 # The silo_node tag leaves out libvips and the web app, so it needs no cgo and
 # links only system frameworks; the Go linker signs it ad hoc. A Mac copies it
 # out of the image so it matches this server (docs/architecture/transcode-nodes.md).
-FROM --platform=$BUILDPLATFORM golang:1.27 AS node_darwin
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS node_darwin
 ENV GOPROXY=https://proxy.golang.org,direct
 ENV GOPRIVATE=github.com/Silo-Server/*
 ENV GONOSUMDB=github.com/Silo-Server/*
@@ -95,14 +99,12 @@ RUN --network=none CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags silo_no
 FROM scratch AS node_darwin_dist
 COPY --from=node_darwin /silo-darwin-arm64 /silo-darwin-arm64
 
-# Everything the runtime needs that a commit rarely changes. The stages after it
-# add only this commit's files, so a build reuses these layers and an update
-# downloads only what changed. CI passes the date as DEPS_DATE, which rebuilds
-# them on the first build of each day: the upgrade picks up Debian security
+# Everything the runtime needs that a commit rarely changes. The base image is
+# pinned to a dated trixie snapshot; the upgrade below picks up Debian security
 # updates, including for packages already in the base image between Debian's
 # refreshes of the trixie-slim tag. Update the pinned Intel packages and libvips
 # separately.
-FROM debian:trixie-slim AS runtime_deps
+FROM debian:trixie-20251020-slim
 ARG TARGETARCH
 # Debian trixie's Intel media driver cannot encode H.264, HEVC or AV1 on Panther
 # Lake. These newer Debian builds install on trixie. The build fetches them from
@@ -250,11 +252,14 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 # that Debian removes stops being trusted by npm as well.
 ENV NODE_OPTIONS=--use-openssl-ca
 LABEL io.silo.intel-qsv-runtime="${INTEL_QSV_RUNTIME}"
-COPY --from=libvips /usr/local/lib/libvips.so.42.* /usr/local/lib/
-COPY --from=libvips /usr/local/share/doc/libvips/ /usr/local/share/doc/libvips/
+COPY --from=build /usr/local/lib/libvips.so.42.* /usr/local/lib/
+COPY --from=build /usr/local/share/doc/libvips/ /usr/local/share/doc/libvips/
 COPY internal/playback/dovirpu/testdata/LICENSE-dovi_tool /usr/local/share/doc/dovi_tool/LICENSE
 RUN ldconfig && ldd /usr/local/lib/libvips.so.42 > /tmp/vips-deps && \
     ! grep -q 'not found' /tmp/vips-deps && rm /tmp/vips-deps
+COPY --from=silo_dist /silo /usr/local/bin/silo
+# Not run here: a Mac copies it out to run a transcode node with VideoToolbox.
+COPY --chmod=0755 --from=node_darwin_dist /silo-darwin-arm64 /usr/share/silo/nodes/silo-darwin-arm64
 EXPOSE 8080 8096 13378 8094/udp
 # Silo runs database migrations before its HTTP listener starts, and an
 # upgrade on a large library can migrate for many minutes. The start period
@@ -264,116 +269,4 @@ EXPOSE 8080 8096 13378 8094/udp
 # SILO_MIGRATE_TIMEOUT should raise the start period to match.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20m --retries=3 \
     CMD curl -f http://localhost:${PORT:-8080}/api/v1/health || exit 1
-
-# PostgreSQL, and optional Redis and Meilisearch, for the omnibus image, which
-# runs them beside Silo in one container supervised by s6-overlay. Each service
-# runs as its own user and keeps its data under /config/<service>. A runtime
-# dependency Silo itself needs belongs in runtime_deps.
-FROM runtime_deps AS omnibus_deps
-ARG S6_OVERLAY_VERSION=3.2.3.2
-ARG S6_OVERLAY_NOARCH_SHA256=5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12
-ARG S6_OVERLAY_X86_64_SHA256=e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408
-ARG S6_OVERLAY_AARCH64_SHA256=b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c
-ARG PG_MAJOR=18
-# Pinned: Meilisearch will not open data written by another version. See
-# "Two versions are load-bearing" in docs/architecture/omnibus-image.md.
-ARG MEILISEARCH_VERSION=v1.54.0
-ARG MEILISEARCH_AMD64_SHA256=4c039396c19436c248d3429935559c990f6606d4ada781e7079325f32bbb7a3c
-ARG MEILISEARCH_AARCH64_SHA256=b7817c408620383b56e5b516df5bcf55ed1267dc755cadb79e6f97038fcded7c
-
-# Service accounts with fixed ids, created before the packages so the packages
-# reuse them. /config/<service> then keeps a valid owner across image updates
-# even if a later package takes the next free system id. The silo account is
-# the only one remapped at start (PUID and PGID). Its home is /nonexistent:
-# usermod -u re-owns every file in the account's home, and init-config already
-# hands /config/silo over when the ids change. The scripts set HOME themselves.
-RUN groupadd -r -g 999 postgres && \
-    useradd -r -u 999 -g postgres -d /var/lib/postgresql -s /bin/bash -M postgres && \
-    groupadd -r -g 998 redis && \
-    useradd -r -u 998 -g redis -d /var/lib/redis -s /usr/sbin/nologin -M redis && \
-    groupadd -r -g 997 meilisearch && \
-    useradd -r -u 997 -g meilisearch -d /config/meilisearch -s /usr/sbin/nologin -M meilisearch && \
-    groupadd -g 911 silo && \
-    useradd -u 911 -g silo -d /nonexistent -s /usr/sbin/nologin -M silo
-
-# PostgreSQL from the PostgreSQL apt repository that runtime_deps added, the
-# same build the pgvector/pgvector image of the earlier multi-container Compose
-# stack uses. create_main_cluster is turned off before postgresql-${PG_MAJOR} installs so
-# the package does not create a cluster under /var/lib/postgresql; the data
-# directory lives under /config/postgres instead. The cluster uses
-# en_US.UTF-8, as that stack's does, so sorting matches.
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends locales xz-utils postgresql-common && \
-    sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen && \
-    locale-gen && \
-    sed -ri 's/^#?(create_main_cluster)\s*=.*/\1 = false/' /etc/postgresql-common/createcluster.conf && \
-    apt-get install -y --no-install-recommends \
-      "postgresql-${PG_MAJOR}" "postgresql-${PG_MAJOR}-pgvector" redis-server && \
-    rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql
-
-# s6-overlay
-RUN set -eu; \
-    case "${TARGETARCH}" in \
-      amd64) s6_arch=x86_64; s6_sha="${S6_OVERLAY_X86_64_SHA256}" ;; \
-      arm64) s6_arch=aarch64; s6_sha="${S6_OVERLAY_AARCH64_SHA256}" ;; \
-      *) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    base="https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}"; \
-    curl -fsSL -o /tmp/s6-noarch.tar.xz "${base}/s6-overlay-noarch.tar.xz"; \
-    curl -fsSL -o /tmp/s6-arch.tar.xz "${base}/s6-overlay-${s6_arch}.tar.xz"; \
-    echo "${S6_OVERLAY_NOARCH_SHA256}  /tmp/s6-noarch.tar.xz" | sha256sum -c -; \
-    echo "${s6_sha}  /tmp/s6-arch.tar.xz" | sha256sum -c -; \
-    tar -C / -Jxpf /tmp/s6-noarch.tar.xz; \
-    tar -C / -Jxpf /tmp/s6-arch.tar.xz; \
-    rm -f /tmp/s6-noarch.tar.xz /tmp/s6-arch.tar.xz
-
-# Meilisearch
-RUN set -eu; \
-    case "${TARGETARCH}" in \
-      amd64) meili_arch=amd64; meili_sha="${MEILISEARCH_AMD64_SHA256}" ;; \
-      arm64) meili_arch=aarch64; meili_sha="${MEILISEARCH_AARCH64_SHA256}" ;; \
-      *) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL -o /usr/local/bin/meilisearch \
-      "https://github.com/meilisearch/meilisearch/releases/download/${MEILISEARCH_VERSION}/meilisearch-linux-${meili_arch}"; \
-    echo "${meili_sha}  /usr/local/bin/meilisearch" | sha256sum -c -; \
-    chmod 0755 /usr/local/bin/meilisearch
-
-# Silo's state moves under /config: /var/lib/silo, which runtime_deps creates,
-# becomes a link to /config/silo.
-RUN rm -rf /var/lib/silo && \
-    mkdir -p /config && \
-    ln -s /config/silo /var/lib/silo
-
-# Check the packaged Redis tools on each target architecture. Run offline
-# as the service account and keep the fixtures out of the image layers.
-RUN --network=none --mount=type=bind,source=omnibus,target=/mnt/omnibus \
-    /bin/bash /mnt/omnibus/tests/redis-aof.sh
-
-# The published image (docs/architecture/omnibus-image.md).
-FROM omnibus_deps AS omnibus
-# --link keeps these layers independent of the ones below, so assembling the
-# image needs none of them. It does not follow symlinks in a destination path.
-COPY --link omnibus/rootfs/ /
-COPY --link --from=silo_dist /silo /usr/local/bin/silo
-# Not run here: a Mac copies it out to run a transcode node with VideoToolbox.
-COPY --link --chmod=0755 --from=node_darwin_dist /silo-darwin-arm64 /usr/share/silo/nodes/silo-darwin-arm64
-ENV PATH="/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}" \
-    PG_MAJOR="${PG_MAJOR}" \
-    PUID=911 \
-    PGID=911 \
-    ENABLE_REDIS=false \
-    ENABLE_MEILISEARCH=false \
-    SILO_PLUGIN_CACHE_DIR=/config/silo/plugins \
-    S6_CMD_WAIT_FOR_SERVICES_MAXTIME=0 \
-    S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
-    S6_VERBOSITY=1
-VOLUME /config
-ENTRYPOINT ["/init"]
-
-# Silo without the bundled services, and the default target of a local build.
-FROM runtime_deps AS runtime
-COPY --link --from=silo_dist /silo /usr/local/bin/silo
-# Not run here: a Mac copies it out to run a transcode node with VideoToolbox.
-COPY --link --chmod=0755 --from=node_darwin_dist /silo-darwin-arm64 /usr/share/silo/nodes/silo-darwin-arm64
 ENTRYPOINT ["silo"]

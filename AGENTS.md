@@ -97,11 +97,19 @@ For a feature, check [eligibility and issue requirements](CONTRIBUTING.md#contri
 implementation. Check for competing work in issue comments and linked PRs.
 Open a PR only at the developer’s request or through an authorized workflow. Follow
 [submission](CONTRIBUTING.md#open-the-pull-request) and the
-[template](.github/PULL_REQUEST_TEMPLATE.md), including evidence and AI disclosure.
+[template](.github/PULL_REQUEST_TEMPLATE.md), including AI disclosure.
 
-For visible changes, check [evidence requirements](CONTRIBUTING.md#show-visible-changes)
-before editing so you can capture the original state. Treat commits, posts and
-attachments as public. Exclude secrets, personal data, private infrastructure,
-local paths, raw output and private media. Agents keep PR media off GitHub and
-out of git. The only private link allowed is one `Evidence:` line to
-evidence.siloserver.org in a PR or validation handoff.
+Treat commits, posts and attachments as public. Exclude secrets, personal data,
+private infrastructure, local paths, raw output and private media.
+Do not capture screenshots or record videos just to prepare a PR. Attach media only
+when the user explicitly requests it. Verify UI behavior as needed without turning
+verification into a media deliverable. Do not explain omitted media. When the user
+requests PR media, check it for private information and upload it to GitHub. Never
+commit PR-only assets such as `.github/pr-assets/`.
+
+The one private link allowed is a maintainer's evidence page on
+`evidence.siloserver.org`, which only Silo-Server organization members can open
+after GitHub sign-in. Put it on one line at the end of a PR body's Validation
+section or a validation hand-off comment:
+`Evidence: https://evidence.siloserver.org/r/<repo>/<topic>/`. Link the page;
+never attach or embed its media.

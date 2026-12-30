@@ -34,6 +34,7 @@ ENV GOPRIVATE=github.com/Silo-Server/*
 ENV GONOSUMDB=github.com/Silo-Server/*
 WORKDIR /app
 COPY go.mod go.sum ./
+COPY internal/compat/zishang520-webtransport-go/ internal/compat/zishang520-webtransport-go/
 # Apply the local SDK replacement before downloading modules. Copy its module
 # metadata first so SDK source edits do not invalidate the dependency layer.
 COPY --from=silo_plugin_sdk go.mod go.sum /tmp/silo-plugin-sdk/
