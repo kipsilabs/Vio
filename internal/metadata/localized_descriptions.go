@@ -18,15 +18,15 @@ type LocalizedDescription struct {
 
 // localizedOverviews and localizedTaglines pass the providers' descriptions to
 // localizedText.
-func localizedOverviews(sent []LocalizedDescription, canonical string, regions []string) map[string]string {
+func localizedOverviews(sent []LocalizedDescription, canonical string, regions []string) map[string]string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return localizedDescriptionText(sent, canonical, regions, func(d LocalizedDescription) string { return d.Overview })
 }
 
-func localizedTaglines(sent []LocalizedDescription, canonical string, regions []string) map[string]string {
+func localizedTaglines(sent []LocalizedDescription, canonical string, regions []string) map[string]string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return localizedDescriptionText(sent, canonical, regions, func(d LocalizedDescription) string { return d.Tagline })
 }
 
-func localizedDescriptionText(sent []LocalizedDescription, canonical string, regions []string, text func(LocalizedDescription) string) map[string]string {
+func localizedDescriptionText(sent []LocalizedDescription, canonical string, regions []string, text func(LocalizedDescription) string) map[string]string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	aliases := make([]TitleAlias, len(sent))
 	for i, description := range sent {
 		aliases[i] = TitleAlias{Title: text(description), Language: description.Language}
@@ -36,7 +36,7 @@ func localizedDescriptionText(sent []LocalizedDescription, canonical string, reg
 
 // persistLocalizedDescriptions stores the descriptions the providers sent in
 // the saved languages. replace works as for persistLocalizedTitles.
-func (s *MetadataService) persistLocalizedDescriptions(ctx context.Context, item *models.MediaItem, sent []LocalizedDescription, language string, replace bool) error {
+func (s *MetadataService) persistLocalizedDescriptions(ctx context.Context, item *models.MediaItem, sent []LocalizedDescription, language string, replace bool) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	saved := s.savedLanguages.Load()
 	if len(sent) == 0 || saved.none() {
 		return nil

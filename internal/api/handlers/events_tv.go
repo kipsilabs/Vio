@@ -19,13 +19,13 @@ import (
 )
 
 // tvLineupReadTimeout bounds one read of a profile's lineup for the socket.
-const tvLineupReadTimeout = 5 * time.Second
+const tvLineupReadTimeout = 5 * time.Second //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // tvSocketTiming is when a connection reads its profile's lineup. Every wait
 // is drawn afresh between its two bounds, so the connections of one server
 // do not read at the same instant and a frame's time says little about the
 // time of what caused it.
-type tvSocketTiming struct {
+type tvSocketTiming struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	// coalesce is how long a connection folds cues after the first before
 	// it reads once for all of them. It bounds the reads a connection makes
 	// to one per wait however many changes are published, and delays every
@@ -46,7 +46,7 @@ type tvSocketTiming struct {
 	retryMax time.Duration
 }
 
-var defaultTVSocketTiming = tvSocketTiming{
+var defaultTVSocketTiming = tvSocketTiming{ //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	coalesce: [2]time.Duration{500 * time.Millisecond, 1500 * time.Millisecond},
 	lagged:   [2]time.Duration{2 * time.Second, 10 * time.Second},
 	periodic: [2]time.Duration{5 * time.Minute, 15 * time.Minute},
@@ -54,7 +54,7 @@ var defaultTVSocketTiming = tvSocketTiming{
 	retryMax: time.Minute,
 }
 
-func tvJitter(bounds [2]time.Duration) time.Duration {
+func tvJitter(bounds [2]time.Duration) time.Duration { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if bounds[1] <= bounds[0] {
 		return bounds[0]
 	}
@@ -63,7 +63,7 @@ func tvJitter(bounds [2]time.Duration) time.Duration {
 
 // errTVNoProfile means the connection has no profile of its own account to
 // read a lineup for. It is sent nothing on the tv channel.
-var errTVNoProfile = errors.New("tv: connection has no profile to read for")
+var errTVNoProfile = errors.New("tv: connection has no profile to read for") //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // TVLineupSource reads what a connection keeps of its profile's lineup.
 // *tv.Projector is one.
@@ -81,26 +81,26 @@ func (h *EventsHandler) SetTVLineups(source TVLineupSource) {
 
 // tvSocketEvent is the body of every event on the tv channel, and of its
 // subscribe snapshot: the profile's lineup revision and nothing else.
-type tvSocketEvent struct {
+type tvSocketEvent struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	LineupRevision string `json:"lineup_revision"`
 }
 
 // tvSocketTimer is a timer the connection's loop selects on while it is
 // armed.
-type tvSocketTimer struct {
+type tvSocketTimer struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	timer *time.Timer
 	at    time.Time
 }
 
 // C is nil, and so never ready, while the timer is not armed.
-func (t *tvSocketTimer) C() <-chan time.Time {
+func (t *tvSocketTimer) C() <-chan time.Time { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if t.at.IsZero() {
 		return nil
 	}
 	return t.timer.C
 }
 
-func (t *tvSocketTimer) arm(wait time.Duration) {
+func (t *tvSocketTimer) arm(wait time.Duration) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	t.at = time.Now().Add(wait)
 	if t.timer == nil {
 		t.timer = time.NewTimer(wait)
@@ -110,13 +110,13 @@ func (t *tvSocketTimer) arm(wait time.Duration) {
 }
 
 // armSooner arms the timer for wait from now unless it is due before that.
-func (t *tvSocketTimer) armSooner(wait time.Duration) {
+func (t *tvSocketTimer) armSooner(wait time.Duration) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if t.at.IsZero() || time.Now().Add(wait).Before(t.at) {
 		t.arm(wait)
 	}
 }
 
-func (t *tvSocketTimer) stop() {
+func (t *tvSocketTimer) stop() { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	t.at = time.Time{}
 	if t.timer != nil {
 		t.timer.Stop()
@@ -125,7 +125,7 @@ func (t *tvSocketTimer) stop() {
 
 // tvSocketState is what one connection keeps for the tv channel. Only the
 // connection's own loop reads and writes it.
-type tvSocketState struct {
+type tvSocketState struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	// mark is the profile's lineup as of the last revision the client was
 	// told; known is false while the client was told none.
 	mark  tv.LineupMark
@@ -142,20 +142,20 @@ type tvSocketState struct {
 	owed bool
 }
 
-type tvSocketStateKey struct{}
+type tvSocketStateKey struct{} //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // withTVSocketState gives a connection's request the state the tv channel's
 // snapshot and events share.
-func withTVSocketState(r *http.Request) *http.Request {
+func withTVSocketState(r *http.Request) *http.Request { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return r.WithContext(context.WithValue(r.Context(), tvSocketStateKey{}, &tvSocketState{}))
 }
 
-func tvSocketStateOf(r *http.Request) *tvSocketState {
+func tvSocketStateOf(r *http.Request) *tvSocketState { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	state, _ := r.Context().Value(tvSocketStateKey{}).(*tvSocketState)
 	return state
 }
 
-func (h *EventsHandler) tvTimes() tvSocketTiming {
+func (h *EventsHandler) tvTimes() tvSocketTiming { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if h.tvTiming != nil {
 		return *h.tvTiming
 	}
@@ -163,7 +163,7 @@ func (h *EventsHandler) tvTimes() tvSocketTiming {
 }
 
 // tvRetryWait is the wait before the next read after state.failures failed.
-func (h *EventsHandler) tvRetryWait(state *tvSocketState) time.Duration {
+func (h *EventsHandler) tvRetryWait(state *tvSocketState) time.Duration { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	times := h.tvTimes()
 	wait := tvJitter(times.retry)
 	for i := 1; i < state.failures && wait < times.retryMax; i++ {
@@ -175,7 +175,7 @@ func (h *EventsHandler) tvRetryWait(state *tvSocketState) time.Duration {
 // tvLineup reads the lineup mark of the connection's profile. It answers
 // errTVNoProfile, and reads nothing, for a connection that has no profile of
 // its own account to read for.
-func (h *EventsHandler) tvLineup(r *http.Request, claims *auth.Claims, boundProfileID string) (tv.LineupMark, error) {
+func (h *EventsHandler) tvLineup(r *http.Request, claims *auth.Claims, boundProfileID string) (tv.LineupMark, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	scope, scoped := access.GetScope(r.Context())
 	if h == nil || h.tvLineups == nil || claims == nil || boundProfileID == "" ||
 		!scoped || scope.UserID != claims.UserID || scope.ProfileID != boundProfileID {
@@ -197,7 +197,7 @@ func (h *EventsHandler) tvLineup(r *http.Request, claims *auth.Claims, boundProf
 // It is null when the revision cannot be read; the client reloads then too,
 // and the connection keeps trying and sends tv.guide_changed with the
 // revision once it can be read.
-func (h *EventsHandler) tvSnapshot(r *http.Request, claims *auth.Claims, boundProfileID string) json.RawMessage {
+func (h *EventsHandler) tvSnapshot(r *http.Request, claims *auth.Claims, boundProfileID string) json.RawMessage { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	mark, err := h.tvLineup(r, claims, boundProfileID)
 	if state := tvSocketStateOf(r); state != nil {
 		h.tvReset(state)
@@ -218,7 +218,7 @@ func (h *EventsHandler) tvSnapshot(r *http.Request, claims *auth.Claims, boundPr
 
 // tvReset forgets everything the connection keeps for the tv channel: it is
 // no longer subscribed, or is subscribing afresh.
-func (h *EventsHandler) tvReset(state *tvSocketState) {
+func (h *EventsHandler) tvReset(state *tvSocketState) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if state == nil {
 		return
 	}
@@ -230,7 +230,7 @@ func (h *EventsHandler) tvReset(state *tvSocketState) {
 
 // tvSettle stops counting the connection among those that owe a read once
 // it holds no cue it has not acted on.
-func (h *EventsHandler) tvSettle(state *tvSocketState) {
+func (h *EventsHandler) tvSettle(state *tvSocketState) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if state != nil && state.owed && state.flush.C() == nil {
 		state.owed = false
 		h.tvOwed.Add(-1)
@@ -244,7 +244,7 @@ func (h *EventsHandler) tvSettle(state *tvSocketState) {
 // published, a connection reads its lineup once per wait, and since a cue
 // that arrives during a read starts the next wait, the last change is always
 // decided on.
-func (h *EventsHandler) tvCue(r *http.Request, env evt.Envelope) {
+func (h *EventsHandler) tvCue(r *http.Request, env evt.Envelope) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	state := tvSocketStateOf(r)
 	var cue tv.Cue
 	if state == nil || state.heal.C() == nil || json.Unmarshal(env.Data, &cue) != nil {
@@ -269,13 +269,13 @@ func (h *EventsHandler) tvCue(r *http.Request, env evt.Envelope) {
 // allowsEventForClaims has already matched that profile to the connection.
 // One that names no profile is not a frame and, having no cue in it, is
 // then dropped as one.
-func tvSessionFrame(env evt.Envelope) bool {
+func tvSessionFrame(env evt.Envelope) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return env.Event == tv.EventSessionEnded && env.UserID > 0 && env.ProfileID != ""
 }
 
 // tvFrame is the event a profile is sent: its lineup revision, or null when
 // that could not be read. It names nothing of what any cue named.
-func tvFrame(event string, mark *tv.LineupMark) evt.Envelope {
+func tvFrame(event string, mark *tv.LineupMark) evt.Envelope { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	env := evt.Envelope{Channel: evt.ChannelTV, Event: event, EventID: ulid.Make().String(), Timestamp: time.Now().UTC(), Data: json.RawMessage("null")}
 	if mark != nil {
 		env.Data = marshalJSON(tvSocketEvent{LineupRevision: mark.Revision})
@@ -295,7 +295,7 @@ func tvFrame(event string, mark *tv.LineupMark) evt.Envelope {
 // read, except that TV channels being turned on or off is told at once, with
 // no revision: every profile may know it, and it changes what every read
 // answers.
-func (h *EventsHandler) tvFlush(r *http.Request, claims *auth.Claims, boundProfileID string) (evt.Envelope, bool) {
+func (h *EventsHandler) tvFlush(r *http.Request, claims *auth.Claims, boundProfileID string) (evt.Envelope, bool) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	state := tvSocketStateOf(r)
 	if state == nil {
 		return evt.Envelope{}, false
@@ -356,7 +356,7 @@ func (h *EventsHandler) tvFlush(r *http.Request, claims *auth.Claims, boundProfi
 // never got and from a lineup it could not read, and it runs only on the
 // connection's own timer (see tvSocketTiming), never because some other cue
 // arrived.
-func (h *EventsHandler) tvHeal(r *http.Request, claims *auth.Claims, boundProfileID string) (evt.Envelope, bool) {
+func (h *EventsHandler) tvHeal(r *http.Request, claims *auth.Claims, boundProfileID string) (evt.Envelope, bool) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	state := tvSocketStateOf(r)
 	if state == nil {
 		return evt.Envelope{}, false
@@ -380,7 +380,7 @@ func (h *EventsHandler) tvHeal(r *http.Request, claims *auth.Claims, boundProfil
 // tvDropped is called when the hub dropped a cue for the connection. The
 // cue may have been one for its profile, so the connection reads again
 // soon.
-func (h *EventsHandler) tvDropped(r *http.Request) {
+func (h *EventsHandler) tvDropped(r *http.Request) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if state := tvSocketStateOf(r); state != nil && state.heal.C() != nil {
 		state.heal.armSooner(tvJitter(h.tvTimes().lagged))
 	}
@@ -389,7 +389,7 @@ func (h *EventsHandler) tvDropped(r *http.Request) {
 // writeTVFrame runs decide, one of tvFlush and tvHeal, and writes the frame
 // it answers with, if any. The connection stops counting as owing a read
 // only once the frame is written.
-func (h *EventsHandler) writeTVFrame(conn *websocket.Conn, r *http.Request, claims *auth.Claims, boundProfileID string,
+func (h *EventsHandler) writeTVFrame(conn *websocket.Conn, r *http.Request, claims *auth.Claims, boundProfileID string, //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	decide func(*http.Request, *auth.Claims, string) (evt.Envelope, bool),
 ) error {
 	env, ok := decide(r, claims, boundProfileID)

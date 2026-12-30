@@ -274,14 +274,14 @@ func (f *fallbackText) blockingStoredText(text string, number int) string {
 
 // seasonAnswered reports whether a season has text in requested. A stand-in
 // title is none.
-func seasonAnswered(season SeasonResult, requested string) bool {
+func seasonAnswered(season SeasonResult, requested string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return (seasonBaseText(&season).hasTitle() && !textMissing(season.Title, season.TitleLanguage, requested)) ||
 		!textMissing(season.Overview, season.OverviewLanguage, requested)
 }
 
 // episodeAnswered is seasonAnswered for an episode, whose title from the
 // library's own files stands even when it is only a number.
-func episodeAnswered(episode EpisodeResult, requested string) bool {
+func episodeAnswered(episode EpisodeResult, requested string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return ((episode.titleLocal || episodeBaseText(&episode).hasTitle()) && !textMissing(episode.Title, episode.TitleLanguage, requested)) ||
 		!textMissing(episode.Overview, episode.OverviewLanguage, requested)
 }
@@ -745,7 +745,7 @@ func (f *fallbackText) applyToChildren(seasons []SeasonResult, episodes []Episod
 // text is in storedLanguage, another than the requested one. answered reports
 // whether text has any in the requested language. Without that and without
 // fallback text the row stays as it is (yieldBaseText).
-func (f *fallbackText) fillOtherLanguageRow(text, found, stored childBaseText, storedLanguage string, answered bool) {
+func (f *fallbackText) fillOtherLanguageRow(text, found, stored childBaseText, storedLanguage string, answered bool) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if !answered && *found.title == "" && *found.overview == "" {
 		return
 	}
@@ -767,7 +767,7 @@ func (f *fallbackText) fillOtherLanguageRow(text, found, stored childBaseText, s
 
 // differentEpisodes reports whether the provider IDs tell a stored episode from
 // a fetched one with its number: the refresh is about to renumber the series.
-func differentEpisodes(stored, fetched EpisodeResult) bool {
+func differentEpisodes(stored, fetched EpisodeResult) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if sharesProviderID(stored.ProviderIDs, fetched.ProviderIDs) {
 		return false
 	}

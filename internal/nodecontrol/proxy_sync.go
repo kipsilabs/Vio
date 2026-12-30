@@ -3,7 +3,7 @@ package nodecontrol
 import "net/http"
 
 // proxySyncDescription is the route's entry in the worker protocol registry.
-const proxySyncDescription = "What of the authority the calling proxy serves under no longer stands. The proxy lists the playback sessions and transports of its open responses, cached grants and recent tokens, and the logins of its header-authenticated responses and cached grants, at most 2,000 of each; the core answers with the ids that are denied and the logins that are revoked or gone. The request reads only and changes nothing, so any API server answers it. 413: a list over its bound. 429: the proxy exceeded its request budget on this server. 501: this server mounts the route without serving it. 503 is transient: the proxy keeps what it has and asks again."
+const proxySyncDescription = "What of the authority the calling proxy serves under no longer stands. The proxy lists the playback sessions and transports of its open responses, cached grants and recent tokens, and the logins of its header-authenticated responses and cached grants, at most 2,000 of each; the core answers with the ids that are denied and the logins that are revoked or gone. The request reads only and changes nothing, so any API server answers it. 413: a list over its bound. 429: the proxy exceeded its request budget on this server. 501: this server mounts the route without serving it. 503 is transient: the proxy keeps what it has and asks again." //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // HandleProxySync serves POST /api/internal/nodes/self/proxy/sync: the
 // revocations a proxy reconciles its open responses and cached grants with.

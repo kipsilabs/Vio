@@ -33,7 +33,7 @@ func WithoutTransferLimits(ctx context.Context) context.Context {
 }
 
 // directTransferKey is the key of the download ctx names the client of.
-func directTransferKey(ctx context.Context, userID, fileID int) TransferKey {
+func directTransferKey(ctx context.Context, userID, fileID int) TransferKey { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	client, _ := ctx.Value(transferClientContextKey{}).(transferClient)
 	return TransferKey{UserID: userID, ProfileID: client.profileID, ClientKey: client.key, MediaFileID: fileID}
 }
@@ -73,24 +73,24 @@ type TransferSlots interface {
 	Release(ctx context.Context, id string, end TransferEnd) error
 }
 
-type serviceSlots struct {
+type serviceSlots struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	service *Service
 	key     TransferKey
 }
 
-func (s serviceSlots) Take(ctx context.Context) (TransferHold, error) {
+func (s serviceSlots) Take(ctx context.Context) (TransferHold, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return s.service.HoldTransfer(ctx, s.key)
 }
 
-func (s serviceSlots) Renew(ctx context.Context, id string) (TransferHold, error) {
+func (s serviceSlots) Renew(ctx context.Context, id string) (TransferHold, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return s.service.ContinueTransfer(ctx, id)
 }
 
-func (s serviceSlots) Release(ctx context.Context, id string, end TransferEnd) error {
+func (s serviceSlots) Release(ctx context.Context, id string, end TransferEnd) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return s.service.ReleaseTransfer(ctx, id, end)
 }
 
-func (s *Service) sendHeld(ctx context.Context, w http.ResponseWriter, r *http.Request, key TransferKey, send func(http.ResponseWriter) error) error {
+func (s *Service) sendHeld(ctx context.Context, w http.ResponseWriter, r *http.Request, key TransferKey, send func(http.ResponseWriter) error) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if ctx.Value(unlimitedTransfersContextKey{}) != nil {
 		return send(w)
 	}

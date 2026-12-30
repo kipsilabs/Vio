@@ -4,8 +4,9 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Silo-Server/silo-server/internal/api/handlers"
 )
 
 // The administrator's avatar writes for one profile of an account: the same

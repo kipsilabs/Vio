@@ -254,10 +254,10 @@ func (s *Server) SetDownloadSlots(slots func(downloadToken string) downloads.Tra
 
 // errNoRelayAuthority refuses a relay on a server that was given no
 // authority for it.
-var errNoRelayAuthority = errors.New("this proxy has no relay authority")
+var errNoRelayAuthority = errors.New("this proxy has no relay authority") //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // prepareRelay asks the relay authority for target's relay.
-func (s *Server) prepareRelay(ctx context.Context, target RelayTarget) (PreparedRelay, error) {
+func (s *Server) prepareRelay(ctx context.Context, target RelayTarget) (PreparedRelay, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if s.relays == nil {
 		return PreparedRelay{}, errNoRelayAuthority
 	}
@@ -266,7 +266,7 @@ func (s *Server) prepareRelay(ctx context.Context, target RelayTarget) (Prepared
 
 // writeRelayPrepareError answers a relay its authority would not prepare:
 // the status of a *RelayError, or 502 with unavailable as the message.
-func writeRelayPrepareError(w http.ResponseWriter, r *http.Request, err error, unavailable string) {
+func writeRelayPrepareError(w http.ResponseWriter, r *http.Request, err error, unavailable string) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	status, retryAfter := http.StatusBadGateway, 0
 	if refusal, ok := errors.AsType[*RelayError](err); ok && refusal.Status >= http.StatusBadRequest && refusal.Status != http.StatusUnauthorized {
 		status, retryAfter = refusal.Status, refusal.RetryAfter

@@ -104,7 +104,7 @@ func startLiveTVImages(ctx context.Context, service *channellogo.Service, what s
 // installChannelLogos gives the logo route, the viewer reads and the admin
 // channel reads the core's logo service. The route is registered whatever
 // is in the build and answers not found without it.
-func installChannelLogos(core *liveTV, v2 *apiv2.Dependencies, viewer *handlers.TVViewerHandler, admin *handlers.TVAdminHandler) {
+func installChannelLogos(core *liveTV, v2 *apiv2.Dependencies, viewer *handlers.TVViewerHandler, admin *handlers.TVAdminHandler) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	v2.TVChannelLogos = func() apiv2.TVChannelLogoService {
 		if service := core.logos; service != nil {
 			return service

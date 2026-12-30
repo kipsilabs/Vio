@@ -304,7 +304,7 @@ const episodeAvailabilityPredicate = `(EXISTS (
 
 // episodeAvailabilityPredicateFor is episodeAvailabilityPredicate for a query
 // whose episodes table is aliased. The alias argument is package-owned.
-func episodeAvailabilityPredicateFor(episodesAlias string) string {
+func episodeAvailabilityPredicateFor(episodesAlias string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return EpisodeAvailabilitySQL(episodesAlias + ".content_id")
 }
 

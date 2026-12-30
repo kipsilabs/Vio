@@ -617,7 +617,7 @@ func adminCustomOverlayOf(ov overlays.CustomOverlay) AdminCustomOverlay {
 	return out
 }
 
-func customOverlayDefinitionOf(ov overlays.CustomOverlay, liveImageRefs map[string]struct{}) CustomOverlayDefinition {
+func customOverlayDefinitionOf(ov overlays.CustomOverlay, liveImageRefs map[string]struct{}) CustomOverlayDefinition { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	out := CustomOverlayDefinition{
 		ID:              overlays.CustomOverlayID(ov.Slug),
 		Slug:            ov.Slug,

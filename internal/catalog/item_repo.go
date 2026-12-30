@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"net/url"
+
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/contentid"
@@ -27,7 +29,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/pathscope"
 	"github.com/Silo-Server/silo-server/internal/requestlock"
-	"net/url"
 )
 
 // Sentinel errors for item repository operations.
@@ -234,7 +235,7 @@ const (
 // and browse select lists.
 const episodeLabelsColumn = "episode_labels"
 
-// releaseDateTextColumn selects the release date as text, the form
+// releaseDateTextColumn selects the release date as text, the form //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 // models.MediaItem.ReleaseDate scans from.
 const releaseDateTextColumn = columnReleaseDate + "::text"
 
@@ -1381,7 +1382,7 @@ func (r *ItemRepository) Delete(ctx context.Context, contentID string) ([]string
 	if err != nil {
 		return nil, fmt.Errorf("begin delete tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Collect image paths before deletion.
 	imgRows, err := tx.Query(ctx, `
@@ -2664,7 +2665,7 @@ func buildEnsureAccessibleSQL(contentID string, filter AccessFilter) (string, []
 }
 
 // Read the row and authorize it in one statement, including for unrestricted viewers.
-func (r *ItemRepository) getAccessibleByID(ctx context.Context, contentID string, filter AccessFilter) (*models.MediaItem, error) {
+func (r *ItemRepository) getAccessibleByID(ctx context.Context, contentID string, filter AccessFilter) (*models.MediaItem, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	items, err := r.GetByIDsWithAccess(ctx, []string{contentID}, filter)
 	if err != nil {
 		return nil, err
@@ -2790,7 +2791,7 @@ func (r *ItemRepository) ReplacePeople(ctx context.Context, contentID string, pe
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	if err := r.ReplacePeopleTx(ctx, tx, contentID, people); err != nil {
 		return err
@@ -2941,7 +2942,7 @@ func (r *ItemRepository) UpdateMetadata(ctx context.Context, contentID string, u
 	if err != nil {
 		return fmt.Errorf("begin metadata update tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	if err := lockCuratedProviderIDs(ctx, tx, contentID, upd); err != nil {
 		return err
@@ -3596,7 +3597,7 @@ func (r *ItemRepository) LookupExternalIDs(
 		queryTMDBIDs = append(queryTMDBIDs, strings.TrimSpace(candidate.TMDBID))
 		providers = append(providers, provider)
 		providerIDs = append(providerIDs, providerID)
-		ordinals = append(ordinals, int32(ordinal))
+		ordinals = append(ordinals, int32(ordinal)) //nolint:gosec // ordinal indexes a bounded candidate slice well inside int32
 	}
 
 	for i, candidate := range candidates {

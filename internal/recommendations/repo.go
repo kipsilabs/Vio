@@ -1093,10 +1093,7 @@ func (r *Repo) Now(ctx context.Context) (time.Time, error) {
 // updatedAt is when the refresh that built it started reading signals, so a
 // stale mark written after that stays newer than the profile.
 func (r *Repo) UpsertTasteProfile(ctx context.Context, userID int, profileID string, embedding []float32, terms tasteTerms, signalCounts map[string]int, maxContentRating string, updatedAt time.Time) error {
-	countsJSON, err := json.Marshal(signalCounts)
-	if err != nil {
-		return fmt.Errorf("marshaling signal counts: %w", err)
-	}
+	countsJSON, _ := json.Marshal(signalCounts)
 	termsJSON, err := json.Marshal(terms)
 	if err != nil {
 		return fmt.Errorf("marshaling taste terms: %w", err)

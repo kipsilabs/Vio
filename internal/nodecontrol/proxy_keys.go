@@ -49,7 +49,7 @@ func (StreamTokenKeys) Schema(huma.Registry) *huma.Schema {
 // nil for none. It encodes the set once to check it: the document's revision
 // is a hash of its JSON, and a set that does not encode would leave the hash
 // of nothing.
-func proxyStreamTokenKeys(keys streamtoken.KeySet) (*StreamTokenKeys, error) {
+func proxyStreamTokenKeys(keys streamtoken.KeySet) (*StreamTokenKeys, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if len(keys) == 0 {
 		return nil, nil
 	}

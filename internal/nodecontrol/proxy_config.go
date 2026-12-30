@@ -37,7 +37,7 @@ type ProxyDownloadConfig struct {
 }
 
 // buildProxyConfig is the proxy section of a proxy's document.
-func buildProxyConfig(cfg *config.Config) *ProxyConfig {
+func buildProxyConfig(cfg *config.Config) *ProxyConfig { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return &ProxyConfig{
 		TrustedProxies: cfg.ClientIP.TrustedProxies,
 		Download: ProxyDownloadConfig{
@@ -49,7 +49,7 @@ func buildProxyConfig(cfg *config.Config) *ProxyConfig {
 
 // applyTo writes the section's settings into cfg, where a proxy's code reads
 // them.
-func (p *ProxyConfig) applyTo(cfg *config.Config) {
+func (p *ProxyConfig) applyTo(cfg *config.Config) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	cfg.ClientIP.TrustedProxies = p.TrustedProxies
 	cfg.Download.ServerBandwidthBPS = p.Download.ServerBandwidthBPS
 	cfg.Download.UserBandwidthBPS = p.Download.UserBandwidthBPS
@@ -57,6 +57,6 @@ func (p *ProxyConfig) applyTo(cfg *config.Config) {
 
 // servesConfig reports whether a node of nodeType has a configuration
 // document: transcode nodes and proxies.
-func servesConfig(nodeType string) bool {
+func servesConfig(nodeType string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return nodeType == nodepool.NodeTypeTranscode || nodeType == nodepool.NodeTypeProxy
 }

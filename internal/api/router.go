@@ -242,7 +242,7 @@ type Dependencies struct {
 	liveCore                 *atomic.Pointer[liveTV]
 	BootstrapSensitiveValues map[string]string
 	RedisBootstrapAvailable  bool
-	AppContext               context.Context
+	AppContext               context.Context //nolint:containedctx // router-lifetime context shared with long-lived handlers and shutdown work
 	// RegisterShutdownWork retains asynchronous cleanup completion until main's
 	// graceful-shutdown deadline. Nil is valid in tests and embedded routers.
 	RegisterShutdownWork func(<-chan struct{})

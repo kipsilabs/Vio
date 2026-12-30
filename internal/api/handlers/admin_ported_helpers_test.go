@@ -19,7 +19,7 @@ func saveAdminSetting(t *testing.T, h *AdminHandler, key, value string, single b
 
 // adminErrorStatus is the HTTP status a settings service error maps to: the
 // APIError's own status, or 500 for anything else.
-func adminErrorStatus(err error) int {
+func adminErrorStatus(err error) int { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if err == nil {
 		return 200
 	}

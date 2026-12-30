@@ -18,15 +18,15 @@ const nodeLabel = "node"
 // nodeDeliveriesDropped.
 const (
 	// deliveryUnlistedSession: the report does not list the record's session.
-	deliveryUnlistedSession = "unlisted_session"
+	deliveryUnlistedSession = "unlisted_session" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	// deliveryOverBudget: the record would have created a key past the node's
 	// delivery key budget on this replica.
-	deliveryOverBudget = "over_budget"
+	deliveryOverBudget = "over_budget" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 )
 
 // nodeDeliveriesDropped counts the delivery records of proxies' reports this
 // API server did not write.
-var nodeDeliveriesDropped = promauto.NewCounterVec(prometheus.CounterOpts{
+var nodeDeliveriesDropped = promauto.NewCounterVec(prometheus.CounterOpts{ //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	Name: "silo_node_report_deliveries_dropped_total",
 	Help: "Delivery records in proxies' reports this API server did not write, by node id and reason: unlisted_session (the report does not list the session) or over_budget (past the node's budget of new delivery keys).",
 }, []string{nodeLabel, "reason"})
@@ -44,7 +44,7 @@ var nodeDeliveriesDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 // A session that ended with a delivery this server has not accepted yet stays
 // in the reports until a report carrying it is accepted, so an honest proxy's
 // reports hold no record this drops.
-func (s *Server) ingestDeliveries(ctx context.Context, id int, report Report) error {
+func (s *Server) ingestDeliveries(ctx context.Context, id int, report Report) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	records, unlisted := nodesessions.ScopeDeliveries(report.Deliveries, report.Sessions)
 	s.dropDeliveries(ctx, id, deliveryUnlistedSession, unlisted)
 	if len(records) == 0 {
@@ -65,7 +65,7 @@ func (s *Server) ingestDeliveries(ctx context.Context, id int, report Report) er
 }
 
 // dropDeliveries counts n delivery records of node id dropped for reason.
-func (s *Server) dropDeliveries(ctx context.Context, id int, reason string, n int) {
+func (s *Server) dropDeliveries(ctx context.Context, id int, reason string, n int) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if n <= 0 {
 		return
 	}

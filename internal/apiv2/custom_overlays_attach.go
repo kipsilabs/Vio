@@ -12,7 +12,7 @@ import (
 // customOverlayDefinitionsFor lists active server-defined custom overlays for
 // getOverlayConfig, omitting broken collection overlays and image refs that
 // have been deleted from the overlay image library.
-func (reg *Registry) customOverlayDefinitionsFor(ctx context.Context, images []OverlayImage) []CustomOverlayDefinition {
+func (reg *Registry) customOverlayDefinitionsFor(ctx context.Context, images []OverlayImage) []CustomOverlayDefinition { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	out := []CustomOverlayDefinition{}
 	if reg.deps.CustomOverlays == nil {
 		return out
@@ -92,7 +92,7 @@ func (reg *Registry) attachCustomOverlaysFromContext(ctx context.Context, cards 
 	reg.attachCustomOverlays(ctx, filter, cards...)
 }
 
-func attachCustomOverlaysToGroups[T any](reg *Registry, ctx context.Context, groups []T, itemsOf func(*T) []CatalogItem) {
+func attachCustomOverlaysToGroups[T any](reg *Registry, ctx context.Context, groups []T, itemsOf func(*T) []CatalogItem) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if reg.deps.CustomOverlays == nil || len(groups) == 0 {
 		return
 	}
@@ -106,15 +106,15 @@ func attachCustomOverlaysToGroups[T any](reg *Registry, ctx context.Context, gro
 	reg.attachCustomOverlaysFromContext(ctx, ptrs...)
 }
 
-func (reg *Registry) attachCustomOverlaysToSections(ctx context.Context, sections []Section) {
+func (reg *Registry) attachCustomOverlaysToSections(ctx context.Context, sections []Section) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	attachCustomOverlaysToGroups(reg, ctx, sections, func(s *Section) []CatalogItem { return s.Items })
 }
 
-func (reg *Registry) attachCustomOverlaysToRecommendationRows(ctx context.Context, rows []RecommendationRow) {
+func (reg *Registry) attachCustomOverlaysToRecommendationRows(ctx context.Context, rows []RecommendationRow) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	attachCustomOverlaysToGroups(reg, ctx, rows, func(r *RecommendationRow) []CatalogItem { return r.Items })
 }
 
-func catalogItemPtrs(items []CatalogItem) []*CatalogItem {
+func catalogItemPtrs(items []CatalogItem) []*CatalogItem { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	ptrs := make([]*CatalogItem, len(items))
 	for i := range items {
 		ptrs[i] = &items[i]

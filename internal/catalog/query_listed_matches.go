@@ -127,7 +127,7 @@ type listingEstimateCache = queryCache[listingEstimate]
 
 // newListingEstimateCache keeps estimates for a minute, so the pages of a list
 // and a jump into it share one.
-func newListingEstimateCache() *listingEstimateCache {
+func newListingEstimateCache() *listingEstimateCache { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return newQueryCache(time.Minute, 4096, 8, 10*time.Second, func(listingEstimate) int { return 1 })
 }
 

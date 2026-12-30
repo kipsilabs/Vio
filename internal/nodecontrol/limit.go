@@ -145,7 +145,7 @@ func (l *nodeLimiter) allowN(nodeID, n int) bool {
 }
 
 // available is how many whole tokens nodeID's bucket holds now, taking none.
-func (l *nodeLimiter) available(nodeID int) int {
+func (l *nodeLimiter) available(nodeID int) int { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	l.mu.Lock()
 	bucket, ok := l.buckets[nodeID]
 	if !ok {

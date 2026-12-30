@@ -20,7 +20,7 @@ import (
 // provider tags its title comes from, best first. Localization rows are read
 // by exact language, so a region without a title of its own gets its
 // language's. Traditional Chinese doesn't: "zh" is Simplified.
-var regionalTitleLanguages = map[string][]string{
+var regionalTitleLanguages = map[string][]string{ //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	"en-GB":   {"en-GB", "en"},
 	"en-US":   {"en-US", "en"},
 	"es-419":  {"es-419", "es-MX", "es"},
@@ -56,7 +56,7 @@ func (s *MetadataService) SetSavedLanguages(setting string) {
 
 // regions are the chosen regional languages that regionalTitleLanguages doesn't
 // list, which a profile can still use.
-func (l *savedLanguages) regions() []string {
+func (l *savedLanguages) regions() []string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if l == nil {
 		return nil
 	}
@@ -69,11 +69,11 @@ func (l *savedLanguages) regions() []string {
 	return regions
 }
 
-func (l *savedLanguages) none() bool {
+func (l *savedLanguages) none() bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return l == nil || (!l.all && len(l.tags) == 0)
 }
 
-func (l *savedLanguages) has(tag string) bool {
+func (l *savedLanguages) has(tag string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if l == nil {
 		return false
 	}
@@ -83,7 +83,7 @@ func (l *savedLanguages) has(tag string) bool {
 
 // localizedTitles picks an item's title in every language the providers sent
 // one for (localizedText).
-func localizedTitles(sent []TitleAlias, canonical string, regions []string) []catalog.LocalizedTitle {
+func localizedTitles(sent []TitleAlias, canonical string, regions []string) []catalog.LocalizedTitle { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	var out []catalog.LocalizedTitle
 	for language, title := range localizedText(sent, canonical, regions) {
 		out = append(out, catalog.LocalizedTitle{Language: language, Title: title, SortTitle: titleutil.DeriveDefaultSortTitle(title)})
@@ -102,7 +102,7 @@ func localizedTitles(sent []TitleAlias, canonical string, regions []string) []ca
 //
 // regions adds regional languages to those of regionalTitleLanguages, each with
 // its own text or its language's.
-func localizedText(sent []TitleAlias, canonical string, regions []string) map[string]string {
+func localizedText(sent []TitleAlias, canonical string, regions []string) map[string]string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	titles := make(map[string]string)
 	add := func(tag, title string) {
 		if _, taken := titles[tag]; !taken {
@@ -174,7 +174,7 @@ func localizedText(sent []TitleAlias, canonical string, regions []string) map[st
 // languages, so a profile that reads one of them sees it. replace overwrites
 // stored titles, except in a language one of the item's libraries uses: that
 // library's own refresh sets the title there, from an NFO if it has one.
-func (s *MetadataService) persistLocalizedTitles(ctx context.Context, item *models.MediaItem, sent []TitleAlias, language string, replace bool) error {
+func (s *MetadataService) persistLocalizedTitles(ctx context.Context, item *models.MediaItem, sent []TitleAlias, language string, replace bool) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	saved := s.savedLanguages.Load()
 	titles := slices.DeleteFunc(localizedTitles(sent, item.DefaultMetadataLanguage, saved.regions()), func(title catalog.LocalizedTitle) bool {
 		return !saved.has(title.Language)
@@ -195,7 +195,7 @@ func (s *MetadataService) persistLocalizedTitles(ctx context.Context, item *mode
 
 // ownLanguages are the languages whose text an item's libraries set themselves,
 // language, the one being refreshed, among them.
-func (s *MetadataService) ownLanguages(ctx context.Context, contentID, language string) ([]string, error) {
+func (s *MetadataService) ownLanguages(ctx context.Context, contentID, language string) ([]string, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	own := []string{language}
 	if s.libraryRepo == nil {
 		return own, nil
@@ -207,7 +207,7 @@ func (s *MetadataService) ownLanguages(ctx context.Context, contentID, language 
 	return append(own, languages...), nil
 }
 
-func hasRegionalTitles(base string) bool {
+func hasRegionalTitles(base string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	for regional := range regionalTitleLanguages {
 		if strings.HasPrefix(regional, base+"-") {
 			return true

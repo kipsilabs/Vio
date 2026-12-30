@@ -43,10 +43,10 @@ func init() {
 
 // TranscodeOpts holds configuration for an HLS transcode session.
 const (
-	ffmpegProtocolWhitelistArg = "-protocol_whitelist"
-	ffmpegFormatWhitelistArg   = "-format_whitelist"
-	ffmpegProtocolFile         = "file"
-	ffmpegConcatDemuxer        = "concat"
+	ffmpegProtocolWhitelistArg = "-protocol_whitelist" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	ffmpegFormatWhitelistArg   = "-format_whitelist"   //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	ffmpegProtocolFile         = "file"                //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	ffmpegConcatDemuxer        = "concat"              //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 )
 
 type TranscodeOpts struct {

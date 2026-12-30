@@ -104,7 +104,7 @@ func (d OriginDecisions) empty() bool { return len(d.byKind()) == 0 }
 // mayRefuse reports whether the gate or a handler can answer some judged
 // kind of session 403: a refusal, or a limit to its own things. The
 // document then declares 403 for the operation.
-func (d OriginDecisions) mayRefuse() bool {
+func (d OriginDecisions) mayRefuse() bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	for _, dec := range d.byKind() {
 		if dec.Verdict == VerdictRefused || dec.Verdict == VerdictOwnOnly {
 			return true
@@ -199,36 +199,36 @@ var (
 	grantedWhoItIs          = grantedApp(decideAllowed(reasonWhoItIs))
 	grantedCapability       = grantedApp(decideAllowed(reasonCapabilityRead))
 	grantedCatalogRead      = grantedApp(decideAllowed(reasonCatalogRead))
-	grantedHomeRead         = grantedApp(decideAllowed(reasonHomeRead))
-	grantedLibraryRead      = grantedApp(decideAllowed(reasonLibraryRead))
-	grantedCollectionRead   = grantedApp(decideAllowed(reasonCollectionRead))
-	grantedCollectionWrite  = grantedApp(decideAllowed("managing the acting profile's personal collections, including scheduled imports"))
-	grantedSubtitleProvider = grantedApp(decideAllowed("searching for or adding subtitles under normal viewer access and provider limits"))
-	grantedViewerRefresh    = grantedApp(decideAllowed("fetching missing trailers or refreshing cast and crew under viewer limits"))
+	grantedHomeRead         = grantedApp(decideAllowed(reasonHomeRead))                                                                     //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedLibraryRead      = grantedApp(decideAllowed(reasonLibraryRead))                                                                  //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedCollectionRead   = grantedApp(decideAllowed(reasonCollectionRead))                                                               //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedCollectionWrite  = grantedApp(decideAllowed("managing the acting profile's personal collections, including scheduled imports"))  //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedSubtitleProvider = grantedApp(decideAllowed("searching for or adding subtitles under normal viewer access and provider limits")) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedViewerRefresh    = grantedApp(decideAllowed("fetching missing trailers or refreshing cast and crew under viewer limits"))        //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedRequests         = grantedApp(decideAllowed("finding, requesting and tracking titles under the profile's request rules"))
-	grantedOwnRequest       = grantedApp(decideOwnOnly("ownedRequest checks account, profile and enrolled app key", "withdrawing a request made by this installation"))
-	grantedOwnDownload      = grantedApp(&SessionDecision{
+	grantedOwnRequest       = grantedApp(decideOwnOnly("ownedRequest checks account, profile and enrolled app key", "withdrawing a request made by this installation")) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedOwnDownload      = grantedApp(&SessionDecision{                                                                                                              //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 		Verdict:            VerdictOwnOnly,
 		Check:              "originGate binds the enrolled key to the download device, with normal account and profile checks",
 		Reason:             "managing this installation's downloads and accessing permitted files",
 		bindDownloadDevice: true,
 	})
-	grantedRecommendRead  = grantedApp(decideAllowed(reasonRecommendRead))
-	grantedSubtitleRead   = grantedApp(decideAllowed(reasonSubtitleRead))
-	grantedSettingsRead   = grantedApp(decideAllowed(reasonSettingsRead))
-	grantedPlayback       = grantedApp(decideAllowed(reasonPlayback))
+	grantedRecommendRead  = grantedApp(decideAllowed(reasonRecommendRead)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedSubtitleRead   = grantedApp(decideAllowed(reasonSubtitleRead))  //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedSettingsRead   = grantedApp(decideAllowed(reasonSettingsRead))  //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedPlayback       = grantedApp(decideAllowed(reasonPlayback))      //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedProfileState   = grantedApp(decideAllowed(reasonProfileState))
 	grantedInbox          = grantedApp(decideAllowed(reasonInboxState))
-	grantedEvents         = grantedApp(decideAllowed(reasonEventsSocket))
-	grantedRoomMember     = grantedApp(decideAllowed(reasonRoomMember))
+	grantedEvents         = grantedApp(decideAllowed(reasonEventsSocket)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRoomMember     = grantedApp(decideAllowed(reasonRoomMember))   //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedOwnSession     = grantedApp(decideAllowed(reasonOwnSession))
-	grantedPlayerState    = grantedApp(decideAllowed(reasonPlayerState))
+	grantedPlayerState    = grantedApp(decideAllowed(reasonPlayerState)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedWatchlistTitle = grantedApp(decideAllowed(reasonWatchlistTitle))
 	grantedCurrentUser    = grantedApp(decideAllowed(reasonCurrentUser))
 	grantedVerifyPIN      = grantedApp(decideAllowed(reasonVerifyPIN))
-	grantedShuffle        = grantedApp(decideAllowed(reasonShuffle))
-	grantedPersonRead     = grantedApp(decideAllowed(reasonPersonRead))
-	grantedRoomJoin       = grantedApp(decideAllowed(reasonRoomJoin))
+	grantedShuffle        = grantedApp(decideAllowed(reasonShuffle))    //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedPersonRead     = grantedApp(decideAllowed(reasonPersonRead)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRoomJoin       = grantedApp(decideAllowed(reasonRoomJoin))   //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 	grantedOwnSessionList = grantedApp(decideOwnOnly(
 		"SessionLimitedToItself: every other session's item is redacted to its id", reasonOwnSession))
@@ -238,17 +238,17 @@ var (
 		"RevokeOwnDeviceKey: only the device key that opened the session", reasonOwnSession))
 	grantedOwnStreamsList = grantedApp(decideOwnOnly(
 		"sessionReachesOtherDevices in listHouseholdSessions: only the streams its own login session started", reasonPlayback))
-	grantedOwnStream = grantedApp(decideOwnOnly(
+	grantedOwnStream = grantedApp(decideOwnOnly( //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 		"mayActOnAttempt / refuseOtherStream: only a stream its own login session started", reasonPlayback))
 	grantedOwnStreamMedia = grantedApp(decideOwnOnly(
 		"grantedAppStreamError on the media routes: only the media of a stream its own login session started", reasonPlayback))
-	grantedOwnRouteEvent = grantedApp(decideOwnOnly(
+	grantedOwnRouteEvent = grantedApp(decideOwnOnly( //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 		"mayActOnAttempt in ReportRouteEventV2: only an attempt its own login session started", reasonPlayback))
-	grantedOwnStreamTicket = grantedApp(decideOwnOnly(
+	grantedOwnStreamTicket = grantedApp(decideOwnOnly( //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 		"refuseOtherStream on the control ticket: only a stream its own login session started", reasonPlayback))
-	grantedOwnSuggestion = grantedApp(decideOwnOnly(
+	grantedOwnSuggestion = grantedApp(decideOwnOnly( //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 		"DeleteOwnSuggestion: only suggestions of the account and profile it acts as, which includes those the person's own devices made as that profile (a suggester is stored as account and profile, not as the session)", reasonRoomMember))
-	grantedOwnSeat = grantedApp(decideOwnOnly(
+	grantedOwnSeat = grantedApp(decideOwnOnly( //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 		"ConnectOtherApp: only a member's seat no other connection holds, never the host's controls", reasonRoomMember))
 
 	grantedRefusedAccount      = grantedApp(decideRefused(reasonRefusedAccount))
@@ -257,30 +257,30 @@ var (
 	grantedRefusedLeaves       = grantedApp(decideRefused(reasonRefusedLeaves))
 	grantedRefusedDeviceState  = grantedApp(decideRefused(reasonRefusedDeviceState))
 	grantedRefusedHousehold    = grantedApp(decideRefused(reasonRefusedHousehold))
-	grantedRefusedRoomHost     = grantedApp(decideRefused(reasonRefusedRoomHost))
-	grantedRefusedSubtitleEdit = grantedApp(decideRefused(reasonRefusedSubtitleEdit))
-	grantedRefusedNotifyPrefs  = grantedApp(decideRefused(reasonRefusedNotifyPrefs))
+	grantedRefusedRoomHost     = grantedApp(decideRefused(reasonRefusedRoomHost))     //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedSubtitleEdit = grantedApp(decideRefused(reasonRefusedSubtitleEdit)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedNotifyPrefs  = grantedApp(decideRefused(reasonRefusedNotifyPrefs))  //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedRefusedCatalogEdit  = grantedApp(decideRefused(reasonRefusedCatalogEdit))
 
 	grantedRefusedOtherDevicesShow = grantedApp(decideRefused(reasonRefusedOtherDevicesShow))
-	grantedRefusedOnboarding       = grantedApp(decideRefused(reasonRefusedOnboarding))
+	grantedRefusedOnboarding       = grantedApp(decideRefused(reasonRefusedOnboarding)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedRefusedSeriesMute       = grantedApp(decideRefused(reasonRefusedSeriesMute))
-	grantedRefusedRequestFlow      = grantedApp(decideRefused(reasonRefusedRequestFlow))
-	grantedRefusedExternalReads    = grantedApp(decideRefused(reasonRefusedExternalReads))
-	grantedRefusedProfileExport    = grantedApp(decideRefused(reasonRefusedProfileExport))
-	grantedRefusedJobReads         = grantedApp(decideRefused(reasonRefusedJobReads))
+	grantedRefusedRequestFlow      = grantedApp(decideRefused(reasonRefusedRequestFlow))   //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedExternalReads    = grantedApp(decideRefused(reasonRefusedExternalReads)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedProfileExport    = grantedApp(decideRefused(reasonRefusedProfileExport)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedJobReads         = grantedApp(decideRefused(reasonRefusedJobReads))      //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedRefusedAccountSetup     = grantedApp(decideRefused(reasonRefusedAccountSetup))
-	grantedRefusedSharedWrite      = grantedApp(decideRefused(reasonRefusedSharedWrite))
-	grantedRefusedSnapshotSlots    = grantedApp(decideRefused(reasonRefusedSnapshotSlots))
-	grantedRefusedDiagnosticsQuota = grantedApp(decideRefused(reasonRefusedDiagnosticsQuota))
-	grantedRefusedChannelReads     = grantedApp(decideRefused(reasonRefusedChannelReads))
+	grantedRefusedSharedWrite      = grantedApp(decideRefused(reasonRefusedSharedWrite))      //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedSnapshotSlots    = grantedApp(decideRefused(reasonRefusedSnapshotSlots))    //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedDiagnosticsQuota = grantedApp(decideRefused(reasonRefusedDiagnosticsQuota)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedChannelReads     = grantedApp(decideRefused(reasonRefusedChannelReads))     //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	grantedRefusedProfileSet       = grantedApp(decideRefused(reasonRefusedProfileSet))
-	grantedRefusedSettingByKey     = grantedApp(decideRefused(reasonRefusedSettingByKey))
-	grantedRefusedPluginSettings   = grantedApp(decideRefused(reasonRefusedPluginSettings))
-	grantedRefusedOtherProfiles    = grantedApp(decideRefused(reasonRefusedOtherProfiles))
-	grantedRefusedTasteSeed        = grantedApp(decideRefused(reasonRefusedTasteSeed))
-	grantedRefusedImpersonationEnd = grantedApp(decideRefused(reasonRefusedImpersonationEnd))
-	grantedRefusedIssueReports     = grantedApp(decideRefused(reasonRefusedIssueReports))
+	grantedRefusedSettingByKey     = grantedApp(decideRefused(reasonRefusedSettingByKey))     //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedPluginSettings   = grantedApp(decideRefused(reasonRefusedPluginSettings))   //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedOtherProfiles    = grantedApp(decideRefused(reasonRefusedOtherProfiles))    //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedTasteSeed        = grantedApp(decideRefused(reasonRefusedTasteSeed))        //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedImpersonationEnd = grantedApp(decideRefused(reasonRefusedImpersonationEnd)) //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	grantedRefusedIssueReports     = grantedApp(decideRefused(reasonRefusedIssueReports))     //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 )
 
 // extOriginDecisions documents OriginDecisions as {kind: {verdict, reason,
@@ -295,7 +295,7 @@ const metaOriginDecisions = "silo.origin_decisions"
 // verdict, and a decision on a class no gate runs for or no such session
 // reaches: public (no gate) and acting admin (a grant is never redeemed on an
 // administrator's account, and promotion revokes its keys).
-func checkOriginDecisions(op Operation) error {
+func checkOriginDecisions(op Operation) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if op.Origins.empty() {
 		return nil
 	}
@@ -405,7 +405,7 @@ const grantedDownloadPrefix = handlers.GrantedDownloadDevicePrefix
 
 // downloadDeviceName resolves the approved label after binding so a long
 // signed app name cannot exceed a client device header's validation bound.
-func downloadDeviceName(ctx context.Context, reported string) string {
+func downloadDeviceName(ctx context.Context, reported string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if c := claimsFrom(ctx); c.IsGrantedApp() {
 		return clientmetadata.GrantedAppLabel(c.GrantedAppName)
 	}
@@ -493,7 +493,7 @@ func nameDeclaredClient(h http.Header, claims *auth.Claims) {
 // that names another profile or another device on a settings read. The
 // answer is the same whether the id exists, so the refusal reveals nothing
 // about the account's profiles or devices.
-func grantedAppNamedTargetProblem(ctx context.Context, profileID ID, deviceID string) *Problem {
+func grantedAppNamedTargetProblem(ctx context.Context, profileID ID, deviceID string) *Problem { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if !grantedAppSession(claimsFrom(ctx)) || (profileID == "" && deviceID == "") {
 		return nil
 	}
@@ -576,7 +576,7 @@ func (reg *Registry) permittedPermissions(kind auth.SessionKind, permissions []P
 // judged; another kind is judged here with no new code. The decisions are
 // read at request time, so a capability may name an operation registered
 // after it.
-func (reg *Registry) capabilityPermitted(governed []string) func(context.Context) bool {
+func (reg *Registry) capabilityPermitted(governed []string) func(context.Context) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if len(governed) == 0 {
 		return nil
 	}

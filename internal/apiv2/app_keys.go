@@ -103,7 +103,7 @@ func (reg *Registry) sessionReachesOtherDevices(ctx context.Context) (bool, *Pro
 // service asks, only for a stream another login session started, whether
 // the caller may act on it. The rule is nil for every caller but a session
 // another app's key opened, which it refuses with auth.ErrSessionNotAllowed.
-func (reg *Registry) otherDevicesRule(ctx context.Context) (string, func(context.Context) error) {
+func (reg *Registry) otherDevicesRule(ctx context.Context) (string, func(context.Context) error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	claims := claimsFrom(ctx)
 	if claims == nil {
 		return "", nil

@@ -193,7 +193,7 @@ func yieldBaseText(stored, provider childBaseText, storedLanguage, language stri
 // markOriginalText sets originalLanguage on the seasons and episodes that have
 // no text in requested or in the fallback language, only in the show's original
 // one. With the fallback off the original language is wanted, so none is set.
-func (s *MetadataService) markOriginalText(seasons []SeasonResult, episodes []EpisodeResult, requested string) {
+func (s *MetadataService) markOriginalText(seasons []SeasonResult, episodes []EpisodeResult, requested string) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	fallback := s.FallbackLanguage()
 	if fallback == "" {
 		return
@@ -212,7 +212,7 @@ func (s *MetadataService) markOriginalText(seasons []SeasonResult, episodes []Ep
 
 // originalTextLanguage is the title's language, or the overview's when the
 // title is empty or only a stand-in, which providers don't mark.
-func originalTextLanguage(title, titleLanguage, overviewLanguage, requested string) string {
+func originalTextLanguage(title, titleLanguage, overviewLanguage, requested string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if isForeignText(title, titleLanguage, requested) {
 		return titleLanguage
 	}

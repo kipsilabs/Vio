@@ -22,8 +22,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/adminjob"

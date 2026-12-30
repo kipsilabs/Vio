@@ -47,7 +47,7 @@ func (tx *preferenceSettingsTx) ListProfileIDs(_ context.Context) ([]string, err
 	if err != nil {
 		return nil, fmt.Errorf("listing profile ids: %w", err)
 	}
-	defer rows.Close() //nolint:errcheck
+	defer rows.Close() //nolint:errcheck // read-only query rows close without a meaningful error
 	var ids []string
 	for rows.Next() {
 		var id string

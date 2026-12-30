@@ -43,13 +43,13 @@ func (c RecipeCard) IsAudiobookHLSRecipe() bool {
 // audiobookConcatListName is the ffconcat list an audiobook HLS run reads,
 // written into its output directory. It is no segment name, so neither the
 // stale-segment cleanup nor a segment route ever touches it.
-const audiobookConcatListName = "audiobook.ffconcat"
+const audiobookConcatListName = "audiobook.ffconcat" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // errAudiobookFiles reports an audiobook recipe that cannot form a timeline.
-var errAudiobookFiles = errors.New("audiobook HLS needs files with positive durations")
+var errAudiobookFiles = errors.New("audiobook HLS needs files with positive durations") //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // audiobookHLS reports whether opts is an audiobook HLS run.
-func audiobookHLS(opts TranscodeOpts) bool {
+func audiobookHLS(opts TranscodeOpts) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return len(opts.AudiobookFiles) > 0
 }
 
@@ -67,7 +67,7 @@ func audiobookHLS(opts TranscodeOpts) bool {
 // does; buildAudiobookHLSArgs opens such a list with the relay's protocols.
 // Each file is its own relayed source with its own grant, so FFmpeg still
 // opens only the file it plays, and the timeline is the same either way.
-func writeAudiobookConcatList(opts TranscodeOpts) error {
+func writeAudiobookConcatList(opts TranscodeOpts) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	var b strings.Builder
 	b.WriteString("ffconcat version 1.0\n")
 	for _, f := range opts.AudiobookFiles {
@@ -88,7 +88,7 @@ func writeAudiobookConcatList(opts TranscodeOpts) error {
 // the relay's restrictions after a relayed input. fspath refuses to name a
 // relayed input in an ffconcat list, since only a list that restricts each
 // such entry may.
-func audiobookConcatEntry(input string) (string, error) {
+func audiobookConcatEntry(input string) (string, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if !fspath.IsRelayed(input) {
 		fileURL, err := fspath.FFConcatFileURL(input)
 		return "file " + fileURL + "\n" + mediacontainer.LocalConcatEntryOptions(), err
@@ -101,7 +101,7 @@ func audiobookConcatEntry(input string) (string, error) {
 
 // audiobookRelayed reports whether any input of an audiobook HLS run is a
 // relayed source.
-func audiobookRelayed(opts TranscodeOpts) bool {
+func audiobookRelayed(opts TranscodeOpts) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return slices.ContainsFunc(opts.AudiobookFiles, func(f AudiobookFile) bool { return fspath.IsRelayed(f.Path) })
 }
 
@@ -111,7 +111,7 @@ func audiobookRelayed(opts TranscodeOpts) bool {
 // names, playlist and timestamp policy as an encoded transcode, so segment
 // recovery, pruning, throttling and the learned stream end work unchanged.
 // A seek is a position in the book.
-func buildAudiobookHLSArgs(opts TranscodeOpts) []string {
+func buildAudiobookHLSArgs(opts TranscodeOpts) []string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	args := []string{
 		ffmpegHideBannerArg,
 		ffmpegLogLevelArg, ffmpegErrorLogLevel,

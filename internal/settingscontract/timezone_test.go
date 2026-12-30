@@ -159,7 +159,7 @@ func hostZoneNamesAreRefused(t *testing.T) {
 // `go generate ./internal/settingscontract` with the toolchain go.mod names
 // and commit timezones_gen.go.
 func TestTimeZoneNamesAreTheToolchains(t *testing.T) {
-	goroot := runtime.GOROOT()
+	goroot := runtime.GOROOT() //nolint:staticcheck // compare generated data with the active toolchain timezone database
 	archive, err := zip.OpenReader(filepath.Join(strings.TrimSpace(string(goroot)), "lib", "time", "zoneinfo.zip"))
 	if err != nil {
 		t.Skipf("this toolchain ships no time zone database to compare with: %v", err)

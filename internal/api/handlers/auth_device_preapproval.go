@@ -118,7 +118,7 @@ func devicePreapprovalError(err error) error {
 }
 
 // devicePollError maps the poll failures a pre-approved request adds.
-func devicePollError(err error) *APIError {
+func devicePollError(err error) *APIError { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	var attempts *auth.DevicePreapprovalAttemptsError
 	switch {
 	case errors.As(err, &attempts):

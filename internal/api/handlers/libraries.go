@@ -67,7 +67,7 @@ type LibraryHandler struct {
 	// it has a pool; an upload refuses to write while it is nil.
 	ArtworkReservations collectionArtworkReserver
 	ArtworkResolver     artworkurl.Resolver
-	appCtx              context.Context
+	appCtx              context.Context //nolint:containedctx // library handler keeps its request context for background metadata/scan jobs
 	EventBus            cache.EventBus
 	EventsHub           *evt.Hub
 	ScanRegistry        *evt.ScanRegistry

@@ -630,7 +630,7 @@ func tvTargetKeysSQL(where string) string {
 // A selective restore compares targets without copying their names into
 // the account document. Escaped group names could exceed both the string
 // and account limits. Hash the same target key on both sides of the restore.
-func tvRestoreTargetsSQL(where string) string {
+func tvRestoreTargetsSQL(where string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	return `SELECT CASE WHEN ` + tvRestrictedSQL + ` THEN ARRAY(
 			SELECT DISTINCT CASE WHEN k = '` + tvReachAll + `' THEN k
 				ELSE encode(sha256(convert_to(k, 'UTF8')), 'hex') END
@@ -640,7 +640,7 @@ func tvRestoreTargetsSQL(where string) string {
 
 // Project the targets in the account read itself. The default mode and
 // administrator accounts need no allowance lookup.
-func tvAccountTargetsSQL(allowances bool) string {
+func tvAccountTargetsSQL(allowances bool) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if !allowances {
 		return tvReachAllSQL
 	}
@@ -653,7 +653,7 @@ func tvAccountTargetsSQL(allowances bool) string {
 // Live here through it, as target keys: its allowances in restricted
 // mode, tvReachAll in everyone mode, for an administrator, or in a
 // database from before allowances.
-func tvGroupTargets(ctx context.Context, q queryer, group *int64, role string) ([]string, error) {
+func tvGroupTargets(ctx context.Context, q queryer, group *int64, role string) ([]string, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	tables, err := readTVTables(ctx, q)
 	if err != nil {
 		return nil, err

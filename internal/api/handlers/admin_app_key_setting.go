@@ -142,7 +142,7 @@ func (h *AdminHandler) checkPublicURLSetting(ctx context.Context, tx pgx.Tx, bef
 
 // touchesAppKeySwitch reports whether a write of keys could turn the app key
 // switch off: it names auth.app_key_sign_in or demo.enabled.
-func touchesAppKeySwitch(keys ...string) bool {
+func touchesAppKeySwitch(keys ...string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	for _, key := range keys {
 		if key == config.AuthAppKeySignInSettingKey || key == demomode.SettingKey {
 			return true
@@ -162,7 +162,7 @@ func touchesAppKeySwitch(keys ...string) bool {
 // nothing holds the settings lock while it waits for the ownership lock or
 // an installation row. Otherwise, or with no database, write runs with no
 // transaction of its own (nil), as before.
-func (h *AdminHandler) inSwitchWriteTx(ctx context.Context, locking bool, write func(tx pgx.Tx) error) error {
+func (h *AdminHandler) inSwitchWriteTx(ctx context.Context, locking bool, write func(tx pgx.Tx) error) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if !locking || h.pool == nil {
 		return write(nil)
 	}

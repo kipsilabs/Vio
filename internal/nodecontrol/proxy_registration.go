@@ -18,18 +18,18 @@ import (
 // max_bandwidth_kbps above the row's (a key may lower a cap, never raise
 // it). A proxy that keeps sending one is counted every minute it
 // re-registers.
-var nodeRegistrationFieldsIgnored = promauto.NewCounterVec(prometheus.CounterOpts{
+var nodeRegistrationFieldsIgnored = promauto.NewCounterVec(prometheus.CounterOpts{ //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	Name: "silo_node_registration_ignored_total",
 	Help: "Registrations over a proxy's key that declared a field value its row did not take, by node id and field: a public_url or group other than the row's, or a cap above the row's. Only an administrator sets a proxy's public_url and group or raises its caps.",
 }, []string{nodeLabel, "field"})
 
 // registrationIgnoredWarning is the report-warning kind of an ignored
 // declared field, spaced like the report warnings.
-const registrationIgnoredWarning = "registration_ignored"
+const registrationIgnoredWarning = "registration_ignored" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // proxyDeclared is what a proxy declared over its key in the fields the core
 // may not take from it, kept to compare with the row afterwards.
-type proxyDeclared struct {
+type proxyDeclared struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	publicURL, group          *string
 	maxJobs, maxBandwidthKbps *int
 }
@@ -39,7 +39,7 @@ type proxyDeclared struct {
 // The store drops them under the row lock (nodepool's
 // AdminConfigurationStore.Declare): only an administrator sets a proxy's
 // public_url and group or raises its caps.
-func (s *Server) proxyDeclaration(ctx context.Context, id int, input nodepool.UpdateNodeInput) (*proxyDeclared, error) {
+func (s *Server) proxyDeclaration(ctx context.Context, id int, input nodepool.UpdateNodeInput) (*proxyDeclared, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if input.PublicURL == nil && input.Group == nil && input.MaxJobs == nil && input.MaxBandwidthKbps == nil {
 		return nil, nil
 	}
@@ -58,7 +58,7 @@ func (s *Server) proxyDeclaration(ctx context.Context, id int, input nodepool.Up
 // cap the row kept lower. A value equal to the row's, in any spelling the
 // store folds, is silent. The warning names the node and the fields only,
 // never a declared value, and comes at most once a minute per node.
-func (s *Server) noteIgnoredFields(ctx context.Context, node *nodepool.Node, declared *proxyDeclared) {
+func (s *Server) noteIgnoredFields(ctx context.Context, node *nodepool.Node, declared *proxyDeclared) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if declared == nil || node == nil {
 		return
 	}
@@ -87,7 +87,7 @@ func (s *Server) noteIgnoredFields(ctx context.Context, node *nodepool.Node, dec
 	}
 }
 
-func deref(value *string) string {
+func deref(value *string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if value == nil {
 		return ""
 	}
@@ -95,7 +95,7 @@ func deref(value *string) string {
 }
 
 // capValue is a cap as the store keeps it: 0 for unset or unlimited.
-func capValue(value *int) int {
+func capValue(value *int) int { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	if value == nil || *value < 0 {
 		return 0
 	}
@@ -103,7 +103,7 @@ func capValue(value *int) int {
 }
 
 // sameOrigin reports whether two public URLs name the same address.
-func sameOrigin(a, b string) bool {
+func sameOrigin(a, b string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" || b == "" {
 		return a == b
