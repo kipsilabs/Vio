@@ -289,11 +289,43 @@ func CanonicalEpisodeFileExistsSQL(episodeContentIDExpr, fileConditions string) 
 	return "(" + direct + " OR " + aliased + ")"
 }
 
-const episodeAvailabilityPredicate = `EXISTS (
+const episodeAvailabilityPredicate = `(EXISTS (
 		SELECT 1
 		FROM episode_libraries el
 		WHERE el.episode_id = episodes.content_id
-	)`
+	) OR EXISTS (
+		SELECT 1
+		FROM episode_aliases ea
+		JOIN media_files mf
+		  ON mf.episode_id = ea.alias_episode_id
+		 AND mf.missing_since IS NULL
+		WHERE ea.canonical_episode_id = episodes.content_id
+	))`
+
+// episodeAvailabilityPredicateFor is episodeAvailabilityPredicate for a query
+// whose episodes table is aliased. The alias argument is package-owned.
+func episodeAvailabilityPredicateFor(episodesAlias string) string {
+	return EpisodeAvailabilitySQL(episodesAlias + ".content_id")
+}
+
+// EpisodeAvailabilitySQL is the canonical availability rule for an episode
+// content-id expression: a direct episode_libraries link, or a present file
+// owned by one of the episode's alias rows. The expression is built from
+// package-owned aliases or fixed column names, never caller input.
+func EpisodeAvailabilitySQL(episodeIDExpr string) string {
+	return fmt.Sprintf(`(EXISTS (
+		SELECT 1
+		FROM episode_libraries el
+		WHERE el.episode_id = %[1]s
+	) OR EXISTS (
+		SELECT 1
+		FROM episode_aliases ea
+		JOIN media_files mf
+		  ON mf.episode_id = ea.alias_episode_id
+		 AND mf.missing_since IS NULL
+		WHERE ea.canonical_episode_id = %[1]s
+	))`, episodeIDExpr)
+}
 
 // scanEpisode scans a single row into a *models.Episode.
 func scanEpisode(row pgx.Row) (*models.Episode, error) {
@@ -1088,6 +1120,7 @@ func (r *EpisodeRepository) ListBySeriesAndAirDates(ctx context.Context, seriesI
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE series_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND air_date IN (` + strings.Join(placeholders, ", ") + `)
 		ORDER BY air_date ASC, season_number ASC, episode_number ASC`
 
@@ -1251,6 +1284,7 @@ func (r *EpisodeRepository) ListBySeries(ctx context.Context, seriesID string) (
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE series_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY season_number ASC, episode_number ASC`
 
@@ -1272,6 +1306,7 @@ func (r *EpisodeRepository) ListBySeriesIDs(ctx context.Context, seriesIDs []str
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE series_id = ANY($1)
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY series_id ASC, season_number ASC, episode_number ASC`
 
@@ -1371,6 +1406,7 @@ func (r *EpisodeRepository) ListAvailableByParentsLimited(ctx context.Context, s
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE (series_id = ANY($1::text[]) OR season_id = ANY($2::text[]))
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY series_id ASC, season_number ASC, episode_number ASC
 		LIMIT $3`
@@ -1395,7 +1431,8 @@ func (r *EpisodeRepository) ListAvailableByParentsLimited(ctx context.Context, s
 func (r *EpisodeRepository) PartitionIDsByParentsLimited(ctx context.Context, seriesIDs, seasonIDs []string, limit int) (withFile, fileless []string, truncated bool, err error) {
 	rows, err := r.pool.Query(ctx, `SELECT content_id, `+episodeAvailabilityPredicate+`
 		FROM episodes
-		WHERE series_id = ANY($1::text[]) OR season_id = ANY($2::text[])
+		WHERE (series_id = ANY($1::text[]) OR season_id = ANY($2::text[]))
+		  AND `+episodeAliasExclusionPredicate+`
 		LIMIT $3`, seriesIDs, seasonIDs, limit+1)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("listing episode candidates: %w", err)
@@ -1423,7 +1460,8 @@ func (r *EpisodeRepository) partitionIDs(ctx context.Context, parentColumn, pare
 	// parentColumn comes only from the two fixed-column wrappers above.
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT content_id, %s FROM episodes
 		WHERE %s = $1
-		ORDER BY season_number ASC, episode_number ASC`, episodeAvailabilityPredicate, parentColumn), parentID)
+		  AND %s
+		ORDER BY season_number ASC, episode_number ASC`, episodeAvailabilityPredicate, parentColumn, episodeAliasExclusionPredicate), parentID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("partitioning episode ids by %s: %w", parentColumn, err)
 	}
@@ -1489,6 +1527,7 @@ func (r *EpisodeRepository) ListSeasons(ctx context.Context, seriesID string) ([
 	query := `SELECT season_number, COUNT(*) AS episode_count
 		FROM episodes
 		WHERE series_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		GROUP BY season_number
 		ORDER BY season_number ASC`
@@ -1520,6 +1559,7 @@ func (r *EpisodeRepository) CountBySeries(ctx context.Context, seriesID string) 
 		`SELECT COUNT(*)
 		FROM episodes
 		WHERE series_id = $1
+		  AND `+episodeAliasExclusionPredicate+`
 		  AND `+episodeAvailabilityPredicate, seriesID,
 	).Scan(&count)
 	if err != nil {
@@ -1534,6 +1574,7 @@ func (r *EpisodeRepository) ListBySeason(ctx context.Context, seriesID string, s
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE series_id = $1 AND season_number = $2
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY episode_number ASC`
 
@@ -1576,6 +1617,7 @@ func (r *EpisodeRepository) ListAdjacentInSeriesFor(ctx context.Context, seriesI
 			FROM episodes
 			WHERE series_id = $1
 			  AND (season_number, episode_number) < ($2, $3)
+			  AND ` + episodeAliasExclusionPredicate + `
 			  AND ` + episodeAvailabilityPredicate + `
 			ORDER BY season_number DESC, episode_number DESC
 			LIMIT 1)
@@ -1585,12 +1627,14 @@ func (r *EpisodeRepository) ListAdjacentInSeriesFor(ctx context.Context, seriesI
 			WHERE series_id = $1
 			  AND season_number = $2
 			  AND episode_number = $3
+			  AND ` + episodeAliasExclusionPredicate + `
 			  AND ` + episodeAvailabilityPredicate + `)
 		UNION ALL
 		(SELECT ` + episodeColumns + `
 			FROM episodes
 			WHERE series_id = $1
 			  AND (season_number, episode_number) > ($2, $3)
+			  AND ` + episodeAliasExclusionPredicate + `
 			  AND ` + episodeAvailabilityPredicate + `
 			ORDER BY season_number ASC, episode_number ASC
 			LIMIT 1)
@@ -1612,6 +1656,7 @@ func (r *EpisodeRepository) ListBySeasonID(ctx context.Context, seasonID string)
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE season_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY episode_number ASC`
 
@@ -1631,6 +1676,7 @@ func (r *EpisodeRepository) ListFilelessBySeasonID(ctx context.Context, seasonID
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE season_id = $1
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND NOT unlisted
 		  AND air_date IS NOT NULL
 		  AND NOT ` + episodeAvailabilityPredicate + `
@@ -1654,6 +1700,7 @@ func (r *EpisodeRepository) ListBySeasonIDs(ctx context.Context, seasonIDs []str
 	query := `SELECT ` + episodeColumns + `
 		FROM episodes
 		WHERE season_id = ANY($1)
+		  AND ` + episodeAliasExclusionPredicate + `
 		  AND ` + episodeAvailabilityPredicate + `
 		ORDER BY season_id ASC, season_number ASC, episode_number ASC`
 
@@ -1790,7 +1837,7 @@ func (r *EpisodeRepository) UpdateStillIfSourceMatches(ctx context.Context, cont
 // ListUpcoming returns episodes premiered since the supplied UTC boundary,
 // including future metadata without a local file, within the viewer's scope.
 func (r *EpisodeRepository) ListUpcoming(ctx context.Context, since time.Time, seriesID, seasonID string, libraryID, limit, offset int, filter AccessFilter, includeTotal bool) ([]*models.Episode, int, error) {
-	conditions := []string{"mi.content_id = episodes.series_id", "mi.type = 'series'"}
+	conditions := []string{"mi.content_id = episodes.series_id", "mi.type = 'series'", episodeAliasExclusionPredicate}
 	args := []any{since}
 	index := 2
 	ApplyListedLibraryAccessFilter("mi.content_id", filter, &conditions, &args, &index)
@@ -1833,7 +1880,7 @@ func (r *EpisodeRepository) ListUpcoming(ctx context.Context, since time.Time, s
 // and filters.LibraryID narrows it to one library. A zero filters.Limit only
 // counts. A non-nil filters.ContentIDs keeps only those episodes.
 func (r *EpisodeRepository) BrowseEpisodes(ctx context.Context, seriesID, seasonID string, seasonNumber *int, startItemID string, filters BrowseFilters, access AccessFilter, includeTotal bool) ([]*models.Episode, int, error) {
-	conditions := []string{}
+	conditions := []string{episodeAliasExclusionPredicateFor("e")}
 	args := []any{}
 	index := 1
 	if seriesID != "" {
@@ -1841,12 +1888,15 @@ func (r *EpisodeRepository) BrowseEpisodes(ctx context.Context, seriesID, season
 		args = append(args, seriesID)
 		index++
 	}
+	// Membership may live on an alias row while the canonical episode has
+	// none; the catalog displays the canonical row.
+	memberIDs := "el.episode_id = e.content_id OR el.episode_id IN (SELECT ea.alias_episode_id FROM episode_aliases ea WHERE ea.canonical_episode_id = e.content_id)"
 	if filters.LibraryID > 0 {
-		conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM episode_libraries el WHERE el.episode_id=e.content_id AND el.media_folder_id=$%d)", index))
+		conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM episode_libraries el WHERE (%s) AND el.media_folder_id=$%d)", memberIDs, index))
 		args = append(args, filters.LibraryID)
 		index++
 	} else {
-		conditions = append(conditions, "EXISTS (SELECT 1 FROM episode_libraries el WHERE el.episode_id=e.content_id)")
+		conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM episode_libraries el WHERE %s)", memberIDs))
 	}
 	if playable := EpisodePlayableUnderCeilingSQL("e.content_id", access, func(value any) int {
 		args = append(args, value)
@@ -1997,7 +2047,7 @@ var episodeSeriesSortExpr = strings.ReplaceAll(sortTitleKeyExpr, "mi.", "s.")
 // ListAvailableIDsBySeriesPage pages the same episode set used by completion
 // rollups without loading metadata or all episodes into memory.
 func (r *EpisodeRepository) ListAvailableIDsBySeriesPage(ctx context.Context, seriesID string, limit, offset int) ([]string, error) {
-	rows, err := r.pool.Query(ctx, `SELECT content_id FROM episodes WHERE series_id=$1 AND `+episodeAvailabilityPredicate+` ORDER BY content_id LIMIT $2 OFFSET $3`, seriesID, min(max(limit, 1), 1000), max(offset, 0))
+	rows, err := r.pool.Query(ctx, `SELECT content_id FROM episodes WHERE series_id=$1 AND `+episodeAliasExclusionPredicate+` AND `+episodeAvailabilityPredicate+` ORDER BY content_id LIMIT $2 OFFSET $3`, seriesID, min(max(limit, 1), 1000), max(offset, 0))
 	if err != nil {
 		return nil, err
 	}

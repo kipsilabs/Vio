@@ -25,6 +25,15 @@ const (
 	recentTVArrivalGap = 2 * time.Hour
 )
 
+// recentTVMembershipJoinSQL resolves an episode_libraries row to the canonical
+// episode it belongs to. An alias row's membership and files belong to its
+// canonical episode; every other row resolves to itself.
+const recentTVMembershipJoinSQL = "LEFT JOIN episode_aliases ea_recent ON ea_recent.alias_episode_id = el.episode_id"
+
+// recentTVCanonicalEpisodeIDSQL is the canonical identity of an availability
+// row joined through recentTVMembershipJoinSQL.
+const recentTVCanonicalEpisodeIDSQL = "COALESCE(ea_recent.canonical_episode_id, el.episode_id)"
+
 // RecentTVTarget is one card-producing TV availability event: a run of a
 // show's episode arrivals with no gap longer than recentTVArrivalGap. An event
 // with one episode targets that episode; a larger event targets the series. By
@@ -400,22 +409,20 @@ func (r *RecentTVRepository) List(ctx context.Context, q RecentTVQuery) ([]Recen
 			) ranked
 			WHERE added_rank <= $%[4]d::bigint + $%[5]d::bigint
 		),
+		deduped_episode_rows AS MATERIALIZED (
+			-- Availability facts for the page's shows only. Canonical and alias
+			-- memberships collapse per (canonical episode, folder) with their
+			-- earliest arrival, matching the event keys above, so an episode
+			-- belongs to at most one event per folder.
+			%[10]s
+		),
 		episode_events AS (
 			SELECT pk.series_id, pk.event_start, agg.added_at, agg.episode_count, agg.episode_id, agg.anchor_season_number
 			FROM page_keys pk
 			CROSS JOIN LATERAL (
 				-- An event's arrivals are exactly the series' rows inside its
 				-- time bounds: events of one series never overlap.
-				SELECT MAX(el.first_seen_at) AS added_at,
-				       COUNT(DISTINCT el.episode_id) AS episode_count,
-				       (array_agg(el.episode_id ORDER BY el.first_seen_at DESC, e.season_number DESC, e.episode_number DESC, el.episode_id ASC))[1] AS episode_id,
-				       (array_agg(e.season_number ORDER BY el.first_seen_at DESC, e.season_number DESC, e.episode_number DESC, el.episode_id ASC))[1] AS anchor_season_number
-				FROM episodes e
-				JOIN episode_libraries el
-				  ON el.episode_id = e.content_id
-				 AND el.first_seen_at BETWEEN pk.event_start AND pk.added_at
-				WHERE e.series_id = pk.series_id
-				  AND %[1]s
+				%[9]s
 			) agg
 			-- An aggregate over zero rows still returns one row; this keeps
 			-- the series_without_episode_events keys (no availability rows)
@@ -444,7 +451,9 @@ func (r *RecentTVRepository) List(ctx context.Context, q RecentTVQuery) ([]Recen
 		)
 			`, episodeRowConditions, eventKeyFilter, seriesConditions, limitIdx, offsetIdx, totalsCTE,
 				recentTVArrivalEventsSQL(recentTVArrivalRowsSQL(episodeRowConditions)),
-				c.seriesProbe("SELECT 1 FROM raw_event_keys rek WHERE rek.series_id = mi.content_id"))
+				c.seriesProbe("SELECT 1 FROM raw_event_keys rek WHERE rek.series_id = mi.content_id"),
+				recentTVEpisodeEventAggregateSQL(),
+				recentTVDedupedEpisodeRowsSQL(episodeRowConditions))
 			sqlText += buildRecentTVResultQuery(totalColumn, fromClause)
 		}
 	} else {
@@ -526,15 +535,7 @@ func (r *RecentTVRepository) List(ctx context.Context, q RecentTVQuery) ([]Recen
 			ORDER BY added_at DESC, target_type ASC, target_id ASC, event_start ASC NULLS FIRST
 			LIMIT $%d OFFSET $%d
 		)
-		`, recentTVArrivalEventsSQL(`SELECT el.episode_id,
-			       el.first_seen_at,
-			       e.series_id,
-			       e.season_number,
-			       e.episode_number,
-			       e.title AS episode_title
-			FROM episode_libraries el
-			JOIN episodes e ON e.content_id = el.episode_id
-			WHERE `+episodeRowConditions),
+		`, recentTVArrivalEventsSQL(recentTVArrivalRowsSQL(episodeRowConditions)),
 			eventWhere, seriesConditions,
 			c.seriesProbe("SELECT 1 FROM available_episode_rows aer WHERE aer.series_id = mi.content_id"),
 			filteredSQL, totalsCTE, pageWhere, limitIdx, offsetIdx)
@@ -634,11 +635,14 @@ func (r *RecentTVRepository) listNewestBounded(ctx context.Context, q RecentTVQu
 					SELECT recent.first_seen_at
 					FROM unnest($1::int[]) AS folder(id)
 					CROSS JOIN LATERAL (
-						SELECT el.first_seen_at
+						SELECT MIN(el.first_seen_at) AS first_seen_at
 						FROM episode_libraries el
+						LEFT JOIN episode_aliases ea_cutoff
+						  ON ea_cutoff.alias_episode_id = el.episode_id
 						WHERE el.media_folder_id = folder.id
 						  AND el.first_seen_at < COALESCE($4::timestamptz, 'infinity')
-						ORDER BY el.first_seen_at DESC
+						GROUP BY COALESCE(ea_cutoff.canonical_episode_id, el.episode_id)
+						ORDER BY first_seen_at DESC
 						LIMIT $3
 					) recent
 					ORDER BY recent.first_seen_at DESC
@@ -717,7 +721,8 @@ func buildRecentTVNewestQuery(q RecentTVQuery, cutoff time.Time, floor *time.Tim
 	arrivalRows := fmt.Sprintf(`WITH active AS MATERIALIZED (
 			SELECT DISTINCT e.series_id
 			FROM episode_libraries el
-			JOIN episodes e ON e.content_id = el.episode_id
+			`+recentTVMembershipJoinSQL+`
+			JOIN episodes e ON e.content_id = `+recentTVCanonicalEpisodeIDSQL+`
 			JOIN media_items si ON si.content_id = e.series_id
 			WHERE el.media_folder_id = ANY($1)
 			  AND el.first_seen_at >= $%[2]d
@@ -737,11 +742,14 @@ func buildRecentTVNewestQuery(q RecentTVQuery, cutoff time.Time, floor *time.Tim
 		SELECT unsettled.series_id, history.episode_id, history.first_seen_at
 		FROM unsettled
 		CROSS JOIN LATERAL (
-			SELECT el.episode_id, el.first_seen_at
-			FROM episodes e
-			JOIN episode_libraries el ON el.episode_id = e.content_id
+			SELECT `+recentTVCanonicalEpisodeIDSQL+` AS episode_id,
+			       MIN(el.first_seen_at) AS first_seen_at
+			FROM episode_libraries el
+			`+recentTVMembershipJoinSQL+`
+			JOIN episodes e ON e.content_id = `+recentTVCanonicalEpisodeIDSQL+`
 			WHERE e.series_id = unsettled.series_id
 			  AND %[1]s
+			GROUP BY `+recentTVCanonicalEpisodeIDSQL+`, el.media_folder_id
 		) history`, c.episodeRows, cutoffIdx, c.eventWhere,
 		recentTVArrivalRowsSQL("el.first_seen_at >= "+lookbackStart+"\n\t\t\t  AND e.series_id IN (SELECT series_id FROM active)\n\t\t\t  AND "+c.episodeRows),
 		recentTVArrivalEventsSQL("SELECT * FROM recent"), lookbackStart, int64(recentTVArrivalGap/time.Second))
@@ -793,15 +801,16 @@ func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
 	args := []any{sortedUniqueInts(q.LibraryIDs)}
 	argIdx := 2
 	// episodeRows reads availability rows whose arrival brought a present
-	// file; fileCondition narrows that file further.
+	// file; fileCondition narrows that file further. Membership rows resolve
+	// to their canonical episode, and a canonical episode may be backed by a
+	// present file owned by an alias row.
 	var episodeRowScope []string
 	episodeRows := func(fileCondition string) string {
-		return strings.Join(append([]string{"el.media_folder_id = ANY($1)", `EXISTS (
-			SELECT 1 FROM media_files mf_event
-			WHERE mf_event.episode_id = el.episode_id
-			  AND mf_event.media_folder_id = el.media_folder_id
-			  AND mf_event.missing_since IS NULL` + fileCondition + `
-		)`}, episodeRowScope...), " AND ")
+		return strings.Join(append([]string{
+			"el.media_folder_id = ANY($1)",
+			CanonicalEpisodeFileExistsSQL(recentTVCanonicalEpisodeIDSQL,
+				"mf_event.media_folder_id = el.media_folder_id AND mf_event.missing_since IS NULL"+fileCondition),
+		}, episodeRowScope...), " AND ")
 	}
 	eventConditions := []string{}
 	seriesConditions := []string{"mil.media_folder_id = ANY($1)", "mi.type = 'series'"}
@@ -865,7 +874,7 @@ func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
 // recentTVSeriesEpisodeRowsProbe probes a series mi for availability rows
 // matching episodeRows directly, without an arrival-events CTE.
 func recentTVSeriesEpisodeRowsProbe(episodeRows string) string {
-	return "SELECT 1 FROM episodes e JOIN episode_libraries el ON el.episode_id = e.content_id WHERE e.series_id = mi.content_id AND " + episodeRows
+	return "SELECT 1 " + recentTVAvailabilityFromSQL() + " WHERE e.series_id = mi.content_id AND " + episodeRows
 }
 
 // seriesProbe returns the series_without_episode_events anti-join probe: the
@@ -1013,19 +1022,21 @@ func buildRecentTVNoPrefixQuery(k recentTVKeysQuery) string {
 		FROM page_keys pk
 		LEFT JOIN LATERAL (
 			-- An event's arrivals are exactly the series' rows inside its time
-			-- bounds: events of one series never overlap.
-			SELECT (array_agg(e.season_number ORDER BY el.first_seen_at DESC, e.season_number DESC, e.episode_number DESC, el.episode_id ASC))[1] AS anchor_season_number
-			FROM episodes e
-			JOIN episode_libraries el
-			  ON el.episode_id = e.content_id
-			 AND el.first_seen_at BETWEEN pk.event_start AND pk.added_at
+			-- bounds: events of one series never overlap. Membership rows resolve
+			-- to their canonical episode, so an alias row's arrival still picks
+			-- the canonical metadata.
+			SELECT (array_agg(e.season_number ORDER BY el.first_seen_at DESC, e.season_number DESC, e.episode_number DESC, %[10]s ASC))[1] AS anchor_season_number
+			FROM episode_libraries el
+			%[11]s
+			JOIN episodes e ON e.content_id = %[10]s
 			WHERE pk.target_type = 'series'
 			  AND e.series_id = pk.series_id
+			  AND el.first_seen_at BETWEEN pk.event_start AND pk.added_at
 			  AND %[1]s
 		) anchor ON true
 	)
 	`, k.episodeConditions, k.eventKeyFilter, k.seriesWithoutEpisodesSQL, k.limitIdx, k.offsetIdx, k.totalsCTE, selection, k.pageWhere,
-		recentTVArrivalEventsSQL(k.arrivalRowsSQL)) + buildRecentTVResultQuery(k.totalColumn, k.fromClause)
+		recentTVArrivalEventsSQL(k.arrivalRowsSQL), recentTVCanonicalEpisodeIDSQL, recentTVMembershipJoinSQL) + buildRecentTVResultQuery(k.totalColumn, k.fromClause)
 }
 
 // recentTVSeriesWithoutEpisodesSQL selects series memberships that have no
@@ -1041,13 +1052,65 @@ func recentTVSeriesWithoutEpisodesSQL(seriesConditions, hasAvailableEpisodeSQL s
 		GROUP BY mi.content_id`
 }
 
+// recentTVAvailabilityFromSQL starts an availability-row scan over
+// episode_libraries that resolves each membership to its canonical episode and
+// metadata. Callers add WHERE conditions and aggregation on top.
+func recentTVAvailabilityFromSQL() string {
+	return "FROM episode_libraries el\n\t\t" + recentTVMembershipJoinSQL +
+		"\n\t\tJOIN episodes e ON e.content_id = " + recentTVCanonicalEpisodeIDSQL
+}
+
 // recentTVArrivalRowsSQL selects the narrow availability rows arrival events
-// are built from.
+// are built from. A membership row resolves to its canonical episode, so an
+// alias row contributes its membership and files to that episode instead of
+// arriving as a separate identity. Rows collapse to one per canonical episode
+// and folder with the earliest first_seen_at, so a canonical membership and its
+// alias membership cannot produce two arrivals for the same folder.
 func recentTVArrivalRowsSQL(episodeConditions string) string {
-	return `SELECT e.series_id, el.episode_id, el.first_seen_at
-		FROM episode_libraries el
-		JOIN episodes e ON e.content_id = el.episode_id
-		WHERE ` + episodeConditions
+	return `SELECT e.series_id,
+		       ` + recentTVCanonicalEpisodeIDSQL + ` AS episode_id,
+		       el.media_folder_id,
+		       MIN(el.first_seen_at) AS first_seen_at,
+		       e.season_number,
+		       e.episode_number,
+		       e.title AS episode_title
+		` + recentTVAvailabilityFromSQL() + `
+		WHERE ` + episodeConditions + `
+		GROUP BY e.series_id, ` + recentTVCanonicalEpisodeIDSQL + `, el.media_folder_id,
+		         e.season_number, e.episode_number, e.title`
+}
+
+// recentTVDedupedEpisodeRowsSQL materializes availability facts for the shows
+// on the current page. Canonical and alias memberships collapse per (canonical
+// episode, folder) with the earliest first_seen_at, so an alias membership
+// cannot add a second arrival for the same folder.
+func recentTVDedupedEpisodeRowsSQL(episodeConditions string) string {
+	canonical := recentTVCanonicalEpisodeIDSQL
+	return `SELECT e.series_id,
+		       ` + canonical + ` AS episode_id,
+		       el.media_folder_id,
+		       MIN(el.first_seen_at) AS first_seen_at,
+		       e.season_number,
+		       e.episode_number
+		` + recentTVAvailabilityFromSQL() + `
+		WHERE e.series_id IN (SELECT DISTINCT series_id FROM page_keys)
+		  AND ` + episodeConditions + `
+		GROUP BY e.series_id, ` + canonical + `, el.media_folder_id,
+		         e.season_number, e.episode_number`
+}
+
+// recentTVEpisodeEventAggregateSQL aggregates one arrival event's canonical
+// episodes for the plain List shape from the deduped availability rows, so an
+// episode belongs to at most one event per folder and an alias membership
+// neither adds to the count nor shifts the event's anchor.
+func recentTVEpisodeEventAggregateSQL() string {
+	return `SELECT MAX(der.first_seen_at) AS added_at,
+		       COUNT(DISTINCT der.episode_id) AS episode_count,
+		       (array_agg(der.episode_id ORDER BY der.first_seen_at DESC, der.season_number DESC, der.episode_number DESC, der.episode_id ASC))[1] AS episode_id,
+		       (array_agg(der.season_number ORDER BY der.first_seen_at DESC, der.season_number DESC, der.episode_number DESC, der.episode_id ASC))[1] AS anchor_season_number
+		FROM deduped_episode_rows der
+		WHERE der.series_id = pk.series_id
+		  AND der.first_seen_at BETWEEN pk.event_start AND pk.added_at`
 }
 
 // recentTVArrivalEventsSQL passes every column of rowsSQL through and adds
@@ -1087,6 +1150,15 @@ func recentTVEventIDSQL(eventStart string) string {
 // buildRecentTVResultQuery renders the common result projection after each
 // query shape has produced the same page columns.
 func buildRecentTVResultQuery(totalColumn, fromClause string) string {
+	playMembership := episodeLibraryMembershipSQL(
+		"e_play.content_id",
+		"el_play",
+		"el_play.media_folder_id = ANY($1)",
+	)
+	playFiles := CanonicalEpisodeFileExistsSQL(
+		"e_play.content_id",
+		"mf.media_folder_id = ANY($1) AND mf.missing_since IS NULL",
+	)
 	return fmt.Sprintf(`
 	SELECT page.target_id, page.target_type, page.added_at, page.series_id,
 	       COALESCE(page.single_episode_id, play_target.content_id) AS play_content_id, %[3]s AS event_id%[1]s
@@ -1101,23 +1173,15 @@ func buildRecentTVResultQuery(totalColumn, fromClause string) string {
 		WHERE page.target_type = 'series'
 		  AND e_play.series_id = page.series_id
 		  AND e_play.season_number = page.anchor_season_number
-		  AND EXISTS (
-			SELECT 1
-			FROM episode_libraries el_play
-			WHERE el_play.episode_id = e_play.content_id
-			  AND el_play.media_folder_id = ANY($1)
-			  AND EXISTS (
-				SELECT 1 FROM media_files mf_play
-				WHERE mf_play.episode_id = el_play.episode_id
-				  AND mf_play.media_folder_id = el_play.media_folder_id
-				  AND mf_play.missing_since IS NULL
-			  )
-		  )
+		  AND %[4]s
+		  AND %[5]s
+		  AND %[6]s
 		ORDER BY e_play.episode_number ASC, e_play.content_id ASC
 		LIMIT 1
 	) play_target ON true
 	ORDER BY page.added_at DESC, page.target_type ASC, page.target_id ASC, page.event_start ASC NULLS FIRST
-	`, totalColumn, fromClause, recentTVEventIDSQL("page.event_start"))
+	`, totalColumn, fromClause, recentTVEventIDSQL("page.event_start"),
+		EpisodeAliasExclusionSQL("e_play.content_id"), playMembership, playFiles)
 }
 
 // UseSeriesPoster puts the series poster on the card of a single-episode

@@ -14,7 +14,9 @@ import (
 // anchor avoids reading the rest of a long-running series entirely.
 func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, args []any, fileConditions, keysByOrd []string, progress string) (map[string]PlayableTarget, error) {
 	fileSQL := strings.Join(fileConditions, " AND ")
-	availableSQL := fmt.Sprintf(`EXISTS (SELECT 1 FROM media_files mf WHERE mf.episode_id = episode.content_id AND %s)`, fileSQL)
+	excludeAliases := episodeAliasExclusionPredicateFor("episode")
+	episodeFileSQL := episodeServingFileExistsSQL("episode.content_id", "%[1]s")
+	availableSQL := episodeServingFileExistsSQL("episode.content_id", fileSQL)
 	// An episode whose ID carries its series' prefix finds a completed row in
 	// completed_progress. Any other episode, such as one of a local series,
 	// keeps the single-row lookup. CASE tests completion before the file
@@ -98,9 +100,10 @@ func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, arg
 			FROM target_scopes scope
 			JOIN episodes episode ON episode.series_id = scope.series_id
 			  AND (scope.season_number IS NULL OR episode.season_number = scope.season_number)
+			  AND `+excludeAliases+`
 			JOIN %[2]s progress ON progress.media_item_id = episode.content_id
 			WHERE progress.position_seconds > 0 AND NOT progress.completed
-			  AND EXISTS (SELECT 1 FROM media_files mf WHERE mf.episode_id = episode.content_id AND %[1]s)
+			  AND `+episodeFileSQL+`
 			ORDER BY scope.ord, progress.updated_at DESC,
 			  CASE WHEN episode.season_number = 0 THEN 1 ELSE 0 END,
 			  episode.season_number, episode.episode_number, episode.content_id
@@ -112,15 +115,14 @@ func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, arg
 				CASE WHEN requested.media_type = 'movie' AND EXISTS (
 					SELECT 1 FROM media_files mf WHERE mf.content_id = requested.content_id AND %[1]s
 				) THEN requested.content_id
-				WHEN requested.media_type = 'episode' AND (EXISTS (
-					SELECT 1 FROM media_files mf WHERE mf.episode_id = requested.content_id AND %[1]s
-				) OR `+SpanningEpisodeFileExistsSQL("requested.content_id", "%[1]s")+`) THEN requested.content_id END,
+				WHEN requested.media_type = 'episode' AND `+episodeServingFileExistsSQL("requested.content_id", "%[1]s")+` THEN requested.content_id END,
 				(SELECT episode.content_id
 				 FROM `+cardScopesSQL+` scope
 				 JOIN episodes episode ON episode.series_id = scope.series_id
 				   AND (scope.season_number IS NULL OR episode.season_number = scope.season_number)
 				 WHERE episode.content_id = requested.preferred_content_id
-				   AND EXISTS (SELECT 1 FROM media_files mf WHERE mf.episode_id = episode.content_id AND %[1]s)
+				   AND `+excludeAliases+`
+				   AND `+episodeFileSQL+`
 				 LIMIT 1),
 				(SELECT resumable.content_id FROM resumable WHERE resumable.ord = requested.ord),
 				%[3]s,
@@ -188,6 +190,7 @@ func firstPlayableEpisodeSQL(episodeSQL string) string {
 				WHERE episode.series_id = scope.series_id
 				  AND episode.season_number BETWEEN COALESCE(scope.season_number, -2147483648)
 				    AND COALESCE(scope.season_number, 2147483647)
+				  AND `+episodeAliasExclusionPredicateFor("episode")+`
 				  AND %s
 				  AND %s
 				ORDER BY episode.season_number, episode.episode_number, episode.content_id

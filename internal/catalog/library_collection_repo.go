@@ -155,9 +155,8 @@ const libraryCollectionScopedItemCount = `COALESCE(COUNT(DISTINCT lci.media_item
 // scope_lcl). The member count and library IDs are per-collection subqueries,
 // not joins plus GROUP BY: joining items and libraries multiplied every
 // collection into items x libraries rows before aggregating them back.
-const libraryCollectionColumns = libraryCollectionColumnsToCount + `(SELECT COUNT(*) FROM library_collection_items lci
-	           WHERE lci.collection_id = lc.id
-	             AND EXISTS (SELECT 1 FROM media_item_libraries in_library WHERE in_library.content_id = lci.media_item_id))` + libraryCollectionColumnsFromCount
+const libraryCollectionColumns = libraryCollectionColumnsToCount + `(SELECT ` + libraryCollectionScopedItemCount + ` FROM library_collection_items lci
+	           WHERE lci.collection_id = lc.id)` + libraryCollectionColumnsFromCount
 
 // A listing counts the members of all its collections at once (see ListAll),
 // so the columns come in two parts around the member count.

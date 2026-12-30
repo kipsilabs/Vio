@@ -209,6 +209,9 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 		}
 	}
 
+	fileSQL := strings.Join(fileConditions, " AND ")
+	leafFileSQL := episodeServingFileExistsSQL("requested.content_id", fileSQL)
+	candidateFileSQL := canonicalEpisodeFileExistsSQL("candidate.content_id", fileSQL)
 	query := fmt.Sprintf(`
 		WITH requested AS (
 			SELECT content_id, media_type, series_id, season_number, preferred_content_id, ord
@@ -232,16 +235,11 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 					SELECT 1
 					FROM media_files mf
 					WHERE mf.content_id = requested.content_id
-					  AND %s
+					  AND %[1]s
 				)
 			  ) OR (
 				requested.media_type = 'episode'
-				AND (EXISTS (
-					SELECT 1
-					FROM media_files mf
-					WHERE mf.episode_id = requested.content_id
-					  AND %s
-				) OR `+SpanningEpisodeFileExistsSQL("requested.content_id", "%s")+`)
+				AND %[2]s
 			  )
 		),
 		candidate_episodes AS (
@@ -250,6 +248,7 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 			JOIN episodes episode
 			  ON requested.media_type = 'series'
 			 AND episode.series_id = requested.content_id
+			WHERE `+episodeAliasExclusionPredicateFor("episode")+`
 			UNION ALL
 			SELECT requested.ord, episode.content_id, episode.season_number, episode.episode_number
 			FROM requested
@@ -259,6 +258,7 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 			 AND requested.season_number >= 0
 			 AND episode.series_id = requested.series_id
 			 AND episode.season_number = requested.season_number
+			WHERE `+episodeAliasExclusionPredicateFor("episode")+`
 			UNION ALL
 			SELECT requested.ord, episode.content_id, episode.season_number, episode.episode_number
 			FROM requested
@@ -274,6 +274,7 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 			JOIN episodes episode
 			  ON episode.series_id = season.series_id
 			 AND episode.season_number = season.season_number
+			WHERE `+episodeAliasExclusionPredicateFor("episode")+`
 		),
 		available_candidates AS (
 			SELECT requested.ord,
@@ -283,12 +284,7 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 			       candidate.episode_number
 			FROM requested
 			JOIN candidate_episodes candidate ON candidate.ord = requested.ord
-			WHERE EXISTS (
-				SELECT 1
-				FROM media_files mf
-				WHERE mf.episode_id = candidate.content_id
-				  AND %s
-			  )
+			WHERE %[3]s
 		),
 		hint_targets AS (
 			-- A card's anchor hint is honored only when it is one of that
@@ -322,7 +318,7 @@ func (r *PlayableTargetResolver) ResolveTargets(ctx context.Context, q PlayableT
 		         season_number,
 		         episode_number,
 		         play_content_id
-	`, strings.Join(fileConditions, " AND "), strings.Join(fileConditions, " AND "), strings.Join(fileConditions, " AND "), strings.Join(fileConditions, " AND "))
+	`, fileSQL, leafFileSQL, candidateFileSQL)
 
 	candidates := make(map[string][]string, len(ids))
 	hints := make(map[string]string, len(ids))
