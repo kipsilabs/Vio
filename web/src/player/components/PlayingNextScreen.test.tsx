@@ -212,7 +212,7 @@ describe("PlayingNextScreen next-episode start", () => {
     renderScreen({ onPlayNow });
     expect(screen.getByText("48m")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Play Now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play Next Up" }));
     fireEvent.keyDown(document, { key: "Enter" });
 
     expect(onPlayNow.mock.calls).toEqual([["viewer"], ["viewer"]]);
