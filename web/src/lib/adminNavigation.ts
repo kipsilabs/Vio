@@ -583,6 +583,7 @@ export const ADMIN_NAV_SECTIONS: AdminNavSection[] = [
       navPage(PAGES.sections, "web.admin.shell.nav.item.homeSections"),
       navPage(PAGES.subtitleFiles),
       settingsPage("library", SETTINGS),
+      settingsPage("streaming", SETTINGS),
     ]),
     navTopic("autoscan", "web.admin.shell.nav.topic.autoscan", Radar, [
       navPage(PAGES.autoscanActivity),

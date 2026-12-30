@@ -8,6 +8,7 @@ export const ADMIN_SETTINGS_IMPORTS: Record<string, AdminSettingsPageImport> = {
   security: () => import("./SecurityAccessSettings"),
   "sign-in": () => import("./SignInSettings"),
   library: () => import("./LibraryMetadataSettings"),
+  streaming: () => import("./StreamingSettings"),
   autoscan: () => import("./AutoscanSettings"),
   playback: () => import("./PlaybackSettings"),
   downloads: () => import("./DownloadsSettings"),

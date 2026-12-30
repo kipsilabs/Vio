@@ -50,6 +50,7 @@ export function fakeSettingsServer(
           api_version: SETTINGS_API_VERSION,
           manifest_revision: manifestRevision,
           contract_etag: "etag",
+          supports_batched_effective: true,
         });
       }
       if (operation === "GET /api/v2/settings/values/effective") {
