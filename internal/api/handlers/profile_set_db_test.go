@@ -71,16 +71,6 @@ func (f *profileSetDBFixture) apply(t *testing.T, set json.RawMessage) (ProfileS
 	return f.handler.ApplyProfileSet(t.Context(), ProfileSetCommand{UserID: f.userID, Set: set, PersonKeyID: f.keyID})
 }
 
-// createOK creates a profile through the limit fixture's HTTP create and
-// fails if it was refused.
-func (f *profileSetDBFixture) createOK(name string) error {
-	code, body := f.create(name)
-	if code != http.StatusCreated {
-		return fmt.Errorf("create %s: %d: %s", name, code, body)
-	}
-	return nil
-}
-
 func (f *profileSetDBFixture) mustApply(t *testing.T, set json.RawMessage) ProfileSetResult {
 	t.Helper()
 	res, err := f.apply(t, set)
@@ -281,7 +271,7 @@ func TestProfileSetPairsKeepHistoryDB(t *testing.T) {
 	f := newProfileSetDBFixture(t, 5)
 	ctx := t.Context()
 	for _, name := range []string{"Sam", "Guest"} {
-		if err := f.createOK(name); err != nil {
+		if err := f.create(name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -398,7 +388,7 @@ func TestProfileSetRemovalDeletesLikeProfileDeleteDB(t *testing.T) {
 	ctx := t.Context()
 	jellyfin, devices, dropped := &recordingPurger{}, &recordingPurger{}, &recordingPurger{}
 	f.handler.JellyfinSessionPurger, f.handler.DeviceLibraryPurger, f.handler.DroppedSeriesPurger = jellyfin, devices, dropped
-	if err := f.createOK("Local"); err != nil {
+	if err := f.create("Local"); err != nil {
 		t.Fatal(err)
 	}
 	main, gone := newSetItem("Parent"), newSetItem("Gone")
