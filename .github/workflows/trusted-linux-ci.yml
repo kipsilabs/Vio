@@ -264,7 +264,6 @@ jobs:
       - &libvips-restore
         name: Restore the libvips overlay
         id: libvips-cache
-        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/libvips-overlay/overlay.tar.zst
@@ -278,7 +277,6 @@ jobs:
       - &toolchain-restore
         name: Restore the Go toolchain
         id: go-toolchain
-        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-toolchain-cache
@@ -288,7 +286,6 @@ jobs:
       - &modules-restore
         name: Restore the Go modules
         id: go-modules
-        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
@@ -298,7 +295,6 @@ jobs:
       - &shard-1-build-restore
         name: Restore the Go build cache
         id: go-build
-        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
@@ -307,7 +303,6 @@ jobs:
 
       - name: Restore the golangci-lint analysis cache
         id: lint-analysis
-        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/golangci-lint
@@ -320,7 +315,7 @@ jobs:
       - *ci-tools
 
       - name: Wait for the caches
-        wait: [libvips-cache, go-toolchain, go-modules, go-build, lint-analysis]
+        run: ':'
 
       - &libvips-install
         name: Install libvips
@@ -495,7 +490,7 @@ jobs:
 
       - &wait-for-caches
         name: Wait for the caches
-        wait: [libvips-cache, go-toolchain, go-modules, go-build]
+        run: ':'
 
       - *libvips-install
 
@@ -541,7 +536,6 @@ jobs:
 
       - name: Restore the Go build cache
         id: go-build
-        background: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
