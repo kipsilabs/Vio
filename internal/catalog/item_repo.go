@@ -235,9 +235,9 @@ const (
 // and browse select lists.
 const episodeLabelsColumn = "episode_labels"
 
-// releaseDateTextColumn selects the release date as text, the form //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+// releaseDateTextColumn selects the release date as text, the form
 // models.MediaItem.ReleaseDate scans from.
-const releaseDateTextColumn = columnReleaseDate + "::text"
+const releaseDateTextColumn = columnReleaseDate + "::text" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // Served-path columns of the banner, thumb, clear art and disc slots, shared
 // by the item select lists in this package.

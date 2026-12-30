@@ -15,7 +15,9 @@ import (
 // the least non-null value, and a route sets the row's route only when it has
 // none. A second, different route marks a conflict instead of replacing the
 // first. Every right-hand side reads the row as it was before the update.
-const recordPlanOutcomeSQL = ` //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+//
+//nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+const recordPlanOutcomeSQL = `
 INSERT INTO playback_plan_outcomes AS p (
 	session_id, plan_id, user_id, play_method, adaptation_reasons, device_model,
 	first_frame, failed, failure_classification,

@@ -64,7 +64,7 @@ func (tx *preferenceSettingsTx) ListProfileNames(_ context.Context) ([]userstore
 	if err != nil {
 		return nil, fmt.Errorf("listing profile names: %w", err)
 	}
-	defer rows.Close() //nolint:errcheck
+	defer rows.Close() //nolint:errcheck // read-only query rows close without a meaningful error
 	var out []userstore.ProfileName
 	for rows.Next() {
 		var p userstore.ProfileName
