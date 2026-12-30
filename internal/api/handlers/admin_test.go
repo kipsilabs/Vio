@@ -47,9 +47,9 @@ func TestUpdateRequiresSessionRevocation(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "role change does not revoke session",
+			name: "promotion to admin revokes session",
 			in:   models.UpdateUserInput{Role: &role},
-			want: false,
+			want: true,
 		},
 		{
 			name: "role unchanged",
@@ -102,9 +102,9 @@ func TestUpdateRequiresSessionRevocation(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "role with policy changes does not revoke session",
+			name: "promotion to admin with policy changes revokes session",
 			in:   models.UpdateUserInput{Role: &role, Permissions: &permissions, AccessGroupID: models.SetValue(groupID)},
-			want: false,
+			want: true,
 		},
 		{
 			name: "access group change does not revoke session",
@@ -175,6 +175,7 @@ func TestUpdateRequiresSessionRevocation(t *testing.T) {
 	}{
 		{name: "password", in: models.UpdateUserInput{Password: &password}, want: true},
 		{name: "role", in: models.UpdateUserInput{Role: &sameRole}, want: false},
+		{name: "promotion", in: models.UpdateUserInput{Role: &role}, want: true},
 		{name: "enabled", in: models.UpdateUserInput{Enabled: &enabled}, want: true},
 		{name: "permissions", in: models.UpdateUserInput{Permissions: &permissions}, want: false},
 		{name: "max playback quality", in: models.UpdateUserInput{MaxPlaybackQuality: models.SetValue(maxPlaybackQuality)}, want: false},
