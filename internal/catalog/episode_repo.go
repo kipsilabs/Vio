@@ -1339,7 +1339,9 @@ func (r *EpisodeRepository) LastIDsBySeriesIDs(ctx context.Context, seriesIDs []
 		FROM unnest($1::text[]) AS s(series_id)
 		CROSS JOIN LATERAL (
 			SELECT episodes.content_id FROM episodes
-			WHERE episodes.series_id = s.series_id AND `+episodeAvailabilityPredicate+`
+			WHERE episodes.series_id = s.series_id
+			  AND `+episodeAliasExclusionPredicate+`
+			  AND `+episodeAvailabilityPredicate+`
 			ORDER BY episodes.season_number DESC, episodes.episode_number DESC
 			LIMIT 1
 		) AS last`, seriesIDs)
@@ -1355,7 +1357,7 @@ func (r *EpisodeRepository) listIDsByParent(ctx context.Context, parentColumn st
 	// Completion is order-independent; preserve the same availability rule
 	// as ListBySeriesIDs and ListBySeasonIDs, including missing-file rows.
 	query := fmt.Sprintf(`SELECT content_id, %s FROM episodes
-		WHERE %s = ANY($1) AND %s`, parentColumn, parentColumn, episodeAvailabilityPredicate)
+		WHERE %s = ANY($1) AND %s AND %s`, parentColumn, parentColumn, episodeAliasExclusionPredicate, episodeAvailabilityPredicate)
 	return r.queryIDsByParent(ctx, parentColumn, query, parentIDs)
 }
 

@@ -4468,6 +4468,7 @@ func (f *Fetcher) fetchReturningShows(ctx context.Context, s ResolvedSection, li
 				JOIN episodes e ON e.series_id = ea.series_id
 				 AND e.season_number = ea.season_number
 				 AND e.episode_number = ea.episode_number
+				 AND `+catalog.EpisodeAliasExclusionSQL("e.content_id")+`
 				WHERE ea.series_id = mi.content_id
 				  AND ea.season_number > GREATEST(w.max_season, 0)%s
 				GROUP BY ea.season_number
@@ -4477,16 +4478,16 @@ func (f *Fetcher) fetchReturningShows(ctx context.Context, s ResolvedSection, li
 			WHERE EXISTS (
 				SELECT 1
 				FROM episodes ne
-				JOIN media_files mf ON mf.episode_id = ne.content_id
 				WHERE ne.series_id = mi.content_id
 				  AND ne.season_number = s.season_number
-				  AND mf.missing_since IS NULL%s
+				  AND `+catalog.EpisodeAliasExclusionSQL("ne.content_id")+`
+				  AND `+catalog.CanonicalEpisodeFileExistsSQL("ne.content_id", "mf.missing_since IS NULL"+fileScopeCond)+`
 			)
 		) new_season
 		WHERE %s
 		ORDER BY new_season.arrived_at DESC, mi.content_id ASC
 		LIMIT $%d`,
-		itemColumns("mi"), fromClause, arrivalScopeCond, fileScopeCond, strings.Join(conditions, " AND "), argIdx,
+		itemColumns("mi"), fromClause, arrivalScopeCond, strings.Join(conditions, " AND "), argIdx,
 	)
 	args = append(args, limit)
 

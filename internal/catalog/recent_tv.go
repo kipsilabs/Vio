@@ -809,7 +809,7 @@ func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
 		return strings.Join(append([]string{
 			"el.media_folder_id = ANY($1)",
 			CanonicalEpisodeFileExistsSQL(recentTVCanonicalEpisodeIDSQL,
-				"mf_event.media_folder_id = el.media_folder_id AND mf_event.missing_since IS NULL"+fileCondition),
+				"mf.media_folder_id = el.media_folder_id AND mf.missing_since IS NULL"+fileCondition),
 		}, episodeRowScope...), " AND ")
 	}
 	eventConditions := []string{}
@@ -856,7 +856,7 @@ func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
 	}
 	// A viewer with a quality ceiling sees only arrivals they can play: an
 	// episode whose files all exceed it has not arrived for them yet.
-	if ceiling := MediaFileQualityCeilingSQL("mf_event", q.Access.MaxPlaybackQuality); ceiling != "" {
+	if ceiling := MediaFileQualityCeilingSQL("mf", q.Access.MaxPlaybackQuality); ceiling != "" {
 		c.seriesHasEpisodeRows = recentTVSeriesEpisodeRowsProbe(c.episodeRows)
 		c.episodeRows = episodeRows("\n\t\t\t  AND " + ceiling)
 	}
