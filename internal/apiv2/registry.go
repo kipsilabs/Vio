@@ -511,7 +511,10 @@ func checkOperation(op Operation) error {
 	if op.Permission != "" && !knownPermissions[op.Permission] {
 		return fmt.Errorf("permission %q is not a policy permission; a name the policy engine does not know decides nothing", op.Permission)
 	}
-	if op.Permission == policy.PermissionMetadataCuration && !declaresPathParam(op.Path, "id") {
+	if op.LibraryScoped && op.Permission != policy.PermissionMetadataCuration {
+		return fmt.Errorf("library scope is only defined for permission %s", policy.PermissionMetadataCuration)
+	}
+	if op.Permission == policy.PermissionMetadataCuration && !op.LibraryScoped && !declaresPathParam(op.Path, "id") {
 		return fmt.Errorf("permission %s is item scoped and its gate reads the {id} path parameter, "+
 			"but path %q declares none", policy.PermissionMetadataCuration, op.Path)
 	}
