@@ -1019,6 +1019,7 @@ var mutationWithoutLegacyRow = map[string]string{
 	"resetRequestDiscoverLayout":               "V2-only return to the default Discover layout, guarded by If-Match on the stored layout's revision; a replay after success answers 412.",
 	"previewRequestDiscoverRow":                "V2-only read-only Discover row preview (POST for the row body). It reads TMDB or the list and writes nothing, so a replay returns the same page.",
 	"queryCatalogLetters":                      "V2-only read-only letter index for an alphabetical jump bar (POST for the rule-group body, like queryCatalogItems). It counts titles and writes nothing, so a replay returns the same answer.",
+	"queryAdminUserProfileCatalogItems":        "V2-only read-only catalog query for another account's profile (POST for the query body, like queryCatalogItems). It writes nothing, so a replay returns the same answer.",
 	"followRequestMedia":                       "V2-only title follow (Requests acceptance AC1/AC5): v1 had no way to follow a title someone else requested. The follow row is keyed by title and profile, so a replay converges on the same follow.",
 	"unfollowRequestMedia":                     "V2-only title unfollow, the inverse of followRequestMedia. Deleting an absent follow is a no-op, so a replay converges on no follow.",
 	"removeFailedRequest":                      "V2-only removal of the requester's own failed request (issue #3427): v1 cancel refuses failed requests. A replay finds the row gone and answers 404, so it is non-retryable.",

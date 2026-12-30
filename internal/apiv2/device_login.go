@@ -423,6 +423,13 @@ func (reg *Registry) getDeviceLogin(ctx context.Context, in *GetDeviceLoginInput
 	}
 	input := auth.DeviceLoginLookupInput{BrowserCode: in.Token, UserCode: in.Code, MarkOpened: true}
 	claims := claimsFrom(ctx)
+	// The operation is public, so the origin gate does not run: a session
+	// another app's key opened is refused here. It may neither approve nor
+	// deny a device sign-in, and with its session attached it would look up
+	// the account's Quick Connect codes and mark requests opened.
+	if grantedAppSession(claims) {
+		return nil, NewProblem(TypePermissionDenied, handlers.SessionNotAllowedDetail)
+	}
 	if claims.IsOwnLoginSession() {
 		input.AccountID = claims.UserID
 	}

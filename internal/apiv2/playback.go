@@ -458,6 +458,11 @@ func registerPlayback(reg *Registry) {
 			return nil, playbackProblem(err)
 		}
 		body := PlaybackCapabilities{InstallationID: ID(view.InstallationID), Capability: Capability{State: view.State, Allowed: new(view.Allowed)}, ProtocolVersions: append([]int{}, view.ProtocolVersions...), Features: append([]string{}, view.Features...), Deliveries: append([]playback.DeliveryV3{}, view.Deliveries...)}
+		if view.Allowed && reg.deps.PlaybackRemote != nil {
+			if _, p := reg.remoteViewer(ctx); p == nil {
+				body.Features = append(body.Features, "remote_devices_v1", "remote_sample_time_v1", "playback_move_v1", "playback_group_v1", "playback_launch_v1")
+			}
+		}
 		if svc := reg.deps.CatalogVersionsCheck; svc != nil {
 			body.VersionChecks = true
 			_, body.VersionPreprobe = svc.(catalogVersionsInventory)

@@ -81,6 +81,7 @@ func (f *fakeLibraryAdmin) CreateLibrary(_ context.Context, req handlers.Library
 	if req.RealtimeMonitoring != nil {
 		v.RealtimeMonitoring = *req.RealtimeMonitoring
 	}
+	v.DialogueProcessingEnabled = req.DialogueProcessingEnabled
 	return v, nil
 }
 
@@ -96,6 +97,9 @@ func (f *fakeLibraryAdmin) UpdateLibrary(_ context.Context, id, userID int, req 
 			}
 			if req.RealtimeMonitoring != nil {
 				v.RealtimeMonitoring = *req.RealtimeMonitoring
+			}
+			if req.DialogueProcessingEnabled != nil {
+				v.DialogueProcessingEnabled = *req.DialogueProcessingEnabled
 			}
 			return v, nil
 		}

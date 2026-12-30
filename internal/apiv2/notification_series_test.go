@@ -45,13 +45,14 @@ func notificationSeriesIDs(items []NotificationSeries) []string {
 	return ids
 }
 
-func TestNotificationSeriesSearchAndReasonFilter(t *testing.T) {
+func TestNotificationSeriesSearchAndStatusFilter(t *testing.T) {
 	h, _ := notificationSeriesHandler(t)
 	for query, want := range map[string][]string{
-		"?q=BEAR":                       {"series:bear"},
-		"?q=+horses+":                   {"series:slow-horses"},
-		"?reason=next_up&status=active": {"series:andor"},
-		"?q=zzz":                        {},
+		"?q=BEAR":        {"series:bear"},
+		"?q=+horses+":    {"series:slow-horses"},
+		"?status=active": {"series:andor"},
+		"?status=muted":  {"series:wire"},
+		"?q=zzz":         {},
 	} {
 		if got := notificationSeriesIDs(getNotificationSeries(t, h, query).Items); !slices.Equal(got, want) {
 			t.Errorf("%s = %v, want %v", query, got, want)
@@ -90,7 +91,7 @@ func TestNotificationSeriesSorts(t *testing.T) {
 		}
 	}
 	first := getNotificationSeries(t, h, "?limit=1&sort=-year")
-	for _, changed := range []string{"&sort=year", "&sort=-year&q=a", "&sort=-year&reason=next_up"} {
+	for _, changed := range []string{"&sort=year", "&sort=-year&q=a", "&sort=-year&status=muted"} {
 		requireProblem(t, do(t, h, http.MethodGet, Prefix+"/notifications/series?limit=1"+changed+"&cursor="+url.QueryEscape(first.Page.NextCursor), "", profileOwner()), TypeInvalidCursor)
 	}
 }

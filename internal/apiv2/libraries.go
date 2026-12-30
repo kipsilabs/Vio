@@ -1104,18 +1104,19 @@ func (reg *Registry) createLibrary(ctx context.Context, in *LibraryCreateInput) 
 		return nil, p
 	}
 	view, err := svc.CreateLibrary(ctx, handlers.LibraryCreateRequest{
-		Paths:                    in.Body.Paths,
-		Type:                     in.Body.Type,
-		Name:                     in.Body.Name,
-		MetadataLanguage:         in.Body.MetadataLanguage,
-		ChapterThumbnailsEnabled: in.Body.ChapterThumbnailsEnabled,
-		IntroDetectionEnabled:    in.Body.IntroDetectionEnabled,
-		TrailerKinds:             in.Body.TrailerKinds,
-		RealtimeMonitoring:       in.Body.RealtimeMonitoring,
-		TrickplayEnabled:         in.Body.TrickplayEnabled,
-		BoxSetsEnabled:           in.Body.BoxSetsEnabled,
-		BoxSetMinMovies:          in.Body.BoxSetMinMovies,
-		BoxSetsInSearch:          in.Body.BoxSetsInSearch,
+		Paths:                     in.Body.Paths,
+		Type:                      in.Body.Type,
+		Name:                      in.Body.Name,
+		MetadataLanguage:          in.Body.MetadataLanguage,
+		ChapterThumbnailsEnabled:  in.Body.ChapterThumbnailsEnabled,
+		IntroDetectionEnabled:     in.Body.IntroDetectionEnabled,
+		DialogueProcessingEnabled: in.Body.DialogueProcessingEnabled,
+		TrailerKinds:              in.Body.TrailerKinds,
+		RealtimeMonitoring:        in.Body.RealtimeMonitoring,
+		TrickplayEnabled:          in.Body.TrickplayEnabled,
+		BoxSetsEnabled:            in.Body.BoxSetsEnabled,
+		BoxSetMinMovies:           in.Body.BoxSetMinMovies,
+		BoxSetsInSearch:           in.Body.BoxSetsInSearch,
 	})
 	if err != nil {
 		return nil, libraryProblem(err)
@@ -1141,20 +1142,21 @@ func (reg *Registry) updateLibrary(ctx context.Context, in *LibraryUpdateInput) 
 		return nil, p
 	}
 	view, err := svc.UpdateLibrary(ctx, id, userID, handlers.LibraryUpdateRequest{
-		Paths:                    in.Body.Paths,
-		Type:                     in.Body.Type,
-		Name:                     in.Body.Name,
-		Enabled:                  in.Body.Enabled,
-		MetadataLanguage:         in.Body.MetadataLanguage,
-		AutoTranslateMetadata:    in.Body.AutoTranslateMetadata,
-		ChapterThumbnailsEnabled: in.Body.ChapterThumbnailsEnabled,
-		IntroDetectionEnabled:    in.Body.IntroDetectionEnabled,
-		TrailerKinds:             in.Body.TrailerKinds,
-		RealtimeMonitoring:       in.Body.RealtimeMonitoring,
-		TrickplayEnabled:         in.Body.TrickplayEnabled,
-		BoxSetsEnabled:           in.Body.BoxSetsEnabled,
-		BoxSetMinMovies:          in.Body.BoxSetMinMovies,
-		BoxSetsInSearch:          in.Body.BoxSetsInSearch,
+		Paths:                     in.Body.Paths,
+		Type:                      in.Body.Type,
+		Name:                      in.Body.Name,
+		Enabled:                   in.Body.Enabled,
+		MetadataLanguage:          in.Body.MetadataLanguage,
+		AutoTranslateMetadata:     in.Body.AutoTranslateMetadata,
+		ChapterThumbnailsEnabled:  in.Body.ChapterThumbnailsEnabled,
+		IntroDetectionEnabled:     in.Body.IntroDetectionEnabled,
+		DialogueProcessingEnabled: in.Body.DialogueProcessingEnabled,
+		TrailerKinds:              in.Body.TrailerKinds,
+		RealtimeMonitoring:        in.Body.RealtimeMonitoring,
+		TrickplayEnabled:          in.Body.TrickplayEnabled,
+		BoxSetsEnabled:            in.Body.BoxSetsEnabled,
+		BoxSetMinMovies:           in.Body.BoxSetMinMovies,
+		BoxSetsInSearch:           in.Body.BoxSetsInSearch,
 	})
 	if err != nil {
 		return nil, libraryProblem(err)
