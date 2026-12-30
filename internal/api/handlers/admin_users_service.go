@@ -17,7 +17,9 @@ import (
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/cache"
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/profileavatar"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -298,30 +300,56 @@ func (h *AdminHandler) DeleteAdminAccount(ctx context.Context, id int, revision,
 	if err != nil {
 		return err
 	}
-	_, err = repo.MutateAdminAccount(ctx, id, revision, nil, func(current *models.User, tx pgx.Tx) (bool, error) {
-		if revision != -1 {
-			_, actual, err := adminAccountTransactionGroup(ctx, tx, current)
-			if err != nil {
-				return false, err
+	var collections []string
+	// validator runs inside the delete's transaction, on the context that
+	// transaction runs under.
+	validator := func(ctx context.Context) func(*models.User, pgx.Tx) (bool, error) {
+		return func(current *models.User, tx pgx.Tx) (bool, error) {
+			if revision != -1 {
+				_, actual, err := adminAccountTransactionGroup(ctx, tx, current)
+				if err != nil {
+					return false, err
+				}
+				if actual != groupRevision {
+					return false, auth.ErrAdminUserRevision
+				}
 			}
-			if actual != groupRevision {
-				return false, auth.ErrAdminUserRevision
+			if err := auth.CheckOwnerDelete(actor, current); err != nil {
+				return false, ownerError(err)
 			}
+			if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, nil); err != nil {
+				return false, breakGlassError(err)
+			}
+			ids, err := h.deletedAccountCollections(ctx, tx, id)
+			collections = ids
+			return true, err
 		}
-		if err := auth.CheckOwnerDelete(actor, current); err != nil {
-			return false, ownerError(err)
+	}
+	if h.ProfileAvatars != nil && h.ProfileAvatars.AvatarUploadEnabled() {
+		inRepo, ok := h.userRepo.(interface {
+			MutateAdminAccountIn(context.Context, pglock.Session, int, int64, *models.UpdateUserInput, func(*models.User, pgx.Tx) (bool, error)) (auth.AdminUserSnapshot, error)
+		})
+		if !ok {
+			return apiError(501, "capability_unsupported", "Guarded account management is unavailable")
 		}
-		if err := auth.EnsureBreakGlassAfterAdminChange(ctx, tx, current, nil); err != nil {
-			return false, breakGlassError(err)
+		// The delete runs on the avatar lock's own connection, so no upload can
+		// land after the account is gone, and the account's avatar files go
+		// only when it commits.
+		err = h.ProfileAvatars.WithAccountDelete(ctx, id, func(ctx context.Context, session pglock.Session) error {
+			_, err := inRepo.MutateAdminAccountIn(ctx, session, id, revision, nil, validator(ctx))
+			return err
+		})
+		if errors.Is(err, profileavatar.ErrBusy) {
+			err = avatarBusyError(err)
 		}
-		return true, nil
-	})
+	} else {
+		_, err = repo.MutateAdminAccount(ctx, id, revision, nil, validator(ctx))
+	}
 	if err != nil {
 		return err
 	}
-	if h.OnUserSessionsRevoked != nil {
-		h.OnUserSessionsRevoked(ctx, id)
-	}
+	auth.RunSessionCleanup(ctx, id, h.OnUserSessionsRevoked)
+	removeDeletedCollectionArtwork(ctx, h.ArtworkStore, userCollectionImagePrefix, collections...)
 	h.sweepWatchlistTitles(ctx, id)
 	h.invalidateStats(ctx, cache.ChannelAdmin, cache.EventAdminStatsInvalidated, strconv.Itoa(id))
 	return nil
@@ -344,6 +372,12 @@ func breakGlassError(err error) error {
 	}
 	if errors.Is(err, auth.ErrSignInProviderRequired) {
 		return apiError(http.StatusConflict, "sign_in_provider_required", "Local password sign-in cannot be turned off while no sign-in provider can serve everyone")
+	}
+	if risk, ok := errors.AsType[*auth.AccountsAtRiskError](err); ok {
+		return apiError(http.StatusConflict, "last_sign_in_method", risk.Detail())
+	}
+	if errors.Is(err, auth.ErrKeysOnlyWayIn) {
+		return apiError(http.StatusConflict, "last_sign_in_method", "Local password sign-in is off, and this change would leave the account with Silo app keys as its only way to sign in. Give it a password or link a sign-in provider account for it first.")
 	}
 	return err
 }

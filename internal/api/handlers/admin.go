@@ -21,6 +21,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Silo-Server/silo-server/internal/access"
@@ -47,6 +49,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/settingsmigrate"
 	subtitleai "github.com/Silo-Server/silo-server/internal/subtitles/ai"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
 // AdminMetadataRefresher can refresh metadata for individual items.
@@ -228,8 +231,12 @@ type AdminHandler struct {
 	OnLoginSessionEnded func(ctx context.Context, userID int)
 	// ProfileAvatars resolves the avatar on admin profile listings the way
 	// the profile endpoints do. Nil leaves uploaded avatars without a URL.
+	// It also runs an account delete under the avatar lock when avatar storage
+	// is configured, so no upload lands after the account is gone.
 	ProfileAvatars interface {
 		ResolveAvatar(ctx context.Context, ref string) (source, url string)
+		AvatarUploadEnabled() bool
+		WithAccountDelete(ctx context.Context, userID int, del func(context.Context, pglock.Session) error) error
 	}
 	// logLevelCounts caches the 24h error/warning tallies served on
 	// /admin/server/status. The dashboard polls that route every 15s, and the
@@ -1262,6 +1269,17 @@ func (h *AdminHandler) HandleDeleteUser(w http.ResponseWriter, r *http.Request) 
 	h.invalidateStats(r.Context(), cache.ChannelAdmin, cache.EventAdminStatsInvalidated, strconv.Itoa(id))
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deletedAccountCollections lists, in the delete's transaction, the personal
+// collections the account delete removes through the users foreign key. A
+// handler without an artwork store, or a test repository without a
+// transaction, has nothing to clean up.
+func (h *AdminHandler) deletedAccountCollections(ctx context.Context, tx pgx.Tx, userID int) ([]string, error) {
+	if h.ArtworkStore == nil || tx == nil {
+		return nil, nil
+	}
+	return pgstore.AccountCollectionIDs(ctx, tx, userID)
 }
 
 // sweepWatchlistTitles removes the watchlist titles a deleted account's

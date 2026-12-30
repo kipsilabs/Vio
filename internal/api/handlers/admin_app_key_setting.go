@@ -15,6 +15,9 @@ import (
 	"github.com/Silo-Server/silo-server/internal/demomode"
 )
 
+// codeConflict is the error code of a write to make again.
+const codeConflict = "conflict"
+
 // appKeySwitch is the app key switch in effect for settings values: the
 // auth.app_key_sign_in setting on and demo mode off (auth.AppKeySwitchOn).
 func appKeySwitch(values map[string]string) bool {

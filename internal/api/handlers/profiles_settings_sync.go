@@ -56,8 +56,8 @@ type profileSettingSync struct {
 // default. An explicit empty string keeps the contract default.
 func planCreateProfileSettingsSync(req ProfileCreateRequest) ([]profileSettingSync, error) {
 	return planProfileSettingsSync(
-		&req.Language, &req.SubtitleLanguage, &req.PreferredMetadataLanguage,
-		&req.SubtitleMode, req.ShowForcedSubtitles,
+		&req.Language, req.SubtitleLanguage, &req.PreferredMetadataLanguage,
+		req.SubtitleMode, req.ShowForcedSubtitles,
 		profileSkipFields{
 			autoSkipIntro:       &req.AutoSkipIntro,
 			autoSkipCredits:     &req.AutoSkipCredits,
