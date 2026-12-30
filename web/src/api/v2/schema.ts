@@ -17925,6 +17925,8 @@ export interface components {
       account_downloads: boolean;
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
+      /** @description Whether listAdminUserAppKeys, revokeAdminUserDeviceKey, revokeAdminUserPersonKey and denyAdminUserPendingKey are served. Read the app key capability (getAppKeyCapability) for whether keys sign in now */
+      app_keys: boolean;
       available: boolean;
       default_profile: boolean;
       exact_identity_filter: boolean;
@@ -47389,6 +47391,10 @@ export interface components {
        * @example true
        */
       supports_batched_effective: boolean;
+      /** @description Whether updateSettingValues (PUT /api/v2/settings/values/batch) is served to atomically write or clear up to 200 setting entries in one transaction */
+      supports_batched_writes?: boolean;
+      /** @description Whether this server supports server-defined custom card overlays listed by getOverlayConfig and profile overrides in ui.custom_card_overlays. Servers that predate them omit this; read an absent value as false */
+      supports_custom_overlays?: boolean;
       /**
        * @description Whether updateDevice can give a device a custom name, which listDevices returns as custom_name
        * @example true

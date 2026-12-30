@@ -2872,6 +2872,7 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 	)
 	var preconditionErr error
 	var committedSnapshot *AdminSettingsSnapshot
+	var sweptKeySessions *switchOffSweep
 	err = updateServerSettingsWithTx(ctx, h.SettingsRepo, tx,
 		func(stored map[string]string, tx pgx.Tx) (map[string]string, error) {
 			if guard != nil {
@@ -2902,6 +2903,16 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 			before := h.effectiveAdminSettings(stored)
 			after = h.effectiveAdminSettings(prospective)
 			if err := h.checkLocalLoginSetting(ctx, tx, before, after); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			swept, err := h.checkAppKeySetting(ctx, tx, actorUserID(ctx), before, after)
+			if err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			sweptKeySessions = swept
+			if err := h.checkPublicURLSetting(ctx, tx, before, after); err != nil {
 				preconditionErr = err
 				return nil, err
 			}
@@ -2989,6 +3000,7 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 		for _, restartKey := range restartKeys {
 			h.markServerRestartRequired("setting:" + restartKey)
 		}
+		h.afterSwitchOff(ctx, sweptKeySessions)
 	}
 	return updateSettingsResponse{
 		CommittedSnapshot:   committedSnapshot,
@@ -3278,6 +3290,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		validationCode   string
 	)
 	var preconditionErr error
+	var sweptKeySessions *switchOffSweep
 	err = updateServerSettingsInTransaction(ctx, h.SettingsRepo,
 		func(stored map[string]string, tx pgx.Tx) (map[string]string, error) {
 			if guard != nil {
@@ -3350,6 +3363,16 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 				preconditionErr = err
 				return nil, err
 			}
+			swept, err := h.checkAppKeySetting(ctx, tx, actorUserID(ctx), before, after)
+			if err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			sweptKeySessions = swept
+			if err := h.checkPublicURLSetting(ctx, tx, before, after); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
 			if err := h.checkBackupDestination(change, before, after); err != nil {
 				preconditionErr = err
 				return nil, err
@@ -3388,6 +3411,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 	if restartRequired {
 		h.markServerRestartRequired("setting:" + key)
 	}
+	h.afterSwitchOff(ctx, sweptKeySessions)
 	if sensitiveSettingKeys[key] {
 		return adminSettingResponse{Key: key, RestartRequired: restartRequired}, nil
 	}

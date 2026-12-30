@@ -269,12 +269,12 @@ type transferRepo struct {
 	from, to int
 }
 
-func (r *transferRepo) TransferOwnership(_ context.Context, fromID, toID int) error {
+func (r *transferRepo) TransferOwnership(_ context.Context, fromID, toID int) ([]string, error) {
 	if r.err != nil {
-		return r.err
+		return nil, r.err
 	}
 	r.from, r.to = fromID, toID
-	return nil
+	return nil, nil
 }
 
 func TestV1AdminUserHandlersProtectOwner(t *testing.T) {
