@@ -15,8 +15,8 @@ import (
 func (r *PlayableTargetResolver) resolvePostgresTargets(ctx context.Context, args []any, fileConditions, keysByOrd []string, progress string) (map[string]PlayableTarget, error) {
 	fileSQL := strings.Join(fileConditions, " AND ")
 	excludeAliases := episodeAliasExclusionPredicateFor("episode")
-	episodeFileSQL := episodeServingFileExistsSQL("episode.content_id", "%[1]s")
-	availableSQL := episodeServingFileExistsSQL("episode.content_id", fileSQL)
+	episodeFileSQL := canonicalEpisodeFileExistsSQL("episode.content_id", "%[1]s")
+	availableSQL := canonicalEpisodeFileExistsSQL("episode.content_id", fileSQL)
 	// An episode whose ID carries its series' prefix finds a completed row in
 	// completed_progress. Any other episode, such as one of a local series,
 	// keeps the single-row lookup. CASE tests completion before the file
