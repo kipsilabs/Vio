@@ -47,7 +47,11 @@ func registerAdminProfileAvatars(reg *Registry) {
 		if p != nil {
 			return nil, p
 		}
-		if _, err := reg.deps.Profiles.DeleteAvatar(ctx, id, in.ProfileID); err != nil {
+		if _, err := reg.deps.Profiles.DeleteAvatar(ctx, handlers.ProfileAvatarDeleteCommand{
+			UserID:       id,
+			ProfileID:    in.ProfileID,
+			AccountAdmin: true,
+		}); err != nil {
 			return nil, profileProblem(err)
 		}
 		return nil, nil

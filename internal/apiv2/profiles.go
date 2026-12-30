@@ -666,7 +666,12 @@ func (reg *Registry) deleteProfileAvatar(ctx context.Context, in *ProfileIDInput
 	if claims == nil {
 		return nil, NewProblem(TypeAuthenticationRequired, "Authentication is required.")
 	}
-	if _, err := reg.deps.Profiles.DeleteAvatar(ctx, claims.UserID, string(in.ID)); err != nil {
+	if _, err := reg.deps.Profiles.DeleteAvatar(ctx, handlers.ProfileAvatarDeleteCommand{
+		UserID:          claims.UserID,
+		ProfileID:       string(in.ID),
+		ActiveProfileID: profileFrom(ctx),
+		VerifyProfile:   verifyHouseholdProfile(ctx),
+	}); err != nil {
 		return nil, profileProblem(err)
 	}
 	return nil, nil

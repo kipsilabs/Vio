@@ -1503,15 +1503,22 @@ func newChiRouter(deps Dependencies) chi.Router {
 		}
 		// Private S3 preserves existing avatar keys and presigned delivery. Local
 		// avatars use the signed artwork endpoint. Never use public S3 here.
-		profileHandler.AvatarStore = handlers.NewProfileAvatarStore(deps.Blobs)
+		avatarStore := handlers.NewProfileAvatarStore(deps.Blobs)
+		avatarResolver := deps.ArtworkResolver
+		if direct, ok := avatarStore.(blobstore.DirectURLer); ok {
+			var grace time.Duration
+			if cfg := deps.CurrentConfig(); cfg != nil {
+				grace = cfg.S3.MetadataPresignExpiry
+			}
+			avatarResolver = artworkurl.NewDirectResolver(direct, grace)
+		}
 		profileHandler.Avatars = profileavatar.New(profileavatar.Config{
-			Store:     profileHandler.AvatarStore,
+			Store:     avatarStore,
 			DB:        deps.DB,
 			Users:     deps.UserStoreProvider,
-			Resolver:  deps.ArtworkResolver,
+			Resolver:  avatarResolver,
 			LegacyTTL: 15 * time.Minute,
 		})
-		profileHandler.AvatarResolver = deps.ArtworkResolver
 		profileHandler.ArtworkStore = deps.Blobs.Assets
 		profileHandler.IssueReportsPurger = issues.NewService(issues.NewStore(deps.DB), itemRepo, nil)
 		profileHandler.ProfileSetWaker = deps.ProfileEditsWaker

@@ -367,7 +367,8 @@ func (f *fakeProfiles) UploadAvatar(_ context.Context, up handlers.ProfileAvatar
 	return view, nil
 }
 
-func (f *fakeProfiles) DeleteAvatar(_ context.Context, _ int, profileID string) (handlers.ProfileView, error) {
+func (f *fakeProfiles) DeleteAvatar(_ context.Context, cmd handlers.ProfileAvatarDeleteCommand) (handlers.ProfileView, error) {
+	profileID := cmd.ProfileID
 	f.lastAvatarDelete = profileID
 	if f.err != nil {
 		return handlers.ProfileView{}, f.err
