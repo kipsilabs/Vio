@@ -47053,7 +47053,9 @@ export interface components {
       page?: components["schemas"]["PageInfo"];
     };
     SectionOverrideSet: {
-      /** @description The page's complete override set; replaces what was saved */
+      /** @description The id of every row the editor showed plus every profile-built row it deleted. A save that lists them keeps the saved override of every row it neither lists nor names. Absent: the save replaces the whole page. */
+      listed_ids?: string[];
+      /** @description The page's override set. Without listed_ids it is the complete set and replaces what was saved; with listed_ids it replaces only the saved overrides of the listed rows and of the rows it names, and every other saved override stays */
       overrides: components["schemas"]["SectionOverrideWrite"][];
     };
     SectionOverrideWrite: {
