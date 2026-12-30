@@ -479,10 +479,13 @@ func TestHandleItem_Episode_FetchesSeriesDetailForStableParentImageTags(t *testi
 
 	contentSvc := &countingContentService{
 		episodeDetail: &upstreamItemDetail{
-			ContentID: episodeContentID,
-			Type:      "episode",
-			Title:     "Test Episode",
-			SeriesID:  seriesContentID,
+			ContentID:         episodeContentID,
+			Type:              "episode",
+			Title:             "Test Episode",
+			SeriesID:          seriesContentID,
+			SeriesPosterURL:   "/img/series-1-poster.jpg",
+			SeriesBackdropURL: "/img/series-1-backdrop.jpg",
+			SeriesLogoPath:    "metadb://logo/series-1",
 		},
 		seriesDetail: &upstreamItemDetail{
 			ContentID:   seriesContentID,
@@ -521,8 +524,8 @@ func TestHandleItem_Episode_FetchesSeriesDetailForStableParentImageTags(t *testi
 	if rec.Code != 200 {
 		t.Fatalf("expected status 200; got %d, body=%s", rec.Code, rec.Body.String())
 	}
-	if contentSvc.getItemDetailCalls != 2 {
-		t.Errorf("expected episode and series GetItemDetail calls for stable parent image tags; got %d",
+	if contentSvc.getItemDetailCalls != 1 {
+		t.Errorf("expected one episode GetItemDetail call carrying parent image metadata; got %d",
 			contentSvc.getItemDetailCalls)
 	}
 	var item baseItemDTO

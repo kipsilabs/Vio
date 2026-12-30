@@ -856,7 +856,7 @@ func TestSearchHintImageTagResolvesThroughTagCache(t *testing.T) {
 			h := &ImagesHandler{
 				codec:     codec,
 				images:    cache,
-				itemRepo:  fakeImageItemRepo{item: &models.MediaItem{ContentID: contentID, PosterPath: "posters/movie-1.jpg"}},
+				itemRepo:  fakeImageItemRepo{item: &models.MediaItem{ContentID: contentID, PosterPath: tt.posterURL}},
 				imageTags: newImageTagSigner(cfg.Auth.JWTSecret),
 			}
 			req := httptest.NewRequest(http.MethodGet, "/Items/"+hint.ItemID+"/Images/Primary?tag="+hint.PrimaryImageTag, nil)

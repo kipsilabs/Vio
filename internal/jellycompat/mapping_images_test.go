@@ -33,10 +33,17 @@ func TestItemImageTagsUseStableCanonicalSeed(t *testing.T) {
 		t.Fatalf("image tag changed when only signed URL changed: %q vs %q", first.ImageTags["Primary"], second.ImageTags["Primary"])
 	}
 
+	// Tags follow the stored path, not UpdatedAt: list, detail and hint reads
+	// come from different projections and must agree on one image tag.
 	item.UpdatedAt = updatedAt.Add(time.Second)
 	third := m.itemFromList(item, false, nil, nil)
-	if third.ImageTags["Primary"] == first.ImageTags["Primary"] {
-		t.Fatalf("image tag did not change after UpdatedAt changed: %q", third.ImageTags["Primary"])
+	if third.ImageTags["Primary"] != first.ImageTags["Primary"] {
+		t.Fatalf("image tag changed when only UpdatedAt changed: %q vs %q", first.ImageTags["Primary"], third.ImageTags["Primary"])
+	}
+	item.PosterPath = "metadb://poster/movie-1/replaced"
+	fourth := m.itemFromList(item, false, nil, nil)
+	if fourth.ImageTags["Primary"] == first.ImageTags["Primary"] {
+		t.Fatalf("image tag did not change after poster path changed: %q", fourth.ImageTags["Primary"])
 	}
 }
 
