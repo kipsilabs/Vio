@@ -279,11 +279,6 @@
       "count": 2
     }
   },
-  "src/pages/SetupWizard.tsx": {
-    "formatjs/no-literal-string-in-jsx": {
-      "count": 3
-    }
-  },
   "src/pages/admin-settings/StreamingSettings.tsx": {
     "formatjs/no-literal-string-in-jsx": {
       "count": 64
