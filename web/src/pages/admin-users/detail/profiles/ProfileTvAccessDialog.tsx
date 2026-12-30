@@ -35,9 +35,12 @@ export function ProfileTvAccessDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (open || saving) return;
-        if (dirty) setConfirming(true);
-        else onClose();
+        if (open) return;
+        if (dirty) {
+          setConfirming(true);
+          return;
+        }
+        if (!saving) onClose();
       }}
     >
       <DialogContent
