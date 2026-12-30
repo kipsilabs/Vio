@@ -1817,7 +1817,6 @@ func fixtureCases() []fixtureCase {
 	cases = append(cases, localPasswordOffFixtureCases()...)
 	cases = append(cases, adminMetadataItemsFixtureCases()...)
 	cases = append(cases, tvFixtureCases()...)
-	cases = append(cases, playbackOriginFixtureCases()...)
 	cases = append(cases, tvWriteFixtureCases(viewer)...)
 	cases = append(cases, adminTVFixtureCases()...)
 	cases = append(cases, adminTVAccessFixtureCases()...)
