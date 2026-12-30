@@ -36,14 +36,14 @@ type WatchlistTitleService interface {
 	// FindWatchlistTitle answers the title holding the TMDB ID, current or
 	// former, or nil when no watchlist tracks it.
 	FindWatchlistTitle(ctx context.Context, mediaType string, tmdbID int) (*watchlist.Title, error)
+	// ObserveWatchlistTitle reads the shared title and this viewer's entry.
+	ObserveWatchlistTitle(ctx context.Context, viewer handlers.PersonalListViewer, mediaType string, tmdbID int) (*watchlist.Observation, error)
 	// AddWatchlistTitle puts the title on the library watchlist when the
 	// viewer may see the one library item that has it, else keeps it as an
 	// entry. A title already there keeps its added_at.
 	AddWatchlistTitle(ctx context.Context, viewer handlers.PersonalListViewer, snap watchlist.Snapshot) (handlers.WatchlistTitleAdded, error)
-	// RemoveWatchlistTitle takes the title holding the TMDB ID off the
-	// watchlist, entry and library item both, and answers the title (nil
-	// when no watchlist tracks the ID).
-	RemoveWatchlistTitle(ctx context.Context, viewer handlers.PersonalListViewer, mediaType string, tmdbID int) (*watchlist.Title, error)
+	// RemoveWatchlistTitle removes the observed entry and matching library item.
+	RemoveWatchlistTitle(ctx context.Context, viewer handlers.PersonalListViewer, mediaType string, tmdbID int, observed *watchlist.Observation) error
 	// WatchlistMembership answers which titles (by any TMDB ID they have
 	// held) and which library items are on the viewer's watchlist.
 	WatchlistMembership(ctx context.Context, viewer handlers.PersonalListViewer, keys []watchlist.TitleKey, itemIDs []string) (map[watchlist.TitleKey]bool, map[string]bool, error)
@@ -347,13 +347,14 @@ func (reg *Registry) deleteWatchlistTitle(ctx context.Context, in *WatchlistTitl
 	if p != nil {
 		return nil, p
 	}
-	known, err := reg.deps.WatchlistTitles.FindWatchlistTitle(ctx, in.MediaType, in.TMDBID)
+	observed, err := reg.deps.WatchlistTitles.ObserveWatchlistTitle(ctx, viewer, in.MediaType, in.TMDBID)
 	if err != nil {
 		return nil, serviceProblem(err)
 	}
 	snap := watchlist.Snapshot{MediaType: in.MediaType, TMDBID: in.TMDBID}
 	ids := []int{in.TMDBID}
-	if known != nil {
+	if observed != nil {
+		known := observed.Title
 		snap = known.Snapshot()
 		ids = append(ids, known.TMDBID)
 		ids = append(ids, known.FormerTMDBIDs...)
@@ -361,7 +362,7 @@ func (reg *Registry) deleteWatchlistTitle(ctx context.Context, in *WatchlistTitl
 	if err := reg.withdrawWatchlistRequests(ctx, rv, in.MediaType, ids); err != nil {
 		return nil, requestProblem(ctx, err)
 	}
-	if _, err := reg.deps.WatchlistTitles.RemoveWatchlistTitle(ctx, viewer, in.MediaType, in.TMDBID); err != nil {
+	if err := reg.deps.WatchlistTitles.RemoveWatchlistTitle(ctx, viewer, in.MediaType, in.TMDBID, observed); err != nil {
 		return nil, serviceProblem(err)
 	}
 	off, err := reg.deps.WatchlistTitles.WatchlistTitleOff(ctx, viewer, snap)

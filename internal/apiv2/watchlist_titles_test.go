@@ -70,12 +70,25 @@ func (f *fakeWatchlistTitles) AddWatchlistTitle(_ context.Context, viewer handle
 	return handlers.WatchlistTitleAdded{ItemID: f.itemID, AddedAt: fixedTime()}, nil
 }
 
-func (f *fakeWatchlistTitles) RemoveWatchlistTitle(_ context.Context, viewer handlers.PersonalListViewer, mediaType string, tmdbID int) (*watchlist.Title, error) {
+func (f *fakeWatchlistTitles) ObserveWatchlistTitle(_ context.Context, viewer handlers.PersonalListViewer, mediaType string, tmdbID int) (*watchlist.Observation, error) {
 	f.viewers = append(f.viewers, viewer)
 	key := watchlist.TitleKey{MediaType: mediaType, TMDBID: tmdbID}
-	f.removed = append(f.removed, key)
-	delete(f.onList, key)
-	return f.known[key], nil
+	if known := f.known[key]; known != nil {
+		return &watchlist.Observation{Title: *known}, nil
+	}
+	if f.onList[key] {
+		return &watchlist.Observation{Title: watchlist.Title{MediaType: mediaType, TMDBID: tmdbID}}, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeWatchlistTitles) RemoveWatchlistTitle(_ context.Context, viewer handlers.PersonalListViewer, mediaType string, tmdbID int, observed *watchlist.Observation) error {
+	key := watchlist.TitleKey{MediaType: mediaType, TMDBID: tmdbID}
+	if observed != nil {
+		f.removed = append(f.removed, watchlist.TitleKey{MediaType: observed.Title.MediaType, TMDBID: observed.Title.TMDBID})
+		delete(f.onList, key)
+	}
+	return nil
 }
 
 func (f *fakeWatchlistTitles) WatchlistTitleOff(_ context.Context, _ handlers.PersonalListViewer, snap watchlist.Snapshot) (bool, error) {
