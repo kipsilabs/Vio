@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Silo-Server/silo-server/internal/auth/passwordhash"
 	"github.com/Silo-Server/silo-server/internal/profileedits"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -617,6 +618,154 @@ func (s *PostgresUserStore) DeleteProfileAudited(ctx context.Context, id string,
 	return collectionIDs, nil
 }
 
+func (s *PostgresUserStore) VerifyPIN(ctx context.Context, profileID, pin string) (bool, error) {
+	var pinHash string
+	err := s.pool.QueryRow(ctx, "SELECT pin_hash FROM user_profiles WHERE user_id = $1 AND id = $2", s.userID, profileID).Scan(&pinHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("profile %s not found", profileID)
+	}
+	if err != nil {
+		return false, fmt.Errorf("querying PIN hash for profile %s: %w", profileID, err)
+	}
+	if pinHash == "" {
+		return false, fmt.Errorf("profile %s has no PIN set", profileID)
+	}
+	permit, err := passwordhash.AdmitAhead(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer permit.Release()
+	ok, err := permit.Matches([]byte(pinHash), []byte(pin))
+	if err != nil {
+		return false, fmt.Errorf("comparing PIN for profile %s: %w", profileID, err)
+	}
+	return ok, nil
+}
+
+// deleteProfileSectionOverrides takes a profile's entries out of the account's
+// section-override settings, which hold every profile's overrides for one
+// scope and library in one JSON value (see SaveSectionOverrides). A value left
+// with no entries is deleted, as ResetSectionOverrides does.
+func deleteProfileSectionOverrides(ctx context.Context, tx pgx.Tx, userID int, profileID string) error {
+	err := rewriteSectionOverrides(ctx, tx, userID, func(overrides []userstore.SectionOverride) ([]userstore.SectionOverride, bool) {
+		kept := slices.DeleteFunc(overrides, func(o userstore.SectionOverride) bool { return o.ProfileID == profileID })
+		return kept, len(kept) != len(overrides)
+	})
+	if err != nil {
+		return fmt.Errorf("profile %s: %w", profileID, err)
+	}
+	return nil
+}
+
+// rewriteSectionOverrides passes each of the account's section-override
+// settings through rewrite under lockSectionOverrides, and writes back the
+// ones it reports changed. A value left with no entries is deleted.
+func rewriteSectionOverrides(ctx context.Context, tx pgx.Tx, userID int, rewrite func([]userstore.SectionOverride) ([]userstore.SectionOverride, bool)) error {
+	if err := lockSectionOverrides(ctx, tx, userID); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT key, value FROM user_settings WHERE user_id = $1 AND key LIKE 'section\_overrides:%' FOR UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("reading section overrides: %w", err)
+	}
+	type setting struct{ key, value string }
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
+		var s setting
+		err := row.Scan(&s.key, &s.value)
+		return s, err
+	})
+	if err != nil {
+		return fmt.Errorf("reading section overrides: %w", err)
+	}
+	for _, st := range settings {
+		var overrides []userstore.SectionOverride
+		if err := json.Unmarshal([]byte(st.value), &overrides); err != nil {
+			return fmt.Errorf("decoding section overrides %s: %w", st.key, err)
+		}
+		next, changed := rewrite(overrides)
+		if !changed {
+			continue
+		}
+		if len(next) == 0 {
+			_, err = tx.Exec(ctx, `DELETE FROM user_settings WHERE user_id = $1 AND key = $2`, userID, st.key)
+		} else {
+			data, _ := json.Marshal(next)
+			_, err = tx.Exec(ctx, `UPDATE user_settings SET value = $3 WHERE user_id = $1 AND key = $2`, userID, st.key, string(data))
+		}
+		if err != nil {
+			return fmt.Errorf("writing section overrides %s: %w", st.key, err)
+		}
+	}
+	return nil
+}
+
+// RestoredProfile is a profile a backup restore creates: its name, avatar,
+// primary flag, PIN hash, and every access field, with allowed libraries
+// already mapped to this server's.
+type RestoredProfile struct {
+	// ID is the new profile's id; NewProfileID makes one, so blobs keyed by
+	// it can be written before the row.
+	ID                         string
+	Name                       string
+	Avatar                     string
+	IsPrimary                  bool
+	PINHash                    string
+	IsChild                    bool
+	MaxContentRating           string
+	MaxAdvisoryAge             int
+	RequireAdvisoryAge         bool
+	RequestsBlocked            bool
+	LibraryRestrictionsEnabled bool
+	AllowedLibraryIDs          []int
+	MaxPlaybackQuality         string
+}
+
+// NewProfileID returns an id for a new profile.
+func NewProfileID() string { return generateUUID() }
+
+// LockProfilesInTx takes, in the caller's transaction, the account lock
+// ordinary profile creation counts and creates under, and returns how many
+// profiles the account has. Counting and creating under it means two
+// creations cannot both take the account's last place.
+func LockProfilesInTx(ctx context.Context, tx pgx.Tx, userID int) (int, error) {
+	if err := lockPreferenceSettings(ctx, tx, userID); err != nil {
+		return 0, err
+	}
+	ids, err := (&preferenceSettingsTx{exec: tx, userID: userID}).ListProfileIDs(ctx)
+	return len(ids), err
+}
+
+// CreateRestoredProfileInTx inserts a restored profile in the caller's
+// transaction; the caller holds LockProfilesInTx and checked the account's
+// limit. Its preferences take the column
+// defaults; a restore that carries them writes them separately. A primary
+// profile becomes primary only when the account has none, so the account's
+// household parent never changes. It reports whether the profile became the
+// primary, which drops any library limit it carried: the primary inherits
+// its account's libraries (access.ProfileLibraryLimit).
+func CreateRestoredProfileInTx(ctx context.Context, tx pgx.Tx, userID int, p RestoredProfile) (bool, error) {
+	if p.ID == "" {
+		return false, errors.New("a restored profile needs an id")
+	}
+	var hasPrimary bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_profiles WHERE user_id = $1 AND is_primary)`, userID).Scan(&hasPrimary); err != nil {
+		return false, fmt.Errorf("checking the primary profile of user %d: %w", userID, err)
+	}
+	primary := p.IsPrimary && !hasPrimary
+	if primary {
+		p.LibraryRestrictionsEnabled, p.AllowedLibraryIDs = false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO user_profiles (id, user_id, name, avatar, pin_hash, is_child, is_primary, max_content_rating, max_advisory_age,
+			require_advisory_age, requests_blocked, library_restrictions_enabled, max_playback_quality)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9::smallint, 0), $10, $11, $12, $13)`,
+		p.ID, userID, p.Name, p.Avatar, p.PINHash, p.IsChild, primary, p.MaxContentRating, p.MaxAdvisoryAge,
+		p.RequireAdvisoryAge, p.RequestsBlocked, p.LibraryRestrictionsEnabled, p.MaxPlaybackQuality); err != nil {
+		return false, fmt.Errorf("inserting restored profile: %w", err)
+	}
+	return primary, replaceProfileAllowedLibraries(ctx, tx, userID, p.ID, p.AllowedLibraryIDs)
+}
 func deleteProfileRowsTx(ctx context.Context, tx pgx.Tx, userID int, id string) ([]string, deletedProfile, error) {
 	if err := LockSignInIdentities(ctx, tx, userID, false); err != nil {
 		return nil, deletedProfile{}, err
