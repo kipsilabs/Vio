@@ -1,3 +1,4 @@
+import { useHomeLayout } from "@/hooks/queries/sections";
 import { tasteSeedItemsKey } from "@/hooks/queries/tasteSeed";
 import { useCreateHistoryImportRun, useHistoryImportRun } from "@/hooks/queries/history-import";
 import { useAdminHistoryImportRuns } from "@/hooks/queries/admin/history-import-admin";
@@ -283,24 +284,90 @@ describe("RealtimeEventsProvider", () => {
     vi.unstubAllGlobals();
   });
 
-  it("skips paginated job query state when looking for a cached terminal event", async () => {
+  it.each([
+    ["unchanged", "start", "start", false],
+    ["change before subscription", "start", "changed", true],
+    ["older socket", "start", undefined, true],
+  ] as const)(
+    "handles the first user state subscription with %s",
+    async (_, marker, subscribed, refresh) => {
+      setProfileId("profile-1");
+      mockState.profile = { id: "profile-1", has_pin: false };
+      const client = new QueryClient();
+      const ticket = vi.mocked(fetch).getMockImplementation()!;
+      const read = vi.fn(() =>
+        Response.json(
+          { sections: [], included_sections: [] },
+          { headers: { "X-Silo-User-State-Marker": marker } },
+        ),
+      );
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        String(input).includes("/api/v2/home/layout") ? read() : ticket(input, init),
+      );
+      function Layout() {
+        useHomeLayout();
+        return null;
+      }
+      await renderProvider(client, <Layout />);
+      const aborted = vi.fn();
+      const row = client
+        .fetchQuery({
+          queryKey: sectionKeys.homeItems("continue-watching"),
+          queryFn: ({ signal }) =>
+            new Promise<void>((resolve) => {
+              signal.addEventListener("abort", () => {
+                aborted();
+                resolve();
+              });
+            }),
+        })
+        .catch(() => {});
+      const socket = FakeWebSocket.instances[0]!;
+      const ack = { type: "subscribed", channels: ["user_state"], user_state_marker: subscribed };
+      await act(async () => {
+        socket.emitMessage(ack);
+        socket.emitMessage(ack);
+      });
+      expect(read).toHaveBeenCalledTimes(refresh ? 2 : 1);
+      expect(aborted).toHaveBeenCalledTimes(refresh ? 1 : 0);
+      expect(client.getQueryData(mediaSurfaceKeys.refreshSignal()) ?? 0).toBe(refresh ? 1 : 0);
+      await client.cancelQueries();
+      await row;
+    },
+  );
+
+  it("catches a stop during the first Home read even if access replaces the socket before the read finishes", async () => {
+    setProfileId("profile-1");
+    mockState.profile = { id: "profile-1", has_pin: false };
     const client = new QueryClient();
-    client.setQueryData([...adminKeys.jobs("__all"), "pages", 20], {
-      pages: [{ items: [] }],
-      pageParams: [undefined],
+    let finish!: () => void;
+    const first = new Promise<void>((resolve) => {
+      finish = resolve;
     });
-    client.setQueryData(adminKeys.jobs("__all"), [{ id: "done", status: "completed" }]);
-    const { result } = renderHook(() => useRealtimeEvents(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>
-          <RealtimeEventsProvider>{children}</RealtimeEventsProvider>
-        </QueryClientProvider>
-      ),
+    const read = vi.fn(async () => {
+      await first;
+      return { sections: [], userStateMarker: "before" };
     });
-    await expect(result.current.awaitAdminJob("done")).resolves.toMatchObject({
-      id: "done",
-      status: "completed",
+    await renderProvider(client, <Observe queryKey={sectionKeys.homeLayout()} queryFn={read} />);
+    await act(async () => {
+      FakeWebSocket.instances[0]!.emitMessage({
+        type: "subscribed",
+        channels: ["user_state"],
+        user_state_marker: "after",
+      });
     });
+    await act(async () => {
+      FakeWebSocket.instances[0]!.emitClose(EVENTS_ACCESS_CHANGED_CLOSE_CODE);
+      await vi.advanceTimersByTimeAsync(0);
+      FakeWebSocket.instances[1]!.emitMessage({
+        type: "subscribed",
+        channels: ["user_state"],
+        user_state_marker: "after",
+      });
+    });
+    expect(read).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   describe("waiting on an admin job", () => {

@@ -1,8 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { diskBufferLimitBytes } from "../diskBuffer/settings";
+import type { BufferingMode, BufferingReplan } from "../buffering-quality";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { usePlayerConfig } from "../context/PlayerConfigContext";
 import { inventoryPublicationTargets, publishPlaybackInventory } from "../playbackInventoryMirror";
 import type { PlayerConfig } from "../context/PlayerConfigContext";
 import { startPlaybackV2 } from "../start-v2";
+import { keepsOriginalStream } from "../utils/planTransport";
+import { audioPickIndexOn, type AudioPick } from "../utils/audioChoicePersistence";
+import { settleTrackPreferenceWrites } from "../utils/trackPreferenceWrites";
+import {
+  currentConnectionSource,
+  matchesConnectionSource,
+  notePlaybackRecovery,
+  playbackStartEnded,
+  type ConnectionSource,
+  type PlaybackNetworkTier,
+} from "../bandwidth-probe";
 import { hasSequencedProgress, stopSequencedSession } from "../session-mutations";
 import {
   CONNECTION_LOST_ERROR,
@@ -1587,9 +1600,21 @@ export function usePlaybackSession(
     () => buildClientCapabilitiesV3(probe, browserEngine.capabilities),
     [probe, browserEngine.capabilities],
   );
+  const isLiveChannel = live !== undefined;
+  // Read again for each title, since the player can stay mounted between two,
+  // and never within one: a changed context asks for a new plan.
+  const [diskBuffer, setDiskBuffer] = useState({ requestKey, on: diskBufferLimitBytes() > 0 });
+  if (diskBuffer.requestKey !== requestKey) {
+    setDiskBuffer({ requestKey, on: diskBufferLimitBytes() > 0 });
+  }
   const clientPlaybackContext = useMemo(
-    () => buildClientPlaybackContextV3(probe, browserEngine.capabilities),
-    [probe, browserEngine.capabilities],
+    () =>
+      buildClientPlaybackContextV3(probe, browserEngine.capabilities, {
+        reopensProgressiveAtPosition: true,
+        // A TV channel is never buffered on disk.
+        buffersOnDisk: !isLiveChannel && diskBuffer.on,
+      }),
+    [probe, browserEngine.capabilities, isLiveChannel, diskBuffer.on],
   );
   const nativeOriginalSupport = useMemo<NativeOriginalSupport>(
     () => ({
@@ -1749,62 +1774,12 @@ export function usePlaybackSession(
   const planAutoPlayRef = useRef(true);
   const planTransportShownRef = useRef(false);
   const switchingRef = useRef(false);
-  // Mirrors state.autoFallback so callbacks can read the armed state without
-  // depending on the rendered value.
-  const autoFallbackRef = useRef(allowAlternateVersions && !explicitFileSelection);
-  // The last live inventory revision folded into the menus. The server stamps
-  // every `inventory_updated` push with its inventory_revision and documents a
-  // duplicate or stale revision as a no-op, so this gates repeat deliveries
-  // without comparing plan identity (which a rotation can move).
-  const inventoryRevisionRef = useRef<string | null>(null);
-  const inventoryPendingRef = useRef(false);
-  const pollInventoryInflightRef = useRef<Promise<boolean> | null>(null);
-  const teardownAbortRef = useRef<AbortController>(new AbortController());
-  // Identity-carrying pushes dropped while a start/switch/replan owns the
-  // session. Applying them immediately would mutate the menus under the pending
-  // replacement, but discarding them loses the only carrier of the incoming
-  // source's virtual identity: the v2 wire omits `effective_virtual_uri`, so the
-  // replacement plan may not name the candidate the push does. They are held in
-  // one arrival-ordered queue and replayed once that operation settles and the
-  // settled plan can vouch for the source. The order matters: a source commit
-  // and an inventory revision for the same source must fold in the order the
-  // server sent them, so a newer source is never overwritten by an older
-  // inventory and vice versa.
-  const deferredPushesRef = useRef<DeferredPush[]>([]);
-  const deferredPushSeqRef = useRef(0);
-  const deferredFlushTimerRef = useRef<number | null>(null);
-  // Late-bound sink: the flusher is defined later in the render, after the
-  // fold callbacks it closes over, so the interval reads it through this ref.
-  const flushDeferredPushesRef = useRef<() => void>(() => {});
-  // A bounded retry cadence so a push dropped while a start/switch/replan owns
-  // the session is still folded in when that operation settles without a signal
-  // this hook observes. The settle paths call the flusher directly; this is the
-  // backstop for the fast pending/declared start.
-  useEffect(() => {
-    const controller = new AbortController();
-    teardownAbortRef.current = controller;
-    deferredFlushTimerRef.current = window.setInterval(() => {
-      if (deferredPushesRef.current.length > 0) {
-        flushDeferredPushesRef.current();
-      }
-    }, 2_000);
-    return () => {
-      controller.abort();
-      if (deferredFlushTimerRef.current !== null) {
-        window.clearInterval(deferredFlushTimerRef.current);
-        deferredFlushTimerRef.current = null;
-      }
-    };
-  }, []);
-  // Latest-wins coalescing for version switches: while a switch is in flight,
-  // a second click records the newest target here instead of being dropped, and
-  // the completion handler starts the switch to it immediately.
-  const pendingSwitchFileIdRef = useRef<number | null>(null);
-  // The live position the viewer was at when they made that second click. The
-  // chained switch starts only after the first one settles, so reusing the
-  // first click's closure position would seek the replacement back to where the
-  // viewer was dozens of seconds earlier.
-  const pendingSwitchPositionRef = useRef<number | null>(null);
+  // Whether the file playing is one the viewer chose, before Play or with a
+  // version switch. Its starts send `allow_alternate_versions: false`, so Auto
+  // under a budget cannot swap in a lower-bitrate sibling.
+  const versionPinnedRef = useRef(false);
+  // The viewer's latest audio pick, before Play or in the player. Null on Auto.
+  const audioPickRef = useRef<AudioPick | null>(null);
   const loadSequenceRef = useRef(0);
   // The start that produced the current terminal, so a retry can re-issue it
   // against the same file with the viewer's original position and selection.
@@ -1832,11 +1807,11 @@ export function usePlaybackSession(
   const planAttemptIdRef = useRef<string>(randomUUID());
   const attemptedPlanKeysRef = useRef<string[]>([]);
   const attemptCountRef = useRef(1);
-  const replanInFlightRef = useRef(false);
-  // The deadline armed for the replan on the wire, cleared when it answers or
-  // fails. It is what turns a replan that never returns into the same retryable
-  // failure overlay a failed start already offers.
-  const replanDeadlineRef = useRef<number | null>(null);
+  const replanInFlightRef = useRef<{
+    options: ReplanOptions;
+    loadSequence: number;
+    sessionId: string;
+  } | null>(null);
   // The attempt whose first frame is still to be reported. `intentAt` is the
   // `performance.now()` of the viewer's request that started it, or null when
   // nothing timed it; the event is still sent, just without a duration.
@@ -2576,6 +2551,7 @@ export function usePlaybackSession(
   const loadSession = useCallback(
     async ({
       preferredFileId,
+      audioTrackIndex,
       position,
       forceStartPosition,
       allowPreserveExistingSessionOnError,
@@ -2592,6 +2568,7 @@ export function usePlaybackSession(
       tracks,
     }: {
       preferredFileId?: number;
+      audioTrackIndex?: number | null;
       position: number;
       forceStartPosition: boolean;
       allowPreserveExistingSessionOnError: boolean;
@@ -2767,7 +2744,7 @@ export function usePlaybackSession(
             ? (carriedSubtitleTrackIndex ?? undefined)
             : initialSubtitleTrackIndexRef.current?.[selectedFileId];
 
-        const startAudioTrackIndex = tracks ? tracks.audioIndex : explicitAudioTrackIndex;
+        const startAudioTrackIndex = tracks ? tracks.audioIndex : audioTrackIndex;
         const decision = await requestStart(
           selectedFileId,
           position,
@@ -2939,7 +2916,8 @@ export function usePlaybackSession(
       beginAdoption,
       endAdoption,
       endReconnect,
-      explicitAudioTrackIndex,
+      initialBitmapSubtitleTrackIndexByFileId,
+      initialSubtitleTrackIndexByFileId,
       requestStart,
       selectFileId,
       stopSession,
@@ -2956,8 +2934,28 @@ export function usePlaybackSession(
     }
     activeRequestKeyRef.current = requestKey;
     activeCapabilityRequestKeyRef.current = capabilityRequestKey;
-    qualityRef.current = qualityPreference?.trim() || QUALITY_ORIGINAL_V3;
-    playbackPositionRef.current = initialPosition;
+    activeNetworkTierRef.current = networkTier;
+    activePlanTierRef.current = networkTier;
+    activeBandwidthCapRef.current = maxBitrateKbps ?? null;
+    activeQualityCapRef.current = maxBitrateKbps ?? null;
+    tierChangeSeqRef.current += 1;
+    const resetQualitySeq = ++qualitySelectionSeqRef.current;
+    activeQualityOwnerSeqRef.current = resetQualitySeq;
+    userPickedQualityRef.current = false;
+    pendingManualQualityRef.current = false;
+    inFlightQualityRef.current = null;
+    versionPinnedRef.current = versionPicked;
+    audioPickRef.current =
+      fileId !== undefined && explicitAudioTrackIndex != null
+        ? { fileId, index: explicitAudioTrackIndex }
+        : null;
+    const initialQuality = normalizeQualityPreferenceV3(qualityPreference);
+    qualityRef.current = initialQuality;
+    adoptedQualityRef.current = initialQuality;
+    // A channel starts where it is now, not where it was when the page rendered.
+    const startPosition = liveRef.current ? liveRef.current.livePosition() : initialPosition;
+    const forceStart = forceInitialPosition || !!liveRef.current;
+    playbackPositionRef.current = startPosition;
     const intentAt = takePlaybackIntent(requestKey);
     startIntentRef.current = {
       position: initialPosition,
@@ -3009,7 +3007,7 @@ export function usePlaybackSession(
     allowAlternateVersions,
     capabilityRequestKey,
     capabilitiesSettled,
-    explicitFileSelection,
+    explicitAudioTrackIndex,
     fileId,
     forceInitialPosition,
     forceRelink,
@@ -3234,13 +3232,8 @@ export function usePlaybackSession(
       const playIntent = planTransportShownRef.current
         ? playbackPlayingRef.current
         : planAutoPlayRef.current;
-      // A seek replacement is measured against the viewer's intent at the
-      // moment the seek was issued, not the element's state now: the outgoing
-      // transport may already have been paused by a teardown or a previous
-      // seek replacement. The player passes that intent with the seek; other
-      // callers fall back to the live element.
-      const seekAutoplayIntent = options.autoplayIntent ?? playbackPlayingRef.current;
-      replanInFlightRef.current = true;
+      replanInFlightRef.current = { options, loadSequence, sessionId };
+      inFlightQualityRef.current = qualityIntent ?? null;
       beginAdoption(loadSequence);
       const isQualityReplan =
         options.operation === "quality_change" || options.operation === "output_change";
@@ -3480,9 +3473,10 @@ export function usePlaybackSession(
         }));
         return false;
       } finally {
-        if (replanDeadlineRef.current !== null) {
-          window.clearTimeout(replanDeadlineRef.current);
-          replanDeadlineRef.current = null;
+        replanInFlightRef.current = null;
+        inFlightQualityRef.current = null;
+        if (!adoptedPlan) {
+          onFailure?.();
         }
         replanInFlightRef.current = false;
         setState((current) =>
@@ -3762,59 +3756,27 @@ export function usePlaybackSession(
 
   const switchAudioTrack = useCallback(
     (index: number, currentPosition: number) => {
+      const { mediaFileId } = stateRef.current;
+      if (mediaFileId !== null) audioPickRef.current = { fileId: mediaFileId, index };
+
       const plan = planRef.current;
       if (!plan) return;
-      if (offeredVirtualUriRef.current) {
-        // The menus are showing a release the row offers now, not the one the
-        // transport plays. Start the offered release and carry the picked
-        // track, so the server receives both the source transition and the
-        // selection instead of a generic recovery that names neither.
-        const offered = stateRef.current.planAudioTracks[index];
-        loadOfferedRelease(currentPosition, {
-          audioIndex: index,
-          carriedAudioTrackId: offered?.track_id,
-        });
-        return;
-      }
-      // The menu renders the probed inventory `applyAudioInventory` may have
-      // replaced, whose ordering a probe repair can change. Carry the plan's
-      // canonical identity for the picked track — matched by signature, then
-      // by language family when the menu no longer shows the plan's own list —
-      // so a raw position cannot name a different language.
-      const pick: PendingTrackPick = {
-        kind: "audio",
-        index,
-        positionSeconds: currentPosition,
-        track: stateRef.current.planAudioTracks[index],
-        refreshAttempted: false,
-      };
-      if (switchingRef.current || replanInFlightRef.current) {
-        // A seek reanchor or version switch owns the lane. The plan will be
-        // replaced before this pick can be sent, so hold the row the viewer
-        // clicked and re-resolve it against the plan that wins.
-        holdTrackPick(pick);
-        return;
-      }
-      const audio = resolveAudioTrackChange(
-        plan.audio_tracks ?? [],
-        stateRef.current.planAudioTracks,
-        index,
-      );
-      if (!audio) {
-        // The menu is ahead of the plan (or the plan is ahead of the menu).
-        // Refresh the plan once and retry; if the row still has no counterpart,
-        // surface it instead of dropping the pick.
-        holdTrackPick(pick);
-        flushPendingTrackPicksRef.current();
-        return;
-      }
-      const current = plan.selected_tracks.audio;
-      // Compare the resolved identity, not the menu position: after a probe
-      // repair the already-playing track can sit at a different displayed
-      // index, and comparing ordinals would drop the viewer's real pick (or
-      // replan a track they already have).
-      const isCurrent = audio.id ? current?.id === audio.id : current?.index === audio.index;
-      if (isCurrent) return;
+      // The plan can still show the old track, so compare with the latest pick
+      // that can still apply here. A version switch leaves requests behind that
+      // cannot: one in flight belongs to its session, and a queued one is only
+      // sent if the file is still the one it was picked on.
+      const loadSequence = loadSequenceRef.current;
+      const queued = pendingReplanRef.current;
+      const inFlight = replanInFlightRef.current;
+      const queuedAudio =
+        queued?.loadSequence === loadSequence && queued.mediaFileId === plan.effective_media_file_id
+          ? queued.options.audio
+          : undefined;
+      const inFlightAudio =
+        inFlight?.loadSequence === loadSequence && inFlight.sessionId === sessionIdRef.current
+          ? inFlight.options.audio
+          : undefined;
+      if ((queuedAudio ?? inFlightAudio ?? plan.selected_tracks.audio)?.index === index) return;
       void replan({
         operation: "track_change",
         positionSeconds: currentPosition,
@@ -5364,11 +5326,13 @@ export function usePlaybackSession(
       // The viewer picked the version in the player: the new attempt's first
       // frame is timed from here.
       const intentAt = performance.now();
+      const audioTrackIndex = audioPickIndexOn(newFileId, audioPickRef.current, versions);
 
       (async () => {
         try {
           await loadSession({
             preferredFileId: newFileId,
+            audioTrackIndex,
             position: currentPosition,
             forceStartPosition: true,
             // The server retires the old session before it attempts a
@@ -5431,7 +5395,7 @@ export function usePlaybackSession(
         }
       })();
     },
-    [allowAlternateVersions, loadSession, setAutoFallback],
+    [allowAlternateVersions, loadSession, versions],
   );
 
   /**

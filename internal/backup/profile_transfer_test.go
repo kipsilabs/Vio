@@ -189,134 +189,27 @@ func TestImportedCollectionSourcesAreTheEditors(t *testing.T) {
 	}
 }
 
-// TestEveryImporterRefusesDuplicates: each data type's document holds one
-// entry per identity, as its export writes it. A document of one entry is
-// accepted; 100,000 copies of it are refused when the document is checked,
-// quickly, before any import plans or writes them, except plays, whose
-// repeats are the same play and collapse to one.
-func TestEveryImporterRefusesDuplicates(t *testing.T) {
-	docs := importerSamples
-	for name, d := range docs {
+// Values the collection and page editors store must pass the import checks.
+// An export runs those checks too, so one refused value would keep the
+// profile from downloading anything.
+func TestProfileExportChecksAcceptStoredEditorValues(t *testing.T) {
+	collection := func(name, sort, poster string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{userdata.Collections: json.RawMessage(fmt.Sprintf(
+			`{"collections":[{"id":"c1","type":"manual","watch_filter":"all","media_filter":"all","items":[],"shared_with":[],"name":%q,"sort_config":%s,"poster":%q}]}`,
+			name, sort, poster))}
+	}
+	override := `{"scope":"home","is_user_added":true,"user_section_type":"favorites"}`
+	for name, data := range map[string]map[string]json.RawMessage{
+		"a blank name":          collection(" ", `{}`, ""),
+		"a sort with only pins": collection("A", `{"mode":"manual_pins","pins":["m1"]}`, ""),
+		"a long poster URL":     collection("A", `{}`, "https://img.example/"+strings.Repeat("p", 2000)),
+		"a full page of overrides": {userdata.Preferences: json.RawMessage(
+			`{"section_overrides":[` + strings.Repeat(override+",", 499) + override + `]}`)},
+	} {
 		t.Run(name, func(t *testing.T) {
-			id, part, _ := strings.Cut(name, " ")
-			dt, ok := userDataType(id)
-			if !ok {
-				t.Fatalf("no data type %s", id)
-			}
-			if _, err := dt.Validate(json.RawMessage(d.head + d.entry + d.tail)); err != nil {
-				t.Fatalf("one entry: %v", err)
-			}
-			started := time.Now()
-			sum, err := dt.Validate(json.RawMessage(d.head + strings.Repeat(d.entry+",", 99_999) + d.entry + d.tail))
-			if elapsed := time.Since(started); elapsed > 5*time.Second {
-				t.Fatalf("checking took %v", elapsed)
-			}
-			if part == "plays" {
-				if err != nil || sum.Count != 1 {
-					t.Fatalf("100,000 copies of one play = %d (%v), want them collapsed to one", sum.Count, err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("100,000 copies of one entry were accepted")
-			}
-		})
-	}
-}
-
-// jsonMutations lists, for a JSON document, copies of it with one field
-// made too large: each string replaced by 2 MiB, each object given 100
-// more members, each array of strings given 500,001.
-func jsonMutations(t *testing.T, doc []byte) map[string][]byte {
-	t.Helper()
-	var root any
-	if err := json.Unmarshal(doc, &root); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string][]byte{}
-	var walk func(v any, path string, set func(any))
-	walk = func(v any, path string, set func(any)) {
-		emit := func(what string, replacement any) {
-			set(replacement)
-			data, err := json.Marshal(root)
-			if err != nil {
+			if err := (&ProfileExport{Data: data}).validate(); err != nil {
 				t.Fatal(err)
 			}
-			out[path+" "+what] = data
-			set(v)
-		}
-		switch x := v.(type) {
-		case string:
-			emit("too long", strings.Repeat("x", 2<<20))
-		case map[string]any:
-			bigger := maps.Clone(x)
-			for i := range 100 {
-				bigger[fmt.Sprintf("zz%d", i)] = "v"
-			}
-			emit("too many members", bigger)
-			for k, child := range x {
-				walk(child, path+"."+k, func(r any) { x[k] = r })
-			}
-		case []any:
-			if len(x) > 0 {
-				if s, ok := x[0].(string); ok {
-					emit("too many elements", slices.Repeat([]any{s}, 500_001))
-				}
-			}
-			for i, child := range x {
-				walk(child, fmt.Sprintf("%s[%d]", path, i), func(r any) { x[i] = r })
-			}
-		}
-	}
-	walk(root, "$", func(r any) { root = r })
-	return out
-}
-
-// TestEveryImportedFieldIsBounded: in every importer's document and in a
-// restore set's account document, each field made too large on its own (a
-// 2 MiB string, 100 more members, 500,001 elements) is refused, so a field
-// added without a bound fails here.
-func TestEveryImportedFieldIsBounded(t *testing.T) {
-	for name, d := range importerSamples {
-		id, _, _ := strings.Cut(name, " ")
-		dt, ok := userDataType(id)
-		if !ok {
-			t.Fatalf("no data type %s", id)
-		}
-		for what, doc := range jsonMutations(t, []byte(d.head+d.entry+d.tail)) {
-			if _, err := dt.Validate(doc); err == nil {
-				t.Errorf("%s %s was accepted", name, what)
-			}
-		}
-	}
-	user := mustJSON(testUserDocument(5, "upload:profile-avatars/5/p1/original.webp"))
-	for what, doc := range jsonMutations(t, user) {
-		var parsed UserDocument
-		err := decodeStrict(doc, &parsed)
-		if err == nil {
-			err = userdata.CheckBounds(&parsed)
-		}
-		if err == nil {
-			_, err = validateUserDocument(&parsed)
-		}
-		if err == nil {
-			t.Errorf("account document %s was accepted", what)
-		}
-	}
-	// A profile export whose data names more items than an import reads,
-	// with an empty items list: refused before the import's transaction.
-	ratings := make([]string, maxProfileItems+1)
-	for i := range ratings {
-		ratings[i] = fmt.Sprintf(`{"item":"m%d","rating":4,"rated_at":%s}`, i, sampleAt)
-	}
-	export := func(ratings []string) []byte {
-		return []byte(`{"format":"` + ProfileExportFormat + `","version":1,"exported_at":` + sampleAt + `,"profile_name":"P","items":[],` +
-			`"data":{"` + userdata.Ratings + `":{"ratings":[` + strings.Join(ratings, ",") + `]}}}`)
-	}
-	if _, err := ParseProfileExport(export(ratings[:10])); err != nil {
-		t.Fatalf("a profile export naming 10 items: %v", err)
-	}
-	if _, err := ParseProfileExport(export(ratings)); err == nil {
-		t.Errorf("a profile export naming %d items in its data was accepted", maxProfileItems+1)
+		})
 	}
 }

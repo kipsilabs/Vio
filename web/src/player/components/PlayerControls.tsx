@@ -54,6 +54,8 @@ interface PlayerControlsProps {
   currentTime: number;
   duration: number;
   buffered: TimeRanges | null;
+  diskRanges?: [number, number][];
+  bufferOffset?: number;
   // Seek bar markers
   chapters?: PlayerChapter[];
   regions?: MarkerRegionView[];
@@ -172,6 +174,8 @@ export function PlayerControls({
   currentTime,
   duration,
   buffered,
+  diskRanges,
+  bufferOffset,
   chapters,
   regions,
   trickplay,
@@ -368,21 +372,59 @@ export function PlayerControls({
         className="player-hud player-rise absolute inset-x-0 bottom-0 z-10 px-[max(0.75rem,env(safe-area-inset-left))] pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pb-[max(1.25rem,env(safe-area-inset-bottom))]"
         onClick={(e) => e.stopPropagation()}
       >
-        <SeekBar
-          currentTime={currentTime}
-          duration={duration}
-          buffered={buffered}
-          chapters={chapters}
-          regions={regions}
-          trickplay={trickplay}
-          trickplayUpdatedAt={trickplayUpdatedAt}
-          onTrickplayError={onTrickplayError}
-          editing={editing}
-          activeEditKind={activeEditKind}
-          onRegionEdgeChange={onRegionEdgeChange}
-          onSeek={onSeek}
-          onSkip={onSkip}
-        />
+        {liveHeader ? <div className="mb-2 min-w-0 px-1">{liveHeader}</div> : null}
+        {/* On touch the title gets its own line; the row below is all controls. */}
+        {isCoarsePointer && dockTop === null && !landscapeTouch && !liveHeader ? (
+          <div className="hud-touch-title mb-1 flex px-1">
+            <TitleBlock {...titleProps} />
+          </div>
+        ) : null}
+        {/* Timeline, left to right in every language. Compact layouts flank the
+            bar with elapsed and remaining time; the full layout's times sit
+            with the title under it. */}
+        <div dir="ltr" className="flex items-center gap-2 sm:gap-3">
+          {compactControls ? (
+            <span className="hud-time text-end">{formatTime(currentTime)}</span>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <SeekBar
+              currentTime={currentTime}
+              duration={duration}
+              buffered={buffered}
+              diskRanges={diskRanges}
+              bufferOffset={bufferOffset}
+              chapters={chapters}
+              regions={regions}
+              liveEdge={liveEdge}
+              trickplay={trickplay}
+              trickplayUpdatedAt={trickplayUpdatedAt}
+              onTrickplayError={onTrickplayError}
+              editing={editing}
+              activeEditKind={activeEditKind}
+              onRegionEdgeChange={onRegionEdgeChange}
+              onSeek={onSeek}
+              onSkip={onSkip}
+              onScrubTimeChange={setScrubTime}
+            />
+          </div>
+          {compactControls && !liveAction ? (
+            <span className="hud-time">
+              <span className="sr-only">
+                {t("web.player.controls.remainingTimeLabel", { time: formatTime(remaining) })}
+              </span>
+              <span aria-hidden="true">
+                {t("web.player.controls.remainingTime", { time: formatTime(remaining) })}
+              </span>
+            </span>
+          ) : null}
+          {liveAction}
+        </div>
+
+        {dockTop !== null ? (
+          <div dir="ltr" className={`mt-2 flex items-center justify-center ${dockSizing.gapClass}`}>
+            {transport(dockSizing.large)}
+          </div>
+        ) : null}
 
         {compactControls ? (
           <div className="player-compact-row mt-2 flex min-w-0 items-center gap-2">

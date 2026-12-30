@@ -206,6 +206,25 @@ interval. Read the current rows from the Home sections API. Socket delivery is
 best effort, so clients should also re-read when they reconnect or return to
 Home after being away.
 
+A change that covers more than one title, or has no single title, sends the same
+`user_state.changed` event with only `profile_id` and `"change":"progress"`. Webhooks,
+watch provider syncs, history imports, restored backups, Jellyfin favorites and stops,
+and a play that finishes without a stop send it once per change or run. It has no
+`content_id`, so read Home and any open watch state again.
+
+When a profile login socket subscribes to `user_state`, the `subscribed` frame may
+include a `user_state_marker` JSON string. This opaque value is tied to the server
+process, account, profile, and viewer access. Compare it for equality only. On the
+first subscription, if `user_state_marker` is nonempty and matches
+`X-Silo-User-State-Marker` from `GET /api/v2/home/layout` (`include_items > 0`), this
+process saw no `user_state` event for that profile, no `catalog` event, and no change
+to the viewer's access (libraries, maturity limits) between the two reads. Clients,
+including Web, can then keep their fresh opening layout and row requests. This additive
+performance hint needs no new credentials or parameters. A mismatch, eviction, new
+process, or missing value does not show what changed, so keep ordinary cached Home
+catch-up when values are missing or differ, on reconnects, or after missed events.
+Events remain best effort.
+
 ### Catalog item changes
 
 On the `catalog` channel, `catalog.item.changed` reports a change to one item.
@@ -323,8 +342,8 @@ The admin-only `downloads` channel carries `download.changed` for managed
 again at a new revision (preparation finishing or failing, the device's own
 status reports, a revocation), when a catalog merge moves it to another
 title or episode, and when it is removed (the device
-deletes it, a revoked row is purged, or its account, profile or title is
-deleted). `GET /api/v2/admin/downloads/storage/capabilities` reports
+deletes it, a revoked row is purged, a merge of two movies the device holds
+keeps the other entry, or its account, profile or title is deleted). `GET /api/v2/admin/downloads/storage/capabilities` reports
 `change_events: true` when the server sends them. Ephemeral web downloads, which
 no administrator route lists, send none. The per-user `download` event on
 `user_state` is unchanged.
@@ -335,7 +354,7 @@ no administrator route lists, send none. The per-user `download` event on
 
 `data` holds identifiers and state only, every id a string: `download_id`,
 `user_id`, `profile_id`, `device_id`, `content_id` (the movie, or the series of
-an episode), `episode_id` (absent for a movie), `status` (as the admin download
+an episode; after a merge, a revoked entry's may name no title), `episode_id` (absent for a movie), `status` (as the admin download
 rows report it; for `removed`, the status the row had), `change` (`created`,
 `changed` or `removed`) and `at`, when the change was written, UTC milliseconds.
 A failure is `changed` with `status: "failed"` and a revocation `changed` with

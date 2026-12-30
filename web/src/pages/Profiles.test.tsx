@@ -104,6 +104,7 @@ vi.mock("@/components/profiles/ProfilePinDialog", () => ({
     ) : null,
 }));
 
+import { markCriticalContentLoaded, useCriticalContentLoaded } from "@/lib/startupPriority";
 import Profiles from "./Profiles";
 
 const libraries: UserLibrary[] = [{ id: 1, name: "Movies", type: "movies", sort_order: 0 }];
@@ -215,140 +216,42 @@ describe("Profiles", () => {
     });
   }
 
-  it("creates and selects a profile from the empty state when no PIN is set", async () => {
-    mocks.useProfiles.mockReturnValue({
-      data: [],
-      isLoading: false,
-      dataUpdatedAt: 1,
-      maxProfiles: null,
-    });
-
-    await render(<Profiles />);
-
-    await click(findButton(container, "Create profile"));
-    await click(findButton(container, "save-editor"));
-
-    expect(selectProfile).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "created-profile", name: "Created" }),
-    );
-    expect(mocks.navigate).toHaveBeenCalledWith("/");
-  });
-
-  it.each([
-    ["the request fails", { isLoadingError: true, error: new Error("500") }],
-    // A browser that goes offline before the list loads holds the request until it reconnects.
-    ["the browser is offline", { isPending: true, isPaused: true, error: null }],
-  ])("offers a retry instead of the first-profile screen when %s", async (_, state) => {
-    const refetch = vi.fn();
-    mocks.useProfiles.mockReturnValue({
-      data: [],
-      isLoading: false,
-      dataUpdatedAt: 0,
-      refetch,
-      maxProfiles: null,
-      ...state,
-    });
-
-    await render(<Profiles />);
-
-    expect(container.textContent).toContain("Couldn't load your profiles.");
-    expect(container.textContent).not.toContain("Create your first profile");
-    expect(findButton(container, "Create profile")).toBeUndefined();
-
-    await click(findButton(container, "Try again"));
-    expect(refetch).toHaveBeenCalled();
-
-    await click(findButton(container, "Sign out"));
-    expect(logout).toHaveBeenCalled();
-  });
-
-  // A read is running and none has succeeded; an earlier one failed.
-  const rereading = {
-    data: [],
-    isLoading: true,
-    isFetching: true,
-    dataUpdatedAt: 0,
-    errorUpdateCount: 1,
-    error: null,
-    refetch: vi.fn(),
-    maxProfiles: null,
-  };
-
-  it("keeps the retry state and its exits while Try again is loading", async () => {
-    mocks.useProfiles.mockReturnValue({ ...rereading, isFetchedAfterMount: true });
-
-    await render(<Profiles />);
-
-    expect(container.textContent).toContain("Couldn't load your profiles.");
-    expect(findButton(container, "Try again")?.disabled).toBe(true);
-    expect(findButton(container, "Sign out")).toBeDefined();
-  });
-
-  it("loads like a first visit when the list failed on another screen", async () => {
-    mocks.useProfiles.mockReturnValue({ ...rereading, isFetchedAfterMount: false });
-
-    await render(<Profiles />);
-
-    expect(container.textContent).not.toContain("Couldn't load your profiles.");
-    expect(container.textContent).not.toContain("Create your first profile");
-  });
-
-  it("keeps the first-profile form open when a later refresh fails", async () => {
-    const loadedEmpty = { data: [], isLoading: false, dataUpdatedAt: 1, maxProfiles: null };
-    mocks.useProfiles.mockReturnValue(loadedEmpty);
-    await render(<Profiles />);
-    await click(findButton(container, "Create profile"));
-
-    mocks.useProfiles.mockReturnValue({
-      ...loadedEmpty,
-      isError: true,
-      error: new Error("500"),
-      refetch: vi.fn(),
-    });
-    await render(<Profiles />);
-
-    expect(findButton(container, "save-editor")).toBeDefined();
-    expect(container.textContent).not.toContain("Couldn't load your profiles.");
-  });
-
-  it("shows a failed profile load while libraries are still loading", async () => {
-    mocks.useProfiles.mockReturnValue({
-      data: [],
-      isLoading: false,
-      isError: true,
-      dataUpdatedAt: 0,
-      errorUpdateCount: 1,
-      error: new Error("500"),
-      refetch: vi.fn(),
-      maxProfiles: null,
-    });
-    mocks.useAvailableUserLibraries.mockReturnValue({ data: [], isLoading: true });
-
-    await render(<Profiles />);
-
-    expect(container.textContent).toContain("Couldn't load your profiles.");
-  });
-
-  it("verifies a newly created locked profile before selecting it", async () => {
-    mocks.useProfiles.mockReturnValue({
-      data: [],
-      isLoading: false,
-      dataUpdatedAt: 1,
-      maxProfiles: null,
-    });
-    mocks.editorPin = "1234";
-
-    await render(<Profiles />);
-
-    await click(findButton(container, "Create profile"));
-    await click(findButton(container, "save-editor"));
-
-    expect(verifyProfilePin).toHaveBeenCalledWith("created-profile", "1234");
-    expect(selectProfile).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "created-profile" }),
-      "verified-token",
-    );
-    expect(mocks.navigate).toHaveBeenCalledWith("/");
+  it("holds background reads at profile selection even after the picker fallback, then releases them on Home or timeout", async () => {
+    vi.useFakeTimers();
+    function Badge() {
+      const first = useCriticalContentLoaded();
+      const settled = useCriticalContentLoaded("rows-settled");
+      return <output>{settled ? "ready" : first ? "first" : "waiting"}</output>;
+    }
+    try {
+      await render(
+        <>
+          <Profiles />
+          <Badge />
+        </>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(container.querySelector("output")).toHaveTextContent("ready");
+      await click(findButton(container, "Main"));
+      expect(container.querySelector("output")).toHaveTextContent("waiting");
+      await act(() => markCriticalContentLoaded());
+      expect(container.querySelector("output")).toHaveTextContent("first");
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(container.querySelector("output")).toHaveTextContent("ready");
+      mocks.searchParams = new URLSearchParams("redirect=%2F%3Ftab%3Dhome");
+      await render(
+        <>
+          <Profiles />
+          <Badge />
+        </>,
+      );
+      await click(findButton(container, "Guest"));
+      expect(container.querySelector("output")).toHaveTextContent("waiting");
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(container.querySelector("output")).toHaveTextContent("ready");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("verifies locked profiles before entering the app", async () => {

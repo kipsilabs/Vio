@@ -3718,9 +3718,12 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.EventsHub != nil {
 			historyImportSvc.AddObserver(evt.NewHistoryImportObserver(deps.EventsHub))
 		}
+		var recSignals evt.SignalsNotifier
 		if deps.RecWorker != nil {
-			historyImportSvc.SetSignalsChangedNotifier(deps.RecWorker)
+			recSignals = deps.RecWorker
 		}
+		importedState := evt.NewImportedStateNotifier(deps.EventsHub, recSignals)
+		historyImportSvc.SetSignalsChangedNotifier(importedState)
 		historyImportSvc.StartBackgroundWork(deps.WorkQueues)
 		historyImportHandler = handlers.NewHistoryImportHandler(historyImportSvc)
 		if deps.UserStoreProvider != nil {
@@ -3728,9 +3731,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			webhookSyncSvc.SetLocalNetworkAccess(localNetworkAccess)
 			webhookSyncSvc.SetSettings(settingsRepo)
 			webhookSyncSvc.SetStableIdentityResolver(historyIdentity)
-			if deps.RecWorker != nil {
-				webhookSyncSvc.SetSignalsChangedNotifier(deps.RecWorker)
-			}
+			webhookSyncSvc.SetSignalsChangedNotifier(importedState)
 			webhookSyncHandler = handlers.NewWebhookSyncHandler(webhookSyncSvc, deps.UserStoreProvider)
 		}
 	}
@@ -4248,6 +4249,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		events := handlers.NewEventsHandler(deps.EventsHub, adminJobsHandler, adminHandler, deps.TaskManager, deps.ScanRegistry, deps.LibraryScanQueue, historyImportSvc)
 		events.SetNotificationsSystem(deps.Notifications)
 		v2deps.EventsCapability = events
+		v2deps.UserStateMarker = events.HomeMarker
 		if sessionRepo != nil && userRepo != nil {
 			var socketKeys handlers.SocketAPIKeys
 			if apiKeyRepo != nil {
@@ -4338,7 +4340,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.AdminStorageTransition = deps.StorageTransition
 	}
 	if deps.ProfileTransfer != nil {
-		deps.ProfileTransfer.SetItemsChanged(importedChanges(deps.Notifications, deps.RecWorker))
+		deps.ProfileTransfer.SetItemsChanged(importedChanges(deps.Notifications, deps.RecWorker, deps.EventsHub))
 		v2deps.ProfileTransfer = deps.ProfileTransfer
 	}
 	if deps.Backups != nil {

@@ -136,6 +136,84 @@ func (s *Scanner) finishDepartures(ctx context.Context, folder *models.MediaFold
 
 // Only a departure needs an owner. The provider check reads the current
 // group under lock, but a different scan may have left another group.
+func withProviderCheck(group fileGroupAssignment, departure *scanStateFile, scanID string) (fileGroupAssignment, error) {
+	var evidence map[string]json.RawMessage
+	if err := json.Unmarshal(group.EvidenceJSON, &evidence); err != nil {
+		return group, err
+	}
+	if evidence == nil {
+		return group, errors.New("missing file identity evidence")
+	}
+	evidence["pending_provider_check"] = json.RawMessage("true")
+	if departure != nil {
+		evidence["pending_departure"], _ = json.Marshal(pendingDeparture{
+			ScanID: scanID, Version: departure.GroupKeyVersion, Key: departure.ContentGroupKey, Root: departure.ObservedRootPath,
+		})
+	}
+	data, err := json.Marshal(evidence)
+	if err != nil {
+		return group, err
+	}
+	group.EvidenceJSON = data
+	return group, nil
+}
+
+// seedFileSnapshots records a newly discovered group for matching.
+// One file cannot describe its siblings, so only a directory scan may replace
+// existing file counts and usable samples. A conflict can invalidate a primary group.
+func seedFileSnapshots(ctx context.Context, pool *pgxpool.Pool, folder *models.MediaFolder, groups groupInferenceResult, previous *scanStateFile, scanID string, recheck bool) error {
+	if len(groups.ScannedGroups) == 0 {
+		return nil
+	}
+	folderID := folder.ID
+	batch := &pgx.Batch{}
+
+	// One file has one group. Keep the group lock across the provider check
+	// and the write so competing file scans agree on the stored tags.
+	g := &groups.ScannedGroups[0]
+	if previous != nil && (previous.GroupKeyVersion != g.GroupKeyVersion || previous.ContentGroupKey != g.ContentGroupKey) {
+		recheck = true
+		if err := reconcileDepartedSnapshot(ctx, pool, folder, previous); err != nil {
+			return err
+		}
+	}
+	batch.Queue(snapshotFolderLockSQL(scannedGroupSnapshot.name), snapshotFolderLockArg(folderID))
+	if recheck {
+		// Lock the changed row before reading provider evidence. A rollback
+		// leaves its pending check in place for the next attempt.
+		batch.Queue(`UPDATE media_files SET identity_json = identity_json - 'pending_provider_check' - 'pending_departure'
+			WHERE media_folder_id = $1 AND file_path = $2 AND group_key_version = $3 AND content_group_key = $4
+				AND identity_json ? 'pending_provider_check'
+				AND (NOT (identity_json ? 'pending_departure') OR identity_json->'pending_departure'->>'scan_id' = $5)`, folderID, g.SampleFilePath, g.GroupKeyVersion, g.ContentGroupKey, scanID)
+	}
+	write := func(batch *pgx.Batch) {
+		batch.Queue(scannedGroupSnapshot.fileSQL, scannedGroupSnapshot.upsertArgs(folderID, groups.ScannedGroups, nil)...)
+		observedLocationSnapshot.queueFileSnapshot(batch, folderID, groups.Locations)
+		groupLocationSnapshot.queueFileSnapshot(batch, folderID, groups.GroupLocations)
+		queueSnapshotRepair(batch, folderID, *g, previous, false)
+	}
+	if g.State != groupStateResolved {
+		write(batch)
+		return sendSnapshotBatch(ctx, pool, batch)
+	}
+
+	// A relink moves the row before the old path can report a departure.
+	// A tag missing from the new name may have lost its only source.
+	// The upsert applies an incoming correction to the whole group, so the
+	// first one must also read the sibling that supplies the other fields.
+	queueProviderCheck(batch, folder, g, recheck || g.OverrideSource == overrideSourceManual)
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+		updates := &pgx.Batch{}
+		write(updates)
+		return tx.SendBatch(ctx, updates).Close()
+	})
+}
+
+// Removing a version can be the last event of a replacement. Recheck
+// the surviving tags before the missing row is swept, including on retry.
 func reconcileDepartedSnapshot(ctx context.Context, pool *pgxpool.Pool, folder *models.MediaFolder, file *scanStateFile) error {
 	return recheckGroupSnapshot(ctx, pool, folder, file, nil)
 }

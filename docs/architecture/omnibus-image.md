@@ -23,11 +23,37 @@ names it. The `omnibus` job then builds `omnibus/Dockerfile` with `SILO_IMAGE`
 set to that tag and publishes the result as `<full SHA>`, plus `build-N` and
 `latest` on the default branch or `apiv2` on the `apiv2` branch.
 
-Builds from before this layout published the base image under those tags and
-the omnibus image under the same tags with `-aio` added, with `aio` in place of
-`latest`. Those tags still exist and `aio` no longer moves. Rolling back to
-such a build means pinning its `build-N-aio`: its `build-N` is the base image,
-which has no PostgreSQL or s6.
+```sh
+docker build --target omnibus -t silo:omnibus .
+```
+
+The default target, `runtime`, is Silo without the bundled services. The slow
+layers come first, in `runtime_deps` and `omnibus_deps`: Debian packages, FFmpeg,
+GPU runtimes, PostgreSQL, Redis, Meilisearch and s6. The files that change with
+each commit come last, so an update downloads little more than the new binary.
+
+On each push to main, `.github/workflows/docker.yml` runs CI and builds the image
+at the same time:
+
+1. `frontend`, `binary` and `darwin-node-build` compile outside the image build,
+   where Go's build cache survives between runs. `darwin-node` signs and
+   notarizes the macOS node.
+2. `image` adds those files to the cached layers and pushes each architecture
+   without a tag. It passes the date as `DEPS_DATE`, so the first build of each day
+   reinstalls the packages and picks up Debian security updates.
+3. `publish` waits for CI on the same commit, then tags the image `<full SHA>`,
+   `build-N` and `dev`, plus `latest` until the first release. A published
+   release adds its version tags and moves `latest`; see
+   [release versioning](../release-versioning.md#container-tags).
+
+A push never cancels a running build. When several commits land during one, the
+next run builds only the newest.
+
+The registry also holds tags that no longer move. `<full SHA>-base` is a base
+image, without PostgreSQL or s6. Builds from before the omnibus layout published
+their base image as `<full SHA>`, `build-N` and `latest`, and the omnibus image
+under the same tags with `-aio` added, with `aio` in place of `latest`. Rolling
+back to such a build means pinning its `build-N-aio`.
 
 The omnibus image is not a drop-in replacement for the base image, which an
 install that pulled `latest` before this layout ran. It runs Silo as `PUID` (911 unless set) instead of root, so media that only root could

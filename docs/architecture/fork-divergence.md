@@ -419,3 +419,9 @@ deferrals). Git history preserves the earlier text.
 - Earlier: full upstream merge (#908) plus follow-on syncs (#911–#924)
   reaching 0-behind on ancestry; playback fixes, French audio/subtitle
   prioritization, Vio branding defaults, artwork-repair directory match.
+
+## 2026-12-30 upstream sync 51e73a177a
+
+- Merged `Silo-Server/silo-server` main `51e73a177a` (63 commits after `d424ad9f3d`) into `edge` as a merge commit. Adopted the new upstream server, catalog, scanner, metadata, artwork, playback, notification, web, contract and locale changes in fork shape.
+- Kept the fork's nine-step setup wizard with its Requests and Streaming steps (`web/src/pages/SetupWizard.tsx`, `web/src/pages/setup-wizard/`) instead of upstream #7220's six-screen wizard. Upstream's new `web/src/pages/setup/` screens and `/setup/ready` route are not carried; porting the fork onboarding steps into that flow is its own tracked slice.
+- Kept the fork's absent files absent where upstream modified them during this window: scanner book metadata home (`internal/scanner/book_home.go`), scanner snapshot/walk tests, `internal/metadata/local_sidecar_match.go`, `internal/api/handlers/playback_v3_surround.go` and its finish-history test, `internal/transcodenode/live.go` and test, the playback-v3 direct-decision fixtures, `docs/architecture/tv-channels.md`, and the split `scripts/ci/db-contracts/internal/*` lists the fork does not use. Their owning E4/E7 slices remain tracked rather than reintroducing files without the fork APIs.

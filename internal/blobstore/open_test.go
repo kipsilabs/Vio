@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +50,18 @@ func (s *testSettings) SetIfAbsent(_ context.Context, key, value string) (bool, 
 	}
 	s.values[key] = value
 	return true, nil
+}
+
+func (s *testSettings) UpdateAtomic(_ context.Context, update func(map[string]string) (map[string]string, error)) error {
+	writes, err := update(maps.Clone(s.values))
+	if err != nil {
+		return err
+	}
+	for key, value := range writes {
+		s.writes++
+		s.values[key] = value
+	}
+	return nil
 }
 
 // newTestS3Client serves a bucket that accepts writes and reports every other
@@ -104,38 +117,71 @@ func TestOpenRecordsIdentityOnFirstStreamedWrite(t *testing.T) {
 	}
 }
 
-// The private bucket is a different location from the catalog's assets. It
-// records a separate identity without claiming the assets location.
-func TestOpenS3KeepsBucketIdentitiesSeparate(t *testing.T) {
-	settings := &testSettings{values: map[string]string{}}
-	public := newTestS3Client(t, "assets")
-	private := newTestS3Client(t, "operational")
-	stores, backend, err := Open(context.Background(), Options{
-		Backend: BackendS3, S3: public, S3Private: private, Settings: settings,
-	})
+// pathPending reports a saved artwork folder other than root.
+func pathPending(root string) func(map[string]string) bool {
+	return func(saved map[string]string) bool { return saved["artwork.local_path"] != root }
+}
+
+// A server whose first write lands in the old location after another one was
+// saved records the old one, and then refuses to start.
+func TestFirstWriteWaitsForSavedLocation(t *testing.T) {
+	for name, write := range map[string]func(Store) error{
+		"put":        func(s Store) error { return s.Put(t.Context(), "tmdb/a.webp", []byte("x")) },
+		"put stream": func(s Store) error { return s.PutStream(t.Context(), "tmdb/a.webp", strings.NewReader("x"), "") },
+		"create exclusive": func(s Store) error {
+			return CreateExclusive(t.Context(), s, "tmdb/a.webp", strings.NewReader("x"), "")
+		},
+		"record identity": func(s Store) error { return RecordIdentity(t.Context(), s) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			settings := &testSettings{values: map[string]string{"artwork.local_path": "/srv/other"}}
+			stores, _, err := Open(t.Context(), Options{Backend: BackendLocal, LocalPath: root, Settings: settings, LocationPending: pathPending(root)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := write(stores.Assets); !errors.Is(err, ErrLocationPending) {
+				t.Fatalf("write error = %v, want ErrLocationPending", err)
+			}
+			if _, err := stores.Assets.Stat(t.Context(), "tmdb/a.webp"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("Stat() error = %v, want nothing written", err)
+			}
+			if settings.values[IdentitySettingKey] != "" {
+				t.Fatalf("recorded %q while a change waits", settings.values[IdentitySettingKey])
+			}
+
+			settings.values["artwork.local_path"] = root // The admin puts it back.
+			if err := write(stores.Assets); err != nil {
+				t.Fatal(err)
+			}
+			if settings.values[IdentitySettingKey] != stores.Assets.Identity() {
+				t.Fatalf("identity not recorded: %#v", settings.values)
+			}
+		})
+	}
+}
+
+// savingReader saves another artwork folder while its content is stored.
+type savingReader struct {
+	io.Reader
+	settings *testSettings
+}
+
+func (r savingReader) Read(p []byte) (int, error) {
+	r.settings.values["artwork.local_path"] = "/srv/other"
+	return r.Reader.Read(p)
+}
+
+func TestLocationSavedDuringFirstWriteIsNotRecorded(t *testing.T) {
+	root := t.TempDir()
+	settings := &testSettings{values: map[string]string{"artwork.local_path": root}}
+	stores, _, err := Open(t.Context(), Options{Backend: BackendLocal, LocalPath: root, Settings: settings, LocationPending: pathPending(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backend != BackendS3 {
-		t.Fatalf("backend=%q", backend)
-	}
-	if stores.Local() {
-		t.Fatal("s3 backend reported as local")
-	}
-	if stores.Operational == nil || stores.Operational == stores.Assets {
-		t.Fatal("s3 backend did not open a separate operational store")
-	}
-	if !strings.Contains(stores.Operational.Identity(), "operational") {
-		t.Fatalf("operational identity = %q", stores.Operational.Identity())
-	}
-	if got := settings.values[OperationalIdentitySettingKey]; got != stores.Operational.Identity() {
-		t.Fatalf("private identity = %q, want %q", got, stores.Operational.Identity())
-	}
-	if err = stores.Operational.Put(context.Background(), "diagnostics/1/report.tar.gz", []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	if settings.values[IdentitySettingKey] != "" {
-		t.Fatalf("private bucket write recorded an identity: %#v", settings.values)
+	err = stores.Assets.PutStream(t.Context(), "tmdb/a.webp", savingReader{strings.NewReader("x"), settings}, "")
+	if !errors.Is(err, ErrLocationPending) || settings.values[IdentitySettingKey] != "" {
+		t.Fatalf("PutStream() error = %v, recorded %q; want ErrLocationPending and nothing recorded", err, settings.values[IdentitySettingKey])
 	}
 }
 

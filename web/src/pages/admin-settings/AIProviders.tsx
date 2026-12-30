@@ -256,6 +256,7 @@ function TypeCard({
     <button
       type="button"
       role="radio"
+      data-slot="choice-card"
       aria-checked={selected}
       onClick={onSelect}
       className={cn(
@@ -265,6 +266,7 @@ function TypeCard({
     >
       <span
         aria-hidden="true"
+        data-slot="monogram"
         className={cn(
           "grid size-8 shrink-0 place-items-center rounded-md text-xs font-bold",
           monogram[1],
@@ -293,7 +295,8 @@ const CHATGPT_TYPE = "chatgpt";
  * Connects a provider in two steps: what kind it is, then where it is and its
  * key. `types` is never empty while the dialog is open. `capability` is what a
  * new custom endpoint is assumed to serve until the administrator says
- * otherwise.
+ * otherwise. It stays open while Add is pending, so a caller staging the new
+ * provider from `onCreated` gets it before moving on.
  */
 export function AddAIProviderDialog({
   open,
@@ -359,7 +362,10 @@ function AddAIProviderSteps({
     return (
       <>
         <DialogHeader>
-          <p className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase">
+          <p
+            data-slot="dialog-step"
+            className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase"
+          >
             {t("web.admin.settings.ai.providers.step", { current: "2", total: "2" })}
           </p>
           {/* A flex title ignores the header's text-center, so center it on phones. */}
@@ -387,7 +393,10 @@ function AddAIProviderSteps({
   return (
     <>
       <DialogHeader>
-        <p className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase">
+        <p
+          data-slot="dialog-step"
+          className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase"
+        >
           {t("web.admin.settings.ai.providers.step", { current: "1", total: "2" })}
         </p>
         <DialogTitle>{t("web.admin.settings.ai.providers.addTitle")}</DialogTitle>
@@ -615,6 +624,7 @@ function ProviderPanel({
                 <button
                   key={capability}
                   type="button"
+                  data-slot="choice-chip"
                   aria-pressed={on}
                   disabled={locked}
                   onClick={() =>

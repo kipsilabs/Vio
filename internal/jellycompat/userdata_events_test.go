@@ -3,11 +3,9 @@ package jellycompat
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -135,49 +133,39 @@ func TestUserDataChangedForTranslatesOnlyTheSessionsOwnChanges(t *testing.T) {
 	}
 }
 
-func TestSocketForwardsUserDataChangedForTheSession(t *testing.T) {
-	sessions := NewSessionStore(time.Hour, nil)
-	session := Session{Token: "token-1", StreamAppUserID: 3, ProfileID: "profile-1", PseudoUserID: uuid.New()}
-	if err := sessions.Put(session); err != nil {
-		t.Fatal(err)
-	}
-	events := newFakeUserStateEvents()
-	codec := NewResourceIDCodec()
-	server := httptest.NewServer(NewSocketHandlerWithUserData(sessions, nil, events, codec))
-	defer server.Close()
-
-	header := http.Header{"X-Emby-Token": []string{"token-1"}}
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), header)
-	if response != nil {
-		defer func() { _ = response.Body.Close() }()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var msg wsMessage
-	if err := conn.ReadJSON(&msg); err != nil || msg.MessageType != "ForceKeepAlive" {
-		t.Fatalf("initial message %+v err=%v", msg, err)
-	}
-
-	played := true
-	// Another profile's change must not reach this socket; the session's own does.
-	events.envelopes <- userStateEnvelope(t, 3, "profile-2", userStateChangedPayload{ProfileID: "profile-2", ContentID: "movie-2", Change: userStateChangeWatched, Played: &played})
-	events.envelopes <- userStateEnvelope(t, 3, "profile-1", userStateChangedPayload{ProfileID: "profile-1", ContentID: "movie-1", Change: userStateChangeWatched, Played: &played})
-
-	if err := conn.ReadJSON(&msg); err != nil {
-		t.Fatal(err)
-	}
-	if msg.MessageType != wsUserDataChanged {
-		t.Fatalf("message %+v", msg)
-	}
-	var data userDataChangedMessage
-	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		t.Fatal(err)
-	}
-	if data.UserID != compatUserID(session.PseudoUserID) || len(data.UserDataList) != 1 ||
-		data.UserDataList[0].ItemID != codec.EncodeStringID(EncodedIDItem, "movie-1") {
-		t.Fatalf("data %+v", data)
+// Home skips a reload when the viewer's marker still matches, so a change made
+// through a Jellyfin client has to replace it. A running play's position report
+// must not, or every open Home would reload every few seconds.
+func TestCompatChangesReplaceTheHomeMarker(t *testing.T) {
+	hub := evt.NewHub("node", nil)
+	session := &Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1"}
+	users := &directUserDataService{storeProvider: compatTestUserStoreProvider{store: newJellycompatUserStore(t)}, events: hub}
+	play, _, item, source := newReportLivenessHandler("upstream-1", true)
+	play.events = hub
+	report := `{"PlaySessionId":"play-1","ItemId":"` + item + `","MediaSourceId":"` + source + `","PositionTicks":600000000}`
+	for _, tc := range []struct {
+		name    string
+		change  func() error
+		changes bool
+	}{
+		{"position report", func() error { postProgressReport(play, report); return nil }, false},
+		{"favorite", func() error { return users.AddFavorite(t.Context(), session, "movie-1") }, true},
+		{"favorite removed", func() error { return users.RemoveFavorite(t.Context(), session, "movie-1") }, true},
+		{"stop", func() error {
+			r := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Stopped", strings.NewReader(report))
+			play.HandleSessionPlayingStopped(httptest.NewRecorder(), r.WithContext(context.WithValue(r.Context(), compatSessionKey, session)))
+			return nil
+		}, true},
+	} {
+		before, sibling := hub.UserStateMarker(1, "profile-1"), hub.UserStateMarker(1, "profile-2")
+		if err := tc.change(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if changed := hub.UserStateMarker(1, "profile-1") != before; changed != tc.changes {
+			t.Errorf("%s: marker changed = %v, want %v", tc.name, changed, tc.changes)
+		}
+		if hub.UserStateMarker(1, "profile-2") != sibling {
+			t.Errorf("%s: another profile's marker changed", tc.name)
+		}
 	}
 }

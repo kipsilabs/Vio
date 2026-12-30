@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -632,18 +633,52 @@ func TestClientRetriesProviderRateLimits(t *testing.T) {
 	}
 }
 
-// A caller that finds its object stored skips the PUT, so the check waits for
-// the fence too: otherwise it could reuse an object a storage move left behind.
-func TestObjectMatchesWaitsForTheFence(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var heads atomic.Int32
-		client := newMutationFenceTestClient(func(*http.Request) (*http.Response, error) {
-			heads.Add(1)
-			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}, nil
+// Artwork waits out an outage but counts a refusal, so the two must not be
+// confused.
+func TestUnavailableSeparatesOutagesFromRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int   // answered
+		err    error // or not answered
+		want   bool
+	}{
+		{"server error", http.StatusServiceUnavailable, nil, true},
+		{"rate limit", http.StatusTooManyRequests, nil, true},
+		{"unreachable", 0, syscall.ECONNREFUSED, true},
+		{"no access", http.StatusForbidden, nil, false},
+		{"caller gave up", 0, context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client := newMutationFenceTestClient(func(r *http.Request) (*http.Response, error) {
+					if errors.Is(tc.err, context.Canceled) {
+						cancel()
+					}
+					if tc.err != nil {
+						return nil, tc.err
+					}
+					return &http.Response{StatusCode: tc.status, Body: http.NoBody, Request: r}, nil
+				})
+				err := client.PutObject(ctx, client.Bucket(), "tmdb/poster.webp", []byte("poster"))
+				if err == nil || Unavailable(err) != tc.want {
+					t.Fatalf("Unavailable(%v) = %v, want %v", err, Unavailable(err), tc.want)
+				}
+			})
 		})
-		release, err := client.BeginMutationFence(t.Context())
-		if err != nil {
-			t.Fatal(err)
+	}
+}
+
+// DeleteObjectsChecked runs its check before every request it sends, so a
+// lock lost during a long delete stops it at the next batch.
+func TestDeleteObjectsCheckedStopsBeforeSend(t *testing.T) {
+	batchRequests := func(server *s3TestServer) []recordedRequest {
+		var out []recordedRequest
+		for _, req := range server.Requests() {
+			if req.Method == http.MethodPost && strings.Contains(req.RawQuery, "delete") {
+				out = append(out, req)
+			}
 		}
 		done := make(chan error, 1)
 		go func() {

@@ -15,7 +15,7 @@ import {
 import { ENGINE_DV_BL_COMPAT_IDS, engineTransferForPlan } from "./engine/routing";
 import { fixturePlanV3 } from "./protocol-v3.fixtures";
 import { readMeasuredBandwidthKbps } from "./bandwidth-probe";
-import { FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 } from "./protocol-v3";
+import { FEATURE_HLS_CLIENT_CACHE_V3, FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 } from "./protocol-v3";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -144,6 +144,17 @@ describe("structured HDR capabilities", () => {
     expect(buildDeliveriesV3(probe, chromeUA).progressive?.features).toEqual([
       "explicit_codec_lists_v1",
     ]);
+  });
+
+  it("offers the HLS cache only when the disk buffer is on and hls.js plays the stream", () => {
+    const offered = (ua: string, buffersOnDisk: boolean, nativeHLS = false) =>
+      buildDeliveriesV3({ ...probe, nativeHLS }, ua, null, {
+        buffersOnDisk,
+      }).hls?.features.includes(FEATURE_HLS_CLIENT_CACHE_V3);
+
+    expect(offered(chromeUA, true)).toBe(true);
+    expect(offered(chromeUA, false)).toBe(false);
+    expect(offered(safariUA, true, true)).toBe(false);
   });
 
   it("keeps Chromium native-HLS evidence scoped to its hls.js engine", () => {

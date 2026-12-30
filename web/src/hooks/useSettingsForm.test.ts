@@ -5,18 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useHasUnsavedChanges } from "./useUnsavedChanges";
 import { useSettingsForm } from "./useSettingsForm";
-import { useStepSubmit } from "@/pages/setup-wizard/useStep";
 
-const { mutateAsync, markDone, snapshot, authority, saveBaseline } = vi.hoisted(() => ({
+const { mutateAsync, snapshot, authority, saveBaseline } = vi.hoisted(() => ({
   mutateAsync: vi.fn(),
   // The snapshot the next save is guarded against.
   saveBaseline: { current: undefined as Record<string, string> | undefined },
   markDone: vi.fn(),
   snapshot: { loaded: true, values: undefined as Record<string, string> | undefined },
   authority: { profileId: "profile-a" },
-}));
-vi.mock("@/pages/setup-wizard/WizardContext", () => ({
-  useWizardContext: () => ({ markDone }),
 }));
 vi.mock("@/api/client", () => ({
   captureProfileRequestContext: () => ({
@@ -48,7 +44,6 @@ vi.mock("@/hooks/queries/admin/settings", () => ({
 afterEach(() => {
   cleanup();
   mutateAsync.mockReset();
-  markDone.mockReset();
   snapshot.loaded = true;
   snapshot.values = undefined;
   authority.profileId = "profile-a";
@@ -98,31 +93,15 @@ describe("useSettingsForm save()", () => {
     expect(result.current.dirtyCount).toBe(1);
   });
 
-  it.each([false, true])(
-    "advances the wizard only after a successful save (failure=%s)",
-    async (failure) => {
-      if (failure) mutateAsync.mockRejectedValue(new Error("412 precondition failed"));
-      else
-        mutateAsync.mockResolvedValue({
-          values: { "branding.server_name": "Casa" },
-          restart_required: false,
-        });
-      const { result } = renderHook(() => {
-        const form = useSettingsForm({ keys: KEYS });
-        return { form, step: useStepSubmit("server", form, "Save failed") };
-      });
-      act(() => result.current.form.setValue("branding.server_name", "Casa"));
-      await act(async () => {
-        await result.current.step.handleSubmit({ preventDefault() {} } as Parameters<
-          typeof result.current.step.handleSubmit
-        >[0]);
-      });
-
-      if (failure) expect(markDone).not.toHaveBeenCalled();
-      else expect(markDone).toHaveBeenCalledWith("server");
-      expect(result.current.form.dirtyCount).toBe(failure ? 1 : 0);
-    },
-  );
+  it("keeps the edits when a save fails", async () => {
+    mutateAsync.mockRejectedValue(new Error("412 precondition failed"));
+    const { result } = renderHook(() => useSettingsForm({ keys: KEYS }));
+    act(() => result.current.setValue("branding.server_name", "Casa"));
+    await act(async () => {
+      await expect(result.current.save()).rejects.toThrow("412");
+    });
+    expect(result.current.dirtyCount).toBe(1);
+  });
 
   it("clears staged secrets when the acting profile changes", () => {
     const { result, rerender } = renderHook(() =>

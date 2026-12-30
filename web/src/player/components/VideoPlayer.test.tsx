@@ -13,9 +13,15 @@ import type {
   PlaybackRealtimeCommandEnvelope,
   PlaybackRealtimeEventEnvelope,
 } from "../realtime-protocol";
-import type { PlayerSubtitleInfo, VideoFitMode } from "../types";
-import { DELIVERED_NO_FRAMES_MS } from "../utils/deliveredNoFrames";
-import { STARTUP_TIMEOUT_MS } from "../utils/startupGuard";
+import type {
+  PlayerLiveOverlayState,
+  PlayerPlaybackTransport,
+  PlayerSubtitleInfo,
+  VideoFitMode,
+} from "../types";
+import { ChannelBar } from "@/components/tv/ChannelBar";
+import { DiskBuffer } from "../diskBuffer";
+import { DISK_BUFFER_CHOICES, setDiskBufferLimitBytes } from "../diskBuffer/settings";
 import { VideoPlayer } from "./VideoPlayer";
 import { PROGRESSIVE_REMUX_SEEK_NO_BYTES_MS } from "./VideoPlayer";
 
@@ -8099,6 +8105,63 @@ describe("VideoPlayer lost connection", () => {
     expect(onPlanFailure.mock.calls[0]?.[0]).toMatchObject({ classification: "network_error" });
     expect(hlsJS.startLoad).toHaveBeenCalledOnce();
   });
+
+  it("reconnects at an unbuffered seek target inside the window of a draining HLS stream", async () => {
+    const onConnectionLost = vi.fn();
+    const onReanchorSeek = vi.fn();
+    const onSeek = vi.fn();
+    const { video } = await drainingHlsStream({ onConnectionLost, onReanchorSeek, onSeek });
+    Object.defineProperty(video, "paused", { configurable: true, value: true });
+    fireEvent.pause(video);
+    expect(onConnectionLost).not.toHaveBeenCalled();
+
+    act(() => controls.current?.onSeek(1_200));
+
+    expect(onReanchorSeek).not.toHaveBeenCalled();
+    // A change queued behind the replan in flight resumes at the target too.
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(1_200);
+    expect(onConnectionLost).toHaveBeenCalledExactlyOnceWith(1_200, false);
+  });
+
+  it("plays a seek target on disk after hls.js gave up, without a reconnect", async () => {
+    vi.stubGlobal("indexedDB", { databases: vi.fn(async () => []) });
+    setDiskBufferLimitBytes(DISK_BUFFER_CHOICES[1]);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(DiskBuffer.prototype, "holds").mockImplementation((position) => position === 1_200);
+    try {
+      const onConnectionLost = vi.fn();
+      const { video } = await drainingHlsStream({ onConnectionLost });
+      hlsJS.startLoad.mockClear();
+
+      act(() => controls.current?.onSeek(1_200));
+      expect(video.currentTime).toBe(1_200);
+      expect(hlsJS.startLoad).toHaveBeenCalledExactlyOnceWith(1_200, true);
+      expect(onConnectionLost).not.toHaveBeenCalled();
+    } finally {
+      setDiskBufferLimitBytes(0);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { reanchored: false, reconnectsAt: [1_200, true] },
+    { reanchored: true, reconnectsAt: null },
+  ])(
+    "reanchors a draining HLS stream's seek outside the window first (reanchored: $reanchored)",
+    async ({ reanchored, reconnectsAt }) => {
+      const onConnectionLost = vi.fn();
+      const onReanchorSeek = vi.fn(() => Promise.resolve(reanchored));
+      await drainingHlsStream({ onConnectionLost, onReanchorSeek }, false);
+
+      await act(async () => {
+        await controls.current?.onSeek(1_200);
+      });
+
+      expect(onReanchorSeek).toHaveBeenCalledExactlyOnceWith(1_200);
+      if (reconnectsAt) expect(onConnectionLost).toHaveBeenCalledExactlyOnceWith(...reconnectsAt);
+      else expect(onConnectionLost).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("VideoPlayer blocked autoplay", () => {

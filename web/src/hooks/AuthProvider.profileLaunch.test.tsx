@@ -1,12 +1,13 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getProfileToken, setAccessToken, setProfileToken } from "@/api/client";
 import type { Profile } from "@/api/types";
 import { queryClient } from "@/lib/query-client";
-import { getProfileLaunchMode, setProfileLaunchMode } from "@/lib/profileLaunch";
-import { storage } from "@/utils/storage";
+import { setProfileLaunchMode } from "@/lib/profileLaunch";
+import { markCriticalContentLoaded, useCriticalContentLoaded } from "@/lib/startupPriority";
+import { rereadProfileChoice, storage } from "@/utils/storage";
 import { AuthProvider, useAuth } from "./useAuth";
 
 // The real session client runs underneath, so the stored profile, its PIN
@@ -151,7 +152,83 @@ describe("AuthProvider profile at launch", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reopens the last profile with its PIN proof by default", async () => {
+  it("holds background reads when the only unlocked profile skips the picker", async () => {
+    vi.stubGlobal("fetch", createServer([v2Profile("parent", false)]).fetch);
+    markCriticalContentLoaded(); // The sign-in screen outlasted the fallback.
+    const { result } = renderHook(useCriticalContentLoaded);
+    launch();
+    await waitFor(() => expect(screen.getByTestId("auth")).toHaveTextContent(/:parent$/));
+    expect(result.current).toBe(false);
+    act(() => markCriticalContentLoaded());
+  });
+
+  it("keeps an open tab on its profile when another tab picks one, also after a reload", async () => {
+    const tab = launch();
+    await restored();
+    click("pick kid");
+
+    pickInAnotherTab(parent, "pin-proof");
+
+    // This tab still shows the kid profile, so its requests stay the kid's.
+    const context = captureProfileRequestContext()!;
+    expect(context).toMatchObject({ profileId: "kid", profileToken: null });
+
+    // The PIN was entered in the other tab, so reloading must not open its profile.
+    tab.unmount();
+    enterTab(saveTab());
+    const reloaded = launch();
+    await restored();
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:kid");
+    expect(getProfileToken()).toBeNull();
+
+    // Nor when the other tab signed out and in first, which voids this tab's choice.
+    reloaded.unmount();
+    localStorage.setItem(EPOCH_KEY, "signed-in-again");
+    enterTab(saveTab());
+    launch();
+    await restored();
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none");
+    expect(getProfileToken()).toBeNull();
+    expect(rememberedProfile()).toEqual(["parent", "pin-proof"]);
+  });
+
+  it("asks who is watching when a PIN profile's tab is reopened after another pick", async () => {
+    const tab = launch();
+    await restored();
+    click("pick parent");
+    tab.unmount();
+    const closed = saveTab();
+
+    // While it is the last pick, the tab opens it, with the proof of a PIN changed since.
+    pickInAnotherTab(parent, "newer-proof");
+    enterTab(closed);
+    expect(getProfileToken()).toBe("newer-proof");
+
+    pickInAnotherTab(kid, null);
+    enterTab(closed);
+    launch();
+    await restored();
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none");
+    expect(getProfileToken()).toBeNull();
+    expect(rememberedProfile()).toEqual(["kid", null]);
+  });
+
+  it("does not forget the other tab's profile when its own is refused", async () => {
+    launch();
+    await restored();
+    click("pick kid");
+    pickInAnotherTab(parent, "pin-proof");
+
+    act(() => reportProfileUnverified("kid", null, captureProfileRequestContext()!));
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none");
+    expect(rememberedProfile()).toEqual(["parent", "pin-proof"]);
+
+    // Picking here makes it the last choice, without the other tab's proof.
+    click("pick kid");
+    expect(rememberedProfile()).toEqual(["kid", null]);
+  });
+
+  it("follows another tab's sign-out, then its sign-in to the same account", async () => {
     rememberParentProfile();
     setProfileToken("pin-proof");
 

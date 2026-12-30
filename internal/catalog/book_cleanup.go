@@ -21,6 +21,33 @@ type BookCleanupScope struct {
 	SeenPaths        map[string]bool
 }
 
+// ReconcileBookCleanupTx stages the walk's observations and reconciles book
+// memberships and orphans. Trash removal must use the same transaction when
+// consulting the staged paths.
+func (r *LibraryItemRepository) ReconcileBookCleanupTx(ctx context.Context, tx pgx.Tx, folderID int, scope *BookCleanupScope) (int, int, []string, error) {
+	if len(scope.SeenPaths) > 0 {
+		// Bytewise keys: building the index by the database's language rules
+		// takes several times as long, and only equality is ever asked of it.
+		if _, err := tx.Exec(ctx, `CREATE TEMP TABLE book_scan_seen_paths (path text COLLATE "C" PRIMARY KEY) ON COMMIT DROP`); err != nil {
+			return 0, 0, nil, fmt.Errorf("creating book scan observations: %w", err)
+		}
+		next, stop := iter.Pull(maps.Keys(scope.SeenPaths))
+		defer stop()
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "book_scan_seen_paths"}, []string{"path"}, pgx.CopyFromFunc(func() ([]any, error) {
+			path, ok := next()
+			if !ok {
+				return nil, nil
+			}
+			return []any{path}, nil
+		})); err != nil {
+			return 0, 0, nil, fmt.Errorf("writing book scan observations: %w", err)
+		}
+	}
+	return r.reconcileMembershipsTx(ctx, tx, folderID, nil, scope.ProtectedRoots, scope, reconcileMissingFiles)
+}
+
+// EligibleFilesSQL adds the scope for missing-file selection and trash. The
+// caller supplies the missing_since check and aliases media_files as mf.
 func (scope *BookCleanupScope) EligibleFilesSQL(firstArg int) (string, []any) {
 	var sql string
 	var args []any

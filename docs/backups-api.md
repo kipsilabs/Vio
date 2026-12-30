@@ -29,6 +29,9 @@ whether it is set. A save that switches `backup.destination` to `s3` answers
 without an endpoint and a bucket. `backup.s3.key_acknowledged` is written
 only by the acknowledge-key operation; the settings API refuses it.
 
+Turning off `backup.include_subtitles` omits tracks from subtitle sites.
+Backups that include files still keep uploads, transcriptions and translations.
+
 ## Operations
 
 | Operation | Purpose |
@@ -587,6 +590,9 @@ attachment (`silo-profile.json`): watch history and progress, ratings,
 favorites and watchlist, personal collections, dismissals, preferences, and
 notification preferences, leaving out titles the profile may not see now.
 It holds no account fields, password or PIN hashes, or access fields.
+If a data type fails its import checks, export returns `409 conflict`
+without an attachment. The response and server log name the affected
+data type when known and omit private values.
 
 `POST /profile/import` takes that document (at most 64 MiB) and merges it
 into the acting profile in one transaction: newer progress wins, plays,
