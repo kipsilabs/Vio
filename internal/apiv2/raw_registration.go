@@ -72,6 +72,7 @@ func RawSuccessStatus(method, protocol string, status int) bool {
 // runs here. Missing authorization dependencies still fail closed.
 func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	op := raw.Operation
+	applyFallbackOriginDecisions(&op)
 	fail := func(message string) { panic(fmt.Sprintf("apiv2: %s: %s", op.OperationID, message)) }
 	if err := checkOperation(op); err != nil {
 		fail(err.Error())
@@ -152,9 +153,11 @@ func RegisterRaw(reg *Registry, raw RawOperation, handler http.Handler) {
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
+	reg.recordOrigins(op.OperationID, op.Origins)
 	op.Metadata[metaClass] = op.Class
 	op.Metadata[metaPermission] = op.Permission
 	op.Metadata[metaDemoRestricted] = op.DemoRestricted
+	recordOriginDecisions(&op)
 	op.Metadata[metaProfileOptional] = op.ProfileOptional
 	op.Metadata[metaHouseholdGate] = op.HouseholdProfileGate
 	op.Metadata[metaRateLimitBucket] = op.RateLimitBucket

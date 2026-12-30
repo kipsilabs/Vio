@@ -349,6 +349,7 @@ func (reg *Registry) Declared() []Declared {
 // forbids: registration runs at startup, where a panic is a build failure,
 // not a request failure.
 func Register[I, O any](reg *Registry, op Operation, handler func(context.Context, *I) (*O, error)) {
+	applyFallbackOriginDecisions(&op)
 	handler = prepareCapabilityOperation(&op, handler)
 	reg.recordOrigins(op.OperationID, op.Origins)
 	reg.recordPermission(op.Permission, op.OperationID)
