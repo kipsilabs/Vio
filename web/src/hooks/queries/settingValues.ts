@@ -149,6 +149,18 @@ function activeProfileId() {
  * store that layers optimistic updates on top of an effective read (sidebar
  * pins) can target the exact entry that read populated.
  */
+function usesDefaultResolveContext(options?: {
+  libraryIds?: readonly number[];
+  seriesIds?: readonly string[];
+  deviceId?: string;
+  profileId?: string;
+}) {
+  const { libraryIds, seriesIds, deviceId, profileId } = options ?? {};
+  if (libraryIds?.length || seriesIds?.length) return false;
+  if (deviceId) return false;
+  return (profileId ?? activeProfileId()) === activeProfileId();
+}
+
 export function effectiveSettingsQueryKey(options?: {
   keys?: readonly SettingKey[];
   libraryIds?: readonly number[];
@@ -157,6 +169,12 @@ export function effectiveSettingsQueryKey(options?: {
   profileId?: string;
 }) {
   const { keys, libraryIds, seriesIds, deviceId, profileId } = options ?? {};
+  const defaultContext = usesDefaultResolveContext({
+    libraryIds,
+    seriesIds,
+    deviceId,
+    profileId,
+  });
   return [
     ...settingsKeys.all,
     "values",
@@ -167,7 +185,10 @@ export function effectiveSettingsQueryKey(options?: {
     // serve one device's settings as another's.
     profileId ?? activeProfileId(),
     deviceId ?? "",
-    keys ? [...keys].sort().join(",") : "*",
+    // The default context ignores the caller's subset: every such read shares
+    // the all-keys entry. A content or named-identity read keeps its keys so a
+    // series view and a device screen cannot collide.
+    !defaultContext && keys ? [...keys].sort().join(",") : "*",
     libraryIds ? [...libraryIds].sort().join(",") : "",
     seriesIds ? [...seriesIds].sort().join(",") : "",
   ] as const;
@@ -202,14 +223,24 @@ export function useEffectiveSettings(options?: {
   // Subscribing to the auth context re-renders every reader when that happens;
   // the header itself comes from storage, so the gate reads the same source.
   useOptionalAuth();
+  const defaultContext = usesDefaultResolveContext({
+    libraryIds,
+    seriesIds,
+    deviceId,
+    profileId,
+  });
   const hasActiveProfile = activeProfileId() !== null;
 
   return useQuery({
     queryKey: effectiveSettingsQueryKey({ keys, libraryIds, seriesIds, deviceId, profileId }),
-    queryFn: () =>
-      keys?.length
-        ? loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId })
-        : fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId }),
+    queryFn: () => {
+      // A default-context read shares the all-keys cache entry, so it asks for
+      // the whole remote set rather than the caller's subset.
+      if (defaultContext || !keys?.length) {
+        return fetchEffectiveSettings({ libraryIds, seriesIds, deviceId, profileId });
+      }
+      return loadEffectiveSettingsBatched({ keys, libraryIds, seriesIds, deviceId, profileId });
+    },
     enabled: hasActiveProfile && (options?.enabled ?? true),
     staleTime: 5 * 60 * 1000,
   });

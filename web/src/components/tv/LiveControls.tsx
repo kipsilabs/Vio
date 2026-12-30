@@ -230,6 +230,7 @@ function CaptionControl({ captions }: { captions: LiveCaptions }) {
       </button>
       {open && menu && (
         <PlayerMenuSurface
+          title={t("web.subtitles.menu.tracksLabel")}
           anchorRef={anchor}
           className="hud-popover w-[17rem] max-w-[calc(100vw-6rem)]"
           onClose={() => setOpen(false)}
