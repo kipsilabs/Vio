@@ -6,10 +6,6 @@ run:
   # and a cold full-tree analysis needs well over 15m; 15m made those runs fail
   # with "Timeout exceeded" instead of reporting findings.
   timeout: 45m
-  # The hosted runner has 16 GiB RAM. Default concurrency (one analysis per
-  # CPU) exhausts it on a cold full-tree run and the runner is shut down;
-  # two concurrent package loads fit while staying inside the timeout.
-  concurrency: 2
   # Wait for another run on this machine to finish instead of failing after
   # 5s with "parallel golangci-lint is running". A cold run saturates every
   # core, so queueing concurrent runs (several agents, several worktrees)
