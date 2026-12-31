@@ -503,6 +503,8 @@ type MetadataService struct {
 	localSidecars           localSidecarStore
 	dbPool                  *pgxpool.Pool
 	orderWriteSlots         chan struct{} // see lockEpisodeOrderWrites; nil without a bound
+	providerRPCSemOnce      sync.Once
+	providerRPCSem          chan struct{}
 	recsStaler              RecommendationStaler
 
 	dedupLocks      keyedDedupLocks
@@ -1653,6 +1655,9 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 	// item-level phase: an Identify, and a refresh whose local files conflict
 	// with an admin's Identify choice.
 	skipLocalProvider := req.Mode == ModeIdentify
+	// confirmedTMDBID is the TMDB ID of an initial match that TMDB itself
+	// returned in this run, so its details are unlikely to reject it.
+	var confirmedTMDBID string
 
 	switch req.Mode {
 	case ModeInitialMatch:
@@ -2041,6 +2046,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		if matched && winner != nil {
 			maps.Copy(replacedProviderIDKeys,
 				applyCandidateProviderIDConsensus(accumulatedIDs, winner, quarantinedProviderIDKeys))
+			confirmedTMDBID = winner.ConfirmedProviderIDs["tmdb"]
 		}
 
 	case ModeIdentify:
@@ -2270,7 +2276,14 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 	// localMetadataUnreadable marks the levels where a fill-empty pass went on
 	// without a local sidecar it could not read (withLocalMetadataUnreadable).
 	var localMetadataUnreadable localArtworkLevel
-	for _, p := range itemChain {
+	var early map[*PluginProvider]*earlyDetails
+	defer func() {
+		for _, lookup := range early { // A run can end before it uses one.
+			lookup.stop()
+			<-lookup.done
+		}
+	}()
+	for i, p := range itemChain {
 		mp, ok := p.(MetadataProvider)
 		if !ok {
 			continue
@@ -2283,7 +2296,7 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		if isIdentityHinter && skipLocalProvider {
 			continue
 		}
-		result, err := mp.GetMetadata(ctx, MetadataRequest{
+		metadataReq := MetadataRequest{
 			ProviderIDs:               accumulatedIDs,
 			ContentType:               contentType,
 			Language:                  req.Language,
@@ -2294,7 +2307,13 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			PrimarySidecarSearchPaths: primarySidecarSearchPaths,
 			GroupTitle:                groupTitle,
 			GroupYear:                 groupYear,
-		})
+		}
+		plugin, isPlugin := p.(*PluginProvider)
+		// Local providers come first in the chain and can still change the IDs.
+		if isPlugin && early == nil && confirmedTMDBID != "" && contentType == matchContentTypeMovie && onlyTMDBID(accumulatedIDs) {
+			early = startEarlyDetails(ctx, itemChain[i+1:], metadataReq)
+		}
+		result, err := early[plugin].orAsk(ctx, mp, metadataReq)
 		if keepStoredValuesOnLocalReadError(req.Mode, err) {
 			return nil, fmt.Errorf("metadata: %s: %w", p.Slug(), err)
 		}
@@ -12497,4 +12516,65 @@ func suppressTitleYearFallbackForTrustedIDs(query SearchQuery) SearchQuery {
 		}
 	}
 	return query
+}
+
+// maxConcurrentEpisodeFetches bounds in-flight GetEpisodes calls per series,
+// and maxConcurrentProviderRPCs bounds parallel fan-out RPCs across the
+// MetadataService so bulk workers do not burst provider rate limits.
+const (
+	maxConcurrentEpisodeFetches = 8
+	maxConcurrentProviderRPCs   = 32
+)
+
+func (s *MetadataService) providerRPCLimiter() chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.providerRPCSemOnce.Do(func() {
+		s.providerRPCSem = make(chan struct{}, maxConcurrentProviderRPCs)
+	})
+	return s.providerRPCSem
+}
+
+func acquireProviderRPCSlot(ctx context.Context, sem chan struct{}) (func(), error) {
+	if sem == nil {
+		return func() {}, nil
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// runIndexed calls call(i) for every i in [0, n), at most limit at a time.
+func runIndexed(n, limit int, call func(i int)) {
+	if n <= 1 || limit <= 1 {
+		for i := range n {
+			call(i)
+		}
+		return
+	}
+	panics := make([]any, n)
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := range n {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() {
+				panics[i] = recover()
+				<-sem
+				wg.Done()
+			}()
+			call(i)
+		}()
+	}
+	wg.Wait()
+	for _, p := range panics {
+		if p != nil {
+			panic(p)
+		}
+	}
 }
