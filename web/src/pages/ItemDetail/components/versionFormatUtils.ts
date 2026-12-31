@@ -126,6 +126,14 @@ export function buildQualitySummary(version: QualitySummarySource): string {
   return parts.join(" · ");
 }
 
+interface ShortVersionAudioTrack extends LanguageTrack {
+  codec?: string;
+  profile?: string;
+  title?: string;
+  embedded_title?: string;
+  channels?: number;
+}
+
 export interface ShortVersionLabelSource {
   season_number?: number | null;
   episode_number?: number | null;
@@ -135,18 +143,64 @@ export interface ShortVersionLabelSource {
   file_name?: string;
   resolution?: string;
   codec_video?: string;
+  codec_audio?: string;
+  container?: string;
+  audio_channels?: number;
   hdr?: boolean;
   video_tracks?: VideoRangeTrack[];
-  audio_tracks?: ReadonlyArray<LanguageTrack>;
+  audio_tracks?: ReadonlyArray<ShortVersionAudioTrack>;
+}
+
+/** The container/file format shown at the end of a short version label. */
+function shortFileFormat(source: ShortVersionLabelSource): string {
+  const container = source.container?.trim();
+  if (container && container.toLowerCase() !== "virtual") {
+    return container.toUpperCase();
+  }
+  const fileName = source.file_name?.trim() ?? "";
+  const extension = fileName.match(/\.([A-Za-z0-9]{2,5})(?:$|[?#])/)?.[1];
+  return extension ? extension.toUpperCase() : "";
+}
+
+function shortChannelLayout(channels?: number): string {
+  if (channels === 8) return "7.1";
+  if (channels === 6) return "5.1";
+  if (channels === 2) return "2.0";
+  return "";
+}
+
+/** The primary audio codec plus its channel layout, with Atmos when known. */
+function shortAudioFormat(source: ShortVersionLabelSource, scan: string): string {
+  const tracks = source.audio_tracks ?? [];
+  const codec = source.codec_audio?.trim() || "";
+  const track =
+    (codec
+      ? tracks.find((candidate) => candidate.codec?.trim().toLowerCase() === codec.toLowerCase())
+      : undefined) ?? tracks.find((candidate) => candidate.codec?.trim());
+  const primaryCodec = codec || track?.codec?.trim() || "";
+  const scanAtmos = /\bATMOS\b/i.test(scan);
+  if (!primaryCodec && !scanAtmos) return "";
+  let label = primaryCodec
+    ? mapAudioLabel(
+        primaryCodec,
+        (track ? audioTrackAtmosEvidence(track) : "") || (scanAtmos ? "Atmos" : undefined),
+      )
+    : "Atmos";
+  if (scanAtmos && !/atmos/i.test(label)) {
+    label = label ? `${label} Atmos` : "Atmos";
+  }
+  return [label, shortChannelLayout(track?.channels ?? source.audio_channels)]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /**
  * Display-only short label for AltMount-style virtual releases, e.g.
- * "⚡ ALT-4K - MULTI French - FLUX - DV HDR". Internal identity and the stored
- * raw label are untouched: callers keep the raw text for tooltips/details
- * and render this compact form in version lists. Returns undefined for
- * rows that are not AltMount-shaped releases, so ordinary edition labels
- * render unchanged.
+ * "⚡ ALT-4K - MULTI English/French - FLUX - DV HDR - EAC3 5.1 - MKV".
+ * Internal identity and the stored raw label are untouched: callers keep the
+ * raw text for tooltips/details and render this compact form in version lists.
+ * Returns undefined for rows that are not AltMount-shaped releases, so ordinary
+ * edition labels render unchanged.
  */
 export function shortVersionLabel(source: ShortVersionLabelSource): string | undefined {
   const raw = source.edition_raw ?? "";
@@ -177,17 +231,17 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
       ? "ALT"
       : undefined;
   const tier = namedTier ?? source.resolution;
-  const audioLabels = audioLanguageLabels(source.audio_tracks);
-  const hasFrench =
-    audioLabels.some((label) => /^french/i.test(label)) || /\bFRE(NCH)?\b|\bVF\b/i.test(scan);
+  const trackLabels = audioLanguageLabels(source.audio_tracks);
+  const languages = trackLabels.filter((label) => !/^(multi|dual)\b/i.test(label));
+  const scanFrench = /\b(?:TRUE)?FRE(?:NCH)?\b|\bVF[FI]?\b/i.test(scan);
+  if (scanFrench && !languages.some((label) => /^french/i.test(label))) {
+    languages.push("French");
+  }
   const isMulti =
-    audioLabels.length > 1 ||
-    audioLabels.some((label) => /^multi/i.test(label)) ||
+    languages.length > 1 ||
+    trackLabels.some((label) => /^(multi|dual)\b/i.test(label)) ||
     /\bMULTI\b|\bDUAL\b/i.test(scan);
-  const atmos = /\bATMOS\b/i.test(scan) ? "Atmos" : "";
-  const audio = [isMulti ? "MULTI" : "", hasFrench ? "French" : "", atmos]
-    .filter(Boolean)
-    .join(" ");
+  const audioLanguages = [isMulti ? "MULTI" : "", languages.join("/")].filter(Boolean).join(" ");
   let group = source.release_group?.trim();
   if (!group) {
     // Provider candidates often carry the release name only inside the raw
@@ -221,7 +275,14 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
         ? `S${(episodeMatch[1] ?? "").padStart(2, "0")}E${(episodeMatch[2] ?? "").padStart(2, "0")}`
         : "";
   const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
-  return cached + [tier, episodeCode, audio, group, repack, quality].filter(Boolean).join(" - ");
+  const format = shortFileFormat(source);
+  const audioFormat = shortAudioFormat(source, scan);
+  return (
+    cached +
+    [tier, episodeCode, audioLanguages, group, repack, quality, audioFormat, format]
+      .filter(Boolean)
+      .join(" - ")
+  );
 }
 
 /** The version fields a detail line reads. Both version shapes satisfy it. */

@@ -151,10 +151,28 @@ describe("shortVersionLabel", () => {
           "⚡ Cached · AltMount 4K - Movie (2026) [2160p]\nMovie.2026.DV.2160p.WEB.h265-GRACE\n💾 16.24 GB 🌐 NZBgeek",
         file_name: "1732479?result=d488cfd172067c52b18f0c08",
         resolution: "2160p",
-        audio_tracks: [{ language: "en" }, { language: "fr" }],
+        codec_audio: "eac3",
+        container: "mkv",
+        audio_tracks: [
+          { language: "en", codec: "eac3", channels: 6 },
+          { language: "fr", codec: "aac", channels: 2 },
+        ],
         video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
       }),
-    ).toBe("⚡ ALT-4K - MULTI French - GRACE - DV");
+    ).toBe("⚡ ALT-4K - MULTI English/French - GRACE - DV - EAC3 5.1 - MKV");
+  });
+
+  it("includes a single audio language, format and file-extension fallback when applicable", () => {
+    expect(
+      shortVersionLabel({
+        edition_raw: "AltMount FHD - Movie [1080p]",
+        release_group: "FLUX",
+        file_name: "Movie.2026.1080p.WEB-DL.mp4",
+        resolution: "1080p",
+        codec_audio: "aac",
+        audio_tracks: [{ language: "en", codec: "aac", channels: 2 }],
+      }),
+    ).toBe("ALT-FHD - English - FLUX - AAC 2.0 - MP4");
   });
 
   it("leaves ordinary non-virtual releases without a release group unshortened", () => {
