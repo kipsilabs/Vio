@@ -68,7 +68,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, dir stri
 	}
 	defer func() { _ = provider.Close() }()
 
-	if err := applyMigrationsLogged(ctx, provider, slog.Default(), migrationHeartbeatInterval, false); err != nil {
+	if err := applyMigrationsLogged(ctx, provider, slog.Default(), migrationHeartbeatInterval); err != nil {
 		return err
 	}
 	// Connections look up the vector types when they open. On a new database
@@ -224,8 +224,6 @@ func goMigrations() []*goose.Migration {
 		episodeAirDateIndexMigration(),
 		mediaItemCountIndexMigration(),
 		imageCacheTargetIndexMigration(),
-		episodeFileSortIndexesMigration(),
-		unanchoredEpisodeIndexMigration(),
 	}
 }
 

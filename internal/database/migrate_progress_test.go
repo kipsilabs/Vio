@@ -124,7 +124,7 @@ func TestApplyMigrationsLoggedPreservesGoosePendingCheck(t *testing.T) {
 		pendingErr: boom,
 	}
 	logger, _ := newMigrationTestLogger()
-	err := applyMigrationsLogged(t.Context(), stepper, logger, 0, false)
+	err := applyMigrationsLogged(t.Context(), stepper, logger, 0)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want pending check error", err)
 	}
@@ -147,7 +147,7 @@ func TestApplyMigrationsLoggedHeartbeatsWhileAMigrationRuns(t *testing.T) {
 	out.writes = make(chan string, 16)
 	done := make(chan error, 1)
 	go func() {
-		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond, false)
+		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond)
 	}()
 	<-stepStarted
 	deadline := time.NewTimer(2 * time.Second)
@@ -184,7 +184,7 @@ func TestApplyMigrationsLoggedStopsWhenAnotherNodeFinished(t *testing.T) {
 		},
 	}
 	logger, out := newMigrationTestLogger()
-	if err := applyMigrationsLogged(t.Context(), stepper, logger, 0, false); err != nil {
+	if err := applyMigrationsLogged(t.Context(), stepper, logger, 0); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `msg="database migrations finished" applied=1`) {
@@ -213,7 +213,7 @@ func TestApplyMigrationsLoggedHeartbeatsWhileStatusWaits(t *testing.T) {
 	out.writes = make(chan string, 16)
 	done := make(chan error, 1)
 	go func() {
-		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond, false)
+		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond)
 	}()
 	<-statusStarted
 
