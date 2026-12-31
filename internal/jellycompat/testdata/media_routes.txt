@@ -161,6 +161,7 @@ GET /api/v2/artwork/*	non-media
 HEAD /api/v2/artwork/*	non-media
 GET /socket	non-media
 GET /web	non-media
+HEAD /web	non-media
 CONNECT /web/*	non-media
 DELETE /web/*	non-media
 GET /web/*	non-media
@@ -334,6 +335,7 @@ GET /api/v2/artwork/*	non-media
 HEAD /api/v2/artwork/*	non-media
 GET /socket	non-media
 GET /web	non-media
+HEAD /web	non-media
 CONNECT /web/*	non-media
 DELETE /web/*	non-media
 GET /web/*	non-media
