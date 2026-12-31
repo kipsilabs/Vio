@@ -444,3 +444,10 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `6df18e8a37` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and preserving the fork's playback and web shape.
 - Adopted #7546 in fork shape: shared `BreakableKey` now lives in `components/BreakableKey.tsx` and the admin device override rows wrap long setting keys between dotted/underscore words like backup restore rows.
 - Deferred #7215 (fallback subtitle language when the preferred one is missing) and #7228 (ask for a subtitle language when choosing Always on) to the sync contract/locale lane and a dedicated subtitle-selection/playback port. Both change sync-owned OpenAPI/settings contracts and locale catalogs; #7215 also changes Jellyfin/apiv2 subtitle selection behavior. Kept the fork files across both surfaces and recorded named follow-ups instead of silently dropping the features.
+
+## 2026-12-31 upstream merge f31fc570bc
+
+- Merged upstream `Silo-Server/silo-server` main `f31fc570bc` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork playback shape.
+- Adopted #7553 in fork shape: tiered detected shared_buffers caps for small/medium/large containers (`postgres_tune` plus its tests), deferred-memprofile startup marker and omnibus PostgreSQL/s6 configuration, and `-trimpath -s -w` server strips in the fork Dockerfile while keeping the fork Go build cache mount and `POSTGRES_TUNE_MEMORY_BUDGET_PERCENT=75` default. Omitted the upstream Docker workflow hunk to keep fork workflows untouched.
+- Adopted #7556 omnibus s6 readiness/start tweaks, #7555 chapter-thumbnail start logging moved off the startup path (`logStart` plus synctest), and #7558 quiet artwork access logging with `unquiet`/`cutShort` and its tests.
+- Deferred #7552 software-transcode CPU-limit threading to a dedicated E4 playback port: its changes target upstream `softwareDecodeThreadLimit`/`softwareEncodeThreadLimit` helpers absent from this fork's transcode shape. Kept the fork playback files and recorded the named follow-up instead of a silent drop.
