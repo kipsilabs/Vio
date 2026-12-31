@@ -88,6 +88,8 @@ type SeriesRootClaimer interface {
 	UpdateError(ctx context.Context, folderID int, observedRootPath, leaseToken, errText string) error
 	UpdateFailure(ctx context.Context, folderID int, observedRootPath, leaseToken string, failure MatchFailure) error
 	ReleaseLease(ctx context.Context, leaseToken string) (int, error)
+	ListByFolder(ctx context.Context, folderID int, limit int, offset int) ([]models.SeriesRootMatchQueueEntry, int, error)
+	CountByFolder(ctx context.Context, folderID int) (int, error)
 }
 
 // NewMatchWorker creates a new background match worker.
@@ -140,7 +142,7 @@ func (w *MatchWorker) SetRealtimeHub(hub *notifications.Hub) {
 	w.realtimeHub = hub
 }
 
-// Run starts the match worker loop. It blocks until ctx is cancelled.
+// Run starts the match worker loop. It blocks until ctx is canceled.
 func (w *MatchWorker) Run(ctx context.Context) {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -176,6 +178,35 @@ func (w *MatchWorker) processUnmatched(ctx context.Context) {
 
 	slog.InfoContext(ctx, "metadata: processing unmatched files", "component", "metadata", "count", len(files))
 	w.processFiles(ctx, files)
+}
+
+// tvQuietWindowFlusher is the series-root queue's quiet-window flush.
+type tvQuietWindowFlusher interface {
+	FlushQuietWindow(ctx context.Context, folderID int, pathPrefix string) (int, error)
+}
+
+// FlushTVQuietWindow makes the first match attempt at the TV roots queued under
+// pathPrefix due now rather than after the queue's quiet window. A finished
+// library or subtree scan calls it, since the files that window waits for have
+// all been seen. An empty pathPrefix covers the whole folder. A root already
+// attempted, leased, or backed off keeps its schedule.
+func (w *MatchWorker) FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error {
+	if w == nil || !w.enableTVSeriesRootQueue {
+		return nil
+	}
+	flusher, ok := w.seriesClaimer.(tvQuietWindowFlusher)
+	if !ok {
+		return nil
+	}
+	flushed, err := flusher.FlushQuietWindow(ctx, folderID, pathPrefix)
+	if err != nil {
+		return err
+	}
+	if flushed > 0 {
+		slog.DebugContext(ctx, "metadata: flushed TV match quiet window", "component", "metadata",
+			"folder_id", folderID, "path_prefix", pathPrefix, "roots", flushed)
+	}
+	return nil
 }
 
 func (w *MatchWorker) processBackgroundSeriesQueue(ctx context.Context) {
@@ -221,6 +252,23 @@ func (w *MatchWorker) processBackgroundMovieQueue(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (w *MatchWorker) processFile(ctx context.Context, file *models.MediaFile) {
+	if w.fileLister != nil {
+		defer func() {
+			stampCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+
+			if err := w.fileLister.MarkMatchAttempted(stampCtx, file.ID); err != nil {
+				slog.WarnContext(ctx, "metadata: failed to record match attempt", "component", "metadata",
+					"file_id", file.ID,
+					"path", file.FilePath,
+					"error", err)
+			}
+		}()
+	}
+	w.processFileWithFolderCache(ctx, file, nil, nil)
 }
 
 func (w *MatchWorker) processFileWithFolderCache(ctx context.Context, file *models.MediaFile, folderEnabledCache *sync.Map, deferredSeriesLinks *sync.Map) {
@@ -329,27 +377,15 @@ func (w *MatchWorker) buildProcessRequestForGroup(ctx context.Context, represent
 		groupFilesForSidecars = []*models.MediaFile{representative}
 	}
 	slices.Sort(groupFilePaths)
-	// The group's files and the skeleton usually share one observed root:
-	// look each distinct root up once.
-	type observedRootUse struct {
-		folderID, groupKeyVersion int
-		root, contentGroupKey     string
-	}
-	usableRoots := make(map[observedRootUse]bool, 1)
-	rootUsable := func(folderID int, root string, groupKeyVersion int, contentGroupKey string) bool {
-		key := observedRootUse{folderID, groupKeyVersion, filepath.Clean(strings.TrimSpace(root)), contentGroupKey}
-		usable, ok := usableRoots[key]
-		if !ok {
-			usable = w.service.canUseObservedRootForDirectorySidecars(ctx, folderID, root, groupKeyVersion, contentGroupKey)
-			usableRoots[key] = usable
-		}
-		return usable
-	}
-	sidecarSearchPaths, _ := w.service.collectDirectorySidecarSearchPaths(groupFilesForSidecars, func(file *models.MediaFile) (bool, error) {
-		return rootUsable(file.MediaFolderID, file.ObservedRootPath, file.GroupKeyVersion, file.ContentGroupKey), nil
-	})
+	sidecarSearchPaths := w.service.directorySidecarSearchPathsForFiles(ctx, groupFilesForSidecars)
 	safeObservedRootPath := ""
-	if rootUsable(representative.MediaFolderID, skeleton.ObservedRootPath, skeleton.GroupKeyVersion, skeleton.ContentGroupKey) {
+	if w.service.canUseObservedRootForDirectorySidecars(
+		ctx,
+		representative.MediaFolderID,
+		skeleton.ObservedRootPath,
+		skeleton.GroupKeyVersion,
+		skeleton.ContentGroupKey,
+	) {
 		safeObservedRootPath = skeleton.ObservedRootPath
 	}
 
@@ -454,6 +490,31 @@ func matchIdentityKey(title string, year int) string {
 		return ""
 	}
 	return title + "\x00" + strconv.Itoa(year)
+}
+
+func compactUniquePaths(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		clean := filepath.Clean(path)
+		if clean == "." || clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+// ProcessFile applies the normal unmatched-file pipeline to a single file.
+func (w *MatchWorker) ProcessFile(ctx context.Context, file *models.MediaFile) {
+	w.processFile(ctx, file)
 }
 
 // dueWorkChecker is a queue or file claimer that can say, without claiming,
@@ -684,8 +745,6 @@ func (w *MatchWorker) processFiles(ctx context.Context, files []*models.MediaFil
 	if len(files) == 0 {
 		return 0
 	}
-	// One catalog search provider lookup serves the whole batch.
-	ctx = w.withSearchIndexProvider(ctx)
 
 	claimedCount := len(files)
 	folders := sync.Map{}
@@ -766,8 +825,6 @@ func (w *MatchWorker) processQueuedMovieFiles(ctx context.Context, jobs []models
 	if len(jobs) == 0 {
 		return 0
 	}
-	// One catalog search provider lookup serves the whole batch.
-	ctx = w.withSearchIndexProvider(ctx)
 	defer w.releaseMovieLeases(jobs)
 
 	jobChan := make(chan models.MovieMatchJob, len(jobs))
@@ -916,7 +973,7 @@ func (w *MatchWorker) processQueuedMovieFile(ctx context.Context, job models.Mov
 			return false
 		} else if result != nil && !result.Updated && !result.Pinned {
 			w.logStatusUpdateFailure(ctx, contentID, "unmatched", "content_id", contentID, "file_id", file.ID, "path", file.FilePath)
-			if updateErr := w.updateMovieFailure(ctx, job, req, result.Decision); updateErr != nil {
+			if updateErr := w.updateMovieFailure(ctx, file.ID, job.LeaseToken, result.Decision); updateErr != nil {
 				slog.WarnContext(ctx, "metadata: failed to update movie queue error", "component", "metadata",
 					"file_id", file.ID,
 					"path", file.FilePath,
@@ -1238,8 +1295,6 @@ func (w *MatchWorker) processSeriesRoots(ctx context.Context, jobs []models.Seri
 	if len(jobs) == 0 {
 		return 0, nil
 	}
-	// One catalog search provider lookup serves the whole batch.
-	ctx = w.withSearchIndexProvider(ctx)
 	defer w.releaseSeriesLeases(jobs)
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -1411,7 +1466,7 @@ func (w *MatchWorker) processSeriesRoot(ctx context.Context, job models.SeriesRo
 				if result != nil && result.Pinned {
 					w.synthesizePinnedSeriesEpisodes(ctx, contentID)
 				} else if result != nil && !result.Updated {
-					if updateErr := w.updateSeriesFailure(ctx, job, req, result.Decision); updateErr != nil {
+					if updateErr := w.updateSeriesFailure(ctx, job.MediaFolderID, job.ObservedRootPath, job.LeaseToken, result.Decision); updateErr != nil {
 						return 0, updateErr
 					}
 					w.logStatusUpdateFailure(ctx, contentID, "unmatched",
@@ -1546,7 +1601,7 @@ func (w *MatchWorker) processSeriesRoot(ctx context.Context, job models.SeriesRo
 		} else if result != nil && result.Pinned {
 			w.synthesizePinnedSeriesEpisodes(ctx, contentID)
 		} else if result != nil && !result.Updated {
-			if updateErr := w.updateSeriesFailure(ctx, job, req, result.Decision); updateErr != nil {
+			if updateErr := w.updateSeriesFailure(ctx, job.MediaFolderID, job.ObservedRootPath, job.LeaseToken, result.Decision); updateErr != nil {
 				return 0, updateErr
 			}
 			w.logStatusUpdateFailure(ctx, contentID, "unmatched",
@@ -1721,23 +1776,12 @@ func matchFailureFromDecision(decision *MatchDecision) MatchFailure {
 	return MatchFailure{Kind: kind, Message: message, Decision: decision}
 }
 
-// updateMovieFailure records the failed match that req asked for on the job's
-// queue row.
-func (w *MatchWorker) updateMovieFailure(ctx context.Context, job models.MovieMatchJob, req ProcessRequest, decision *MatchDecision) error {
-	failure := matchFailureFromDecision(decision)
-	if decision != nil {
-		failure.inputDigest = w.service.failedMatchDigest(ctx, job.File.MediaFolderID, req, []string{job.File.FilePath}, decision)
-	}
-	return w.movieClaimer.UpdateFailure(ctx, job.File.ID, job.LeaseToken, failure)
+func (w *MatchWorker) updateMovieFailure(ctx context.Context, mediaFileID int, leaseToken string, decision *MatchDecision) error {
+	return w.movieClaimer.UpdateFailure(ctx, mediaFileID, leaseToken, matchFailureFromDecision(decision))
 }
 
-// updateSeriesFailure is updateMovieFailure for a series root.
-func (w *MatchWorker) updateSeriesFailure(ctx context.Context, job models.SeriesRootMatchJob, req ProcessRequest, decision *MatchDecision) error {
-	failure := matchFailureFromDecision(decision)
-	if decision != nil {
-		failure.inputDigest = w.service.failedMatchDigest(ctx, job.MediaFolderID, req, req.Hints.AllGroupFilePaths, decision)
-	}
-	return w.seriesClaimer.UpdateFailure(ctx, job.MediaFolderID, job.ObservedRootPath, job.LeaseToken, failure)
+func (w *MatchWorker) updateSeriesFailure(ctx context.Context, folderID int, observedRootPath, leaseToken string, decision *MatchDecision) error {
+	return w.seriesClaimer.UpdateFailure(ctx, folderID, observedRootPath, leaseToken, matchFailureFromDecision(decision))
 }
 
 func (w *MatchWorker) logStatusUpdateFailure(ctx context.Context, contentID, status string, attrs ...any) {
@@ -1964,15 +2008,10 @@ func truncateSeriesQueueError(errText string) string {
 }
 
 // RetryUnmatchedItemsByFolderAndPathPrefix revisits linked unmatched items in
-// scope once, except those a match queue should leave waiting (see
-// match_queue_waiting.go). Per-item retry failures are counted as warnings, not
-// fatal.
+// scope once. Per-item retry failures are counted as warnings, not fatal.
 // Items rekeyed since the list was taken are skipped uncounted; see
 // retryItemGone.
 func (w *MatchWorker) RetryUnmatchedItemsByFolderAndPathPrefix(ctx context.Context, folderID int, pathPrefix string) (retried int, stillUnmatched int, err error) {
-	// One catalog search provider lookup serves the whole pass. It is taken
-	// lazily: a pass with nothing to retry writes nothing.
-	ctx = catalog.WithSearchIndexProviderMemo(ctx)
 	if w.service == nil {
 		return 0, 0, fmt.Errorf("metadata match worker requires a service")
 	}
@@ -1985,33 +2024,7 @@ func (w *MatchWorker) RetryUnmatchedItemsByFolderAndPathPrefix(ctx context.Conte
 		return 0, 0, err
 	}
 
-	var waiting map[string]struct{}
-	if len(contentIDs) > 0 {
-		processed, tried, retryErr := w.retryWaitingMatches(ctx, folderID, pathPrefix)
-		retried = processed
-		if ctx.Err() != nil {
-			return retried, 0, ctx.Err()
-		}
-		if tried {
-			// A match can change the item's ID. Get a fresh list.
-			contentIDs, err = w.itemLister.ListUnmatchedByFolderAndPathPrefix(ctx, folderID, pathPrefix, 0)
-			if err != nil {
-				return retried, 0, err
-			}
-		}
-		if retryErr == nil {
-			waiting = w.waitingItems(ctx, folderID, contentIDs)
-		} else {
-			// A title that changed may still be waiting: try every item.
-			slog.WarnContext(ctx, "metadata: retrying queued titles failed; retrying every unmatched item", "component", "metadata",
-				"folder_id", folderID, "path_prefix", pathPrefix, "error", retryErr)
-		}
-	}
 	for _, contentID := range contentIDs {
-		if _, ok := waiting[contentID]; ok {
-			stillUnmatched++
-			continue
-		}
 		if ctx.Err() != nil {
 			return retried, stillUnmatched, ctx.Err()
 		}
@@ -2081,35 +2094,6 @@ func (w *MatchWorker) RetryUnmatchedItemsByFolderAndPathPrefix(ctx context.Conte
 	return retried, stillUnmatched, nil
 }
 
-// tvQuietWindowFlusher is the series-root queue's quiet-window flush.
-type tvQuietWindowFlusher interface {
-	FlushQuietWindow(ctx context.Context, folderID int, pathPrefix string) (int, error)
-}
-
-// FlushTVQuietWindow makes the first match attempt at the TV roots queued under
-// pathPrefix due now rather than after the queue's quiet window. A finished
-// library or subtree scan calls it, since the files that window waits for have
-// all been seen. An empty pathPrefix covers the whole folder. A root already
-// attempted, leased, or backed off keeps its schedule.
-func (w *MatchWorker) FlushTVQuietWindow(ctx context.Context, folderID int, pathPrefix string) error {
-	if w == nil || !w.enableTVSeriesRootQueue {
-		return nil
-	}
-	flusher, ok := w.seriesClaimer.(tvQuietWindowFlusher)
-	if !ok {
-		return nil
-	}
-	flushed, err := flusher.FlushQuietWindow(ctx, folderID, pathPrefix)
-	if err != nil {
-		return err
-	}
-	if flushed > 0 {
-		slog.DebugContext(ctx, "metadata: flushed TV match quiet window", "component", "metadata",
-			"folder_id", folderID, "path_prefix", pathPrefix, "roots", flushed)
-	}
-	return nil
-}
-
 // retryItemGone reports whether a scoped retry that did not resolve the listed
 // item came back that way only because the item no longer exists under its
 // listed ID. The unmatched list is a snapshot, and the background series-root
@@ -2164,14 +2148,4 @@ func resultContentID(result *ProcessResult, fallback string) string {
 		return result.ContentID
 	}
 	return fallback
-}
-
-// withSearchIndexProvider resolves the catalog search provider once for a
-// batch, so its writes neither re-read the setting nor open a transaction for
-// an event that will not be queued.
-func (w *MatchWorker) withSearchIndexProvider(ctx context.Context) context.Context {
-	if w == nil || w.service == nil || w.service.dbPool == nil {
-		return catalog.WithSearchIndexProviderMemo(ctx)
-	}
-	return catalog.WithResolvedSearchIndexProvider(ctx, w.service.dbPool)
 }

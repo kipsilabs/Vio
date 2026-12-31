@@ -1,7 +1,6 @@
 package naming
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -92,43 +91,30 @@ func InferGroupIdentity(filePath string, libraryType string, assignment RootAssi
 	return group
 }
 
-// The evidence structs list their fields in the order PostgreSQL stores jsonb
-// keys: shorter names first, then alphabetically. A rescan can then compare the
-// evidence of an unchanged file with its stored row without parsing either.
+// Preserve the alphabetical field order of the evidence stored by scans.
 type movieEvidence struct {
-	Reasons         []string `json:"reasons"`
-	StemYear        int      `json:"stem_year"`
 	Confidence      string   `json:"confidence"`
-	StemTitle       string   `json:"stem_title"`
-	ParentYear      int      `json:"parent_year"`
-	ParentTitle     string   `json:"parent_title"`
-	ObservedRoot    string   `json:"observed_root"`
-	ParentTrusted   bool     `json:"parent_trusted"`
-	StemRemainder   string   `json:"stem_remainder"`
 	HasEpisodeShape bool     `json:"has_episode_shape"`
+	ObservedRoot    string   `json:"observed_root"`
+	ParentTitle     string   `json:"parent_title"`
+	ParentTrusted   bool     `json:"parent_trusted"`
+	ParentYear      int      `json:"parent_year"`
+	Reasons         []string `json:"reasons"`
+	StemRemainder   string   `json:"stem_remainder"`
+	StemTitle       string   `json:"stem_title"`
+	StemYear        int      `json:"stem_year"`
 }
 
 type seriesEvidence struct {
-	Year              int      `json:"year"`
-	Title             string   `json:"title"`
-	Reasons           []string `json:"reasons"`
+	HasEpisodePattern bool     `json:"has_episode_pattern"`
+	HasSeasonStruct   bool     `json:"has_season_struct"`
 	ObservedRoot      string   `json:"observed_root"`
-	ObservedYear      int      `json:"observed_year"`
 	ObservedTitle     string   `json:"observed_title"`
 	ObservedTrusted   bool     `json:"observed_trusted"`
-	HasSeasonStruct   bool     `json:"has_season_struct"`
-	HasEpisodePattern bool     `json:"has_episode_pattern"`
-}
-
-// marshalEvidence leaves <, > and & as they are, as PostgreSQL does.
-func marshalEvidence(evidence any) []byte {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(evidence); err != nil {
-		return nil
-	}
-	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+	ObservedYear      int      `json:"observed_year"`
+	Reasons           []string `json:"reasons"`
+	Title             string   `json:"title"`
+	Year              int      `json:"year"`
 }
 
 func populateMovieGroupIdentity(filePath string, assignment RootAssignment, idAnchored bool, group *GroupIdentity) {
@@ -201,7 +187,7 @@ func populateMovieGroupIdentity(filePath string, assignment RootAssignment, idAn
 	group.Confidence = normalizeIdentityConfidence(confidence)
 	group.State = state
 	group.ContentGroupKey = makeContentGroupKey("movie", baseTitle, baseYear, parentDir, filePath)
-	group.EvidenceJSON = marshalEvidence(movieEvidence{
+	group.EvidenceJSON, _ = json.Marshal(movieEvidence{
 		Confidence:      group.Confidence,
 		HasEpisodeShape: assignment.HasEpisodePattern,
 		ObservedRoot:    group.ObservedRootPath,
@@ -288,7 +274,7 @@ func populateSeriesGroupIdentity(filePath string, libraryType string, assignment
 	group.Confidence = normalizeIdentityConfidence(confidence)
 	group.State = state
 	group.ContentGroupKey = makeContentGroupKey("series", title, year, group.ObservedRootPath, filePath)
-	group.EvidenceJSON = marshalEvidence(seriesEvidence{
+	group.EvidenceJSON, _ = json.Marshal(seriesEvidence{
 		HasEpisodePattern: assignment.HasEpisodePattern,
 		HasSeasonStruct:   assignment.HasSeasonStructure,
 		ObservedRoot:      group.ObservedRootPath,

@@ -23,9 +23,10 @@ func seriesTitlesShareYear(folder, filename string) bool {
 func parseSeriesFolderIdentity(name string) (title string, year, season int, seasonKnown bool) {
 	// A dated show folder can contain coordinate-like title text (4x4,
 	// S-245). Its explicit year establishes the complete title boundary.
-	title, year, suffix := parseTitleYearSuffix(name)
-	if year != 0 {
-		if suffix = strings.Trim(suffix, " ._-"); suffix != "" {
+	if title, year := parseTitleYearCandidate(name); year != 0 {
+		surface := normalizeNameSeparators(stripFolderTags(name))
+		if loc, ok := matchTitleYear(surface, true); ok {
+			suffix := strings.Trim(surface[loc.end:], " ._-")
 			if token, ok := parseEpisodeToken(suffix, nil, false, false); ok {
 				return title, year, token.season, token.seasonKnown
 			}
@@ -33,9 +34,6 @@ func parseSeriesFolderIdentity(name string) (title string, year, season int, sea
 				return title, year, season, true
 			}
 		}
-		return title, year, 0, false
-	}
-	if !hasASCIIDigit(name) {
 		return title, year, 0, false
 	}
 	if episode, ok := parseEpisodeToken(name, nil, false, false); ok && episode.seriesTitle != "" {
@@ -50,5 +48,6 @@ func parseSeriesFolderIdentity(name string) (title string, year, season int, sea
 			return title, year, season, true
 		}
 	}
+	title, year = parseTitleYearCandidate(strings.TrimSpace(name))
 	return title, year, 0, false
 }

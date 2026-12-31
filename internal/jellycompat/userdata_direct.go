@@ -165,7 +165,6 @@ func (s *directUserDataService) AddFavorite(ctx context.Context, session *Sessio
 		return err
 	}
 	notifySignalsChanged(ctx, s.signalsNotifier, session.StreamAppUserID, session.ProfileID)
-	publishProfileChange(ctx, s.events, session)
 	return nil
 }
 
@@ -178,7 +177,6 @@ func (s *directUserDataService) RemoveFavorite(ctx context.Context, session *Ses
 		return err
 	}
 	notifySignalsChanged(ctx, s.signalsNotifier, session.StreamAppUserID, session.ProfileID)
-	publishProfileChange(ctx, s.events, session)
 	return nil
 }
 
@@ -538,7 +536,6 @@ func (s *directUserDataService) UpdateUserData(ctx context.Context, session *Ses
 		}
 	}
 	notifySignalsChanged(ctx, s.signalsNotifier, session.StreamAppUserID, session.ProfileID)
-	publishProfileChange(ctx, s.events, session)
 	return nil
 }
 
@@ -560,6 +557,5 @@ func (s *directUserDataService) UpdateParentUserData(ctx context.Context, sessio
 		return err
 	}
 	notifySignalsChanged(ctx, s.signalsNotifier, session.StreamAppUserID, session.ProfileID)
-	publishProfileChange(ctx, s.events, session)
 	return nil
 }

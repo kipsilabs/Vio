@@ -63,10 +63,7 @@ func (h *TVLiveSessions) StartTVLiveSession(ctx context.Context, scope access.Sc
 	return h.Sessions.Start(ctx, req)
 }
 
-func (h *TVLiveSessions) TVLiveSession(ctx context.Context, scope access.Scope, id string, wait time.Duration) (livetv.Session, error) {
-	if wait > 0 {
-		return h.Sessions.Settled(ctx, tvLiveViewer(ctx, scope, ""), id, wait)
-	}
+func (h *TVLiveSessions) TVLiveSession(ctx context.Context, scope access.Scope, id string) (livetv.Session, error) {
 	return h.Sessions.Get(ctx, tvLiveViewer(ctx, scope, ""), id)
 }
 

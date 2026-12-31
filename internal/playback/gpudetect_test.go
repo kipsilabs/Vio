@@ -374,8 +374,6 @@ func setupHWAccelTest(t *testing.T) *hwAccelTestEnv {
 	oldNVIDIADeviceGlob := defaultNVIDIADeviceGlob
 	oldDXGDevice := defaultDXGDevice
 	oldSysClassDRMDir := sysClassDRMDir
-	oldSysBusPCIDevicesDir := sysBusPCIDevicesDir
-	oldSysModuleNVIDIADir := sysModuleNVIDIADir
 	oldGOOS := currentGOOS
 	oldProbeTimeout := hwProbeCommandTimeout
 	oldProbeNow := hwProbeNow
@@ -392,8 +390,6 @@ func setupHWAccelTest(t *testing.T) *hwAccelTestEnv {
 	defaultNVIDIADeviceGlob = filepath.Join(env.devDir, "nvidia[0-9]*")
 	defaultDXGDevice = filepath.Join(env.devDir, "dxg")
 	sysClassDRMDir = env.sysDir
-	sysBusPCIDevicesDir = filepath.Join(tmp, "sys", "bus", "pci", "devices")
-	sysModuleNVIDIADir = filepath.Join(tmp, "sys", "module", "nvidia")
 	currentGOOS = "linux"
 	hwProbeCommandTimeout = 200 * time.Millisecond
 
@@ -410,8 +406,6 @@ func setupHWAccelTest(t *testing.T) *hwAccelTestEnv {
 		defaultNVIDIADeviceGlob = oldNVIDIADeviceGlob
 		defaultDXGDevice = oldDXGDevice
 		sysClassDRMDir = oldSysClassDRMDir
-		sysBusPCIDevicesDir = oldSysBusPCIDevicesDir
-		sysModuleNVIDIADir = oldSysModuleNVIDIADir
 		currentGOOS = oldGOOS
 		hwProbeCommandTimeout = oldProbeTimeout
 		hwProbeNow = oldProbeNow

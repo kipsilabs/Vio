@@ -21,6 +21,7 @@ var (
 	trailingEpisodeRe        = regexp.MustCompile(`(?:[ ._-])(\d{1,5})(?:v\d+)?(?:$|[ ._\[(-])`)
 	compactEpisodeRe         = regexp.MustCompile(`(?:^|[._])(\d{3})(?:$|[ ._-])`)
 	dashEpisodeRe            = regexp.MustCompile(`^(\d)-(\d{2})(?:$|[ ._-])`)
+	digitRunRe               = regexp.MustCompile(`\d+`)
 	seasonEpisodeDashRe      = regexp.MustCompile(`^\d-\d{2}(?:$|[ ._-])`)
 	technicalXTokenRe        = regexp.MustCompile(`(?:(?:^|[^\p{L}\p{N}])(?:\d{3,4}x\d{2,4}|3x2|4x3|16x9|16x10|21x9)|\d\.\d+x(?:\d|26[45]))[ ._]*$`)
 	aspectRatioRe            = regexp.MustCompile(`^(?:3x2|4x3|16x9|16x10|21x9)$`)
@@ -34,6 +35,16 @@ var (
 
 	episodeCoordinatePatterns = []*regexp.Regexp{labeledEpisodeRe, xEpisodeRe}
 )
+
+// mayMatchEpisodeCoordinate is a necessary condition for the coordinate
+// patterns: labeledEpisodeRe needs an S (which (?i) also folds from U+017F,
+// so non-ASCII names always run it) and xEpisodeRe needs an x.
+func mayMatchEpisodeCoordinate(pattern *regexp.Regexp, name string) bool {
+	if pattern == xEpisodeRe {
+		return mayMatchXEpisode(name)
+	}
+	return !isASCIIText(name) || mayMatchLabeledEpisode(name)
+}
 
 // mayMatchXEpisode reports a digit, an x, and then a digit or an e and a
 // digit, which every xEpisodeRe match contains.
@@ -50,51 +61,18 @@ func mayMatchXEpisode(name string) bool {
 	return false
 }
 
-// labeledEpisodeStart returns the first possible start of labeledEpisodeRe,
-// including its leading separator.
-// Leave a folded long S or a non-ASCII word boundary to the full pattern.
-func labeledEpisodeStart(name string) int {
-	if strings.Contains(name, "ſ") {
-		return 0
-	}
+// mayMatchLabeledEpisode reports, for ASCII text, an S at a word start
+// followed by an optional "eason", optional separators, and a digit, which
+// every labeledEpisodeRe match starts with.
+func mayMatchLabeledEpisode(name string) bool {
 	for i := 0; i < len(name); i++ {
 		if (name[i] != 's' && name[i] != 'S') || (i > 0 && isASCIIAlnum(name[i-1])) {
 			continue
 		}
-		if i > 0 && name[i-1] >= utf8.RuneSelf {
-			return 0
-		}
-		if separatorsThenDigit(name, i+1) ||
-			(i+6 <= len(name) && strings.EqualFold(name[i+1:i+6], "eason") && separatorsThenDigit(name, i+6)) {
-			return max(0, i-1)
-		}
-	}
-	return -1
-}
-
-func digitRunEnd(name string, start int) int {
-	for start < len(name) && isASCIIDigit(name[start]) {
-		start++
-	}
-	return start
-}
-
-// Every episodeOnlyRe match has a word-initial E followed by P or by
-// optional separators and a number.
-func mayMatchEpisodeOnly(name string) bool {
-	for i := 0; i+1 < len(name); i++ {
-		if lowerASCII(name[i]) == 'e' && (i == 0 || !isASCIIAlnum(name[i-1])) &&
-			(lowerASCII(name[i+1]) == 'p' || separatorsThenDigit(name, i+1)) {
+		if separatorsThenDigit(name, i+1) {
 			return true
 		}
-	}
-	return false
-}
-
-// The year in a day-first date follows a month digit and a separator.
-func mayHaveDayFirstDate(name string) bool {
-	for i := 4; i+4 <= len(name); i++ {
-		if isAirDateSeparator(name[i-1]) && isASCIIDigit(name[i-2]) && isShortDigits(name[i:i+4]) {
+		if i+6 <= len(name) && strings.EqualFold(name[i+1:i+6], "eason") && separatorsThenDigit(name, i+6) {
 			return true
 		}
 	}
@@ -171,28 +149,10 @@ func parseEpisodeToken(name string, directories []string, rootRelative, allowNum
 		return episodeToken{}, false
 	}
 	for _, pattern := range episodeCoordinatePatterns {
-		offset := 0
-		if pattern == labeledEpisodeRe {
-			offset = labeledEpisodeStart(name)
-			if offset < 0 {
-				continue
-			}
-		} else if !mayMatchXEpisode(name) {
+		if !mayMatchEpisodeCoordinate(pattern, name) {
 			continue
 		}
-		for offset < len(name) {
-			match := pattern.FindStringSubmatchIndex(name[offset:])
-			if match == nil {
-				break
-			}
-			for i := range match {
-				match[i] += offset
-			}
-			offset = match[5]
-			if pattern == labeledEpisodeRe {
-				// Keep the last digit so ^ cannot match an adjacent S after a rejected number.
-				offset--
-			}
+		for _, match := range pattern.FindAllStringSubmatchIndex(name, -1) {
 			season, _ := strconv.Atoi(name[match[2]:match[3]])
 			if (pattern == xEpisodeRe && (!validXEpisodeCoordinate(name, match) || inDatedEpisodeTitle(name, match[2]))) || !episodePartBoundary(name, match[5]) {
 				continue
@@ -242,13 +202,11 @@ func parseEpisodeToken(name string, directories []string, rootRelative, allowNum
 
 		// A season's trailer/extra directories cannot supply missing episode
 		// coordinates, even inside a declared series library.
-		if !hasASCIIDigit(parent) {
-			label := seasonLabelSeparators.Replace(strings.ToLower(parent))
-			_, exactExtra := extraSuffixKinds[label]
-			_, pluralExtra := extraSuffixKinds[strings.TrimSuffix(label, "s")]
-			if exactExtra || pluralExtra {
-				return episodeToken{}, false
-			}
+		label := seasonLabelSeparators.Replace(strings.ToLower(parent))
+		_, exactExtra := extraSuffixKinds[label]
+		_, pluralExtra := extraSuffixKinds[strings.TrimSuffix(label, "s")]
+		if exactExtra || pluralExtra {
+			return episodeToken{}, false
 		}
 		season, hasSeason, showDirectory = folderSeason(name, directories, rootRelative, allowNumericSeason)
 	}
@@ -256,14 +214,14 @@ func parseEpisodeToken(name string, directories []string, rootRelative, allowNum
 	if !hasSeason && !unseasoned {
 		return episodeToken{}, false
 	}
-	if date, _ := parseAirDate(name); date != "" || (mayHaveDayFirstDate(name) && dayFirstDateRe.MatchString(name)) {
+	if _, isDate := parseAirDate(name); isDate || (hasDigitRun(name, 4) && dayFirstDateRe.MatchString(name)) {
 		return episodeToken{}, false
 	}
 	makeToken := func(start, end int, episode int) episodeToken {
 		return finishEpisodeToken(name, episodeToken{season: season, seasonKnown: hasSeason, episode: episode, start: start, end: end})
 	}
 	var episodeOnlyMatches [][]int
-	if mayMatchEpisodeOnly(name) {
+	if strings.ContainsAny(name, "eE") {
 		episodeOnlyMatches = episodeOnlyRe.FindAllStringSubmatchIndex(name, -1)
 	}
 	for _, match := range episodeOnlyMatches {
@@ -383,8 +341,11 @@ func hasSeriesContext(name string, directories []string, rootRelative, allowNume
 // in the episode title of a dated name ("Show - 2016-10-25 - Title 2x4") rather
 // than directly after the date ("Show - 2024-10-01 - 2024x246").
 func inDatedEpisodeTitle(name string, index int) bool {
-	i := airDateOffset(name)
-	return i >= 0 && index > i+10 && strings.Trim(name[i+10:index], " ._-") != ""
+	if !mayHaveAirDate(name) {
+		return false
+	}
+	date := airDateRe.FindStringSubmatchIndex(name)
+	return date != nil && index > date[7] && strings.Trim(name[date[7]:index], " ._-") != ""
 }
 
 // delimitedEpisodeToken reads "Show - 05 - Part 2" and "05 - Title", where a
@@ -393,13 +354,8 @@ func inDatedEpisodeTitle(name string, index int) bool {
 // yieldsToLaterEpisode for numbers that belong to the show instead.
 func delimitedEpisodeToken(name, showDirectory string, makeToken func(start, end, episode int) episodeToken) (episodeToken, bool) {
 	var candidates [][2]int
-	for i := 0; i < len(name); {
-		if !isASCIIDigit(name[i]) {
-			i++
-			continue
-		}
-		start, end := i, digitRunEnd(name, i)
-		i = end
+	for _, run := range digitRunRe.FindAllStringIndex(name, -1) {
+		start, end := run[0], run[1]
 		number := parseEpisodeNumber(name[start:end])
 		after := episodeVersionEnd(name, end)
 		if number == 0 || (number >= 1928 && number <= 2500) || insideReleaseTag(name, start) ||
@@ -654,7 +610,10 @@ func episodeVersionEnd(name string, end int) int {
 	if end+1 >= len(name) || (name[end] != 'v' && name[end] != 'V') {
 		return end
 	}
-	position := digitRunEnd(name, end+1)
+	position := end + 1
+	for position < len(name) && name[position] >= '0' && name[position] <= '9' {
+		position++
+	}
 	if position == end+1 {
 		return end
 	}
@@ -670,7 +629,7 @@ func episodeVersionEnd(name string, end int) int {
 func finishEpisodeToken(name string, token episodeToken) episodeToken {
 	token.seriesTitle = cleanEpisodeSeriesTitle(name[:token.start])
 	token.end = episodeVersionEnd(name, token.end)
-	allowX := strings.ContainsAny(name[token.start:token.end], "xX")
+	allowX := strings.Contains(strings.ToLower(name[token.start:token.end]), "x")
 	for token.episode > 0 {
 		end, number, ok := nextEpisodeInRange(name, token.end, token.season, allowX)
 		if ok && token.compact && number >= 100 && number <= 999 && !strings.ContainsAny(name[token.end:end], "sSeExX") {
@@ -735,7 +694,9 @@ func nextEpisodeInRange(name string, offset int, season int, allowX bool) (int, 
 		position++
 	}
 	start := position
-	position = digitRunEnd(name, position)
+	for position < len(name) && name[position] >= '0' && name[position] <= '9' {
+		position++
+	}
 	if position == start {
 		return 0, 0, false
 	}
@@ -754,7 +715,9 @@ func nextEpisodeInRange(name string, offset int, season int, allowX bool) (int, 
 		marked = true
 		position++
 		start = position
-		position = digitRunEnd(name, position)
+		for position < len(name) && name[position] >= '0' && name[position] <= '9' {
+			position++
+		}
 		number = parseEpisodeNumber(name[start:position])
 	}
 	if (!marked && (!separator || spaced || separatorByte == '_')) || number == 0 || !episodeNumberBoundary(name, position) {
@@ -795,11 +758,14 @@ func EpisodeTitleSuffix(filePath string, libraryRoots ...string) string {
 // EpisodeTitleSuffix.
 func AirDateTitleSuffix(filePath string) string {
 	stem := displayStem(filePath)
-	i := airDateOffset(stem)
-	if i < 0 {
+	if !mayHaveAirDate(stem) {
 		return ""
 	}
-	return strings.TrimLeft(stem[i+10:], " ._-")
+	match := airDateRe.FindStringSubmatchIndex(stem)
+	if match == nil {
+		return ""
+	}
+	return strings.TrimLeft(stem[match[7]:], " ._-")
 }
 
 func displayStem(filePath string) string {

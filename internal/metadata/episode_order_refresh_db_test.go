@@ -1127,8 +1127,8 @@ func TestScopedRefreshKeepsRestoredLibraryDateDB(t *testing.T) {
 			if _, err := pool.Exec(ctx, `UPDATE episodes SET air_date = '2099-01-05' WHERE series_id = $1`, fx.series); err != nil {
 				t.Fatal(err)
 			}
-			// The restore can block the refresh on the episode before it
-			// reaches the series. Wait for this transaction in either case.
+			// Keep the restored membership invisible until the refresh waits
+			// for the series lock held by the membership writer.
 			restore, err := pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -1155,7 +1155,7 @@ func TestScopedRefreshKeepsRestoredLibraryDateDB(t *testing.T) {
 					[]SeasonResult{{SeasonNumber: 1}}, episodes, MergeFillEmpty)
 				done <- err
 			}()
-			waitForBlockingTransaction(t, pool, restore, done)
+			waitForMediaItemLockWait(t, pool, done)
 			if err := restore.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -1175,27 +1175,6 @@ func TestScopedRefreshKeepsRestoredLibraryDateDB(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func waitForBlockingTransaction(t *testing.T, pool *pgxpool.Pool, blocker pgx.Tx, done <-chan error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	for {
-		var waiting bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
-			WHERE $1 = ANY(pg_blocking_pids(pid)))`, blocker.Conn().PgConn().PID()).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			return
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("operation finished before the blocker committed: %v", err)
-		case <-time.After(10 * time.Millisecond):
-		}
 	}
 }
 

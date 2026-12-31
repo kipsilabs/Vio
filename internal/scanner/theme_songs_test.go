@@ -18,7 +18,7 @@ func TestThemeAncestorRulesRejectsPathsOutsideLibrary(t *testing.T) {
 	d := themeDiscovery{
 		roots:     []string{root},
 		ancestors: make(map[themeIgnoreKey]themeIgnoreState),
-		readAncestor: func(path string) ([]os.DirEntry, error) {
+		readDir: func(path string) ([]os.DirEntry, error) {
 			t.Fatalf("read outside library root: %s", path)
 			return nil, nil
 		},
