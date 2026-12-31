@@ -331460,6 +331460,10 @@
           "input": {
             "type": "string"
           },
+          "readers": {
+            "format": "int64",
+            "type": "integer"
+          },
           "samples": {
             "$ref": "#/x-silo-worker-protocols/schemas/mediasample_Samples"
           },
