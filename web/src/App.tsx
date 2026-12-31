@@ -28,7 +28,11 @@ import { queryClient } from "@/lib/query-client";
 import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { captureProfileRequestContext } from "@/api/client";
 import { notificationScope } from "@/api/v2/notifications";
+import { canReportIssues } from "@/api/v2/issues";
 import { notificationKeys } from "@/hooks/queries/keys";
+import { useIssueStatus } from "@/hooks/queries/issues";
+import { useTVRealtime } from "@/hooks/queries/tv";
+import { LIVE_PATH, LIVE_WATCH_PATH } from "@/lib/tv/paths";
 import { syncWebPushSubscription } from "@/lib/webPush";
 import { CHANGE_PASSWORD_PATH } from "@/hooks/usePostSignInNavigation";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
@@ -44,6 +48,8 @@ import { UICustomizationProvider } from "@/contexts/UICustomizationProvider";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { LocalErrorBoundary } from "@/components/LocalErrorBoundary";
 import { RouteLoading } from "@/components/RouteLoading";
+import { Button } from "@/components/ui/button";
+import { loadErrorDescription } from "@/components/loadErrorDescription";
 import ImpersonationBanner from "@/components/ImpersonationBanner";
 import { loadStoredImpersonationAdminSession } from "@/lib/impersonationSession";
 import { Toaster } from "@/components/ui/sonner";
@@ -152,13 +158,31 @@ const AdminPlugins = lazy(() => import("@/pages/AdminPlugins"));
 const AdminPluginDetail = lazy(() => import("@/pages/AdminPluginDetail"));
 const AdminHistoryImport = lazy(() => import("@/pages/AdminHistoryImport"));
 const AdminRecommendations = lazy(() => import("@/pages/AdminRecommendations"));
+const AdminIssues = lazy(() => import("@/pages/AdminIssues"));
+const AdminInsights = lazy(() => import("@/pages/admin-insights/AdminInsights"));
+const AdminTvChannels = lazy(() => import("@/pages/admin-tv/AdminTvChannels"));
+const AdminTvChannelEditor = lazy(() => import("@/pages/admin-tv/AdminTvChannelEditor"));
+const AdminTvCollections = lazy(() => import("@/pages/admin-tv/AdminTvCollections"));
+const AdminTvCollectionDetail = lazy(
+  () => import("@/pages/admin-tv/AdminTvCollectionDetail"),
+);
+const AdminTvSources = lazy(() => import("@/pages/admin-tv/live/AdminTvSources"));
+const AdminTvSourceDetail = lazy(
+  () => import("@/pages/admin-tv/live/AdminTvSourceDetail"),
+);
+const AdminTvGuideSourceDetail = lazy(
+  () => import("@/pages/admin-tv/live/AdminTvGuideSourceDetail"),
+);
 const AdminPolicyLayout = lazy(() => import("@/pages/admin-policy/AdminPolicyLayout"));
 const Recommendations = lazy(importRecommendations);
 const RecommendationsSection = lazy(() => import("@/pages/RecommendationsSection"));
+const Issues = lazy(() => import("@/pages/Issues"));
+const IssueDetail = lazy(() => import("@/pages/IssueDetail"));
 const Calendar = lazy(() => import("@/pages/Calendar"));
 const Signup = lazy(() => import("@/pages/Signup"));
 const InviteClaim = lazy(() => import("@/pages/InviteClaim"));
 const PasswordReset = lazy(() => import("@/pages/PasswordReset"));
+const SignInLink = lazy(() => import("@/pages/SignInLink"));
 const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
 const ChoosePassword = lazy(() => import("@/pages/ChoosePassword"));
 const HouseholdSetup = lazy(() => import("@/pages/HouseholdSetup"));
@@ -183,6 +207,8 @@ const WatchPartyHub = lazy(() => import("@/pages/watchtogether/WatchPartyHub"));
 const WatchPartyInvite = lazy(() => import("@/pages/watchtogether/WatchPartyInvite"));
 const WatchTogetherRoomPage = lazy(() => import("@/pages/watchtogether/WatchTogetherRoomPage"));
 const WatchRoute = lazy(() => import("@/pages/WatchRoute"));
+const LiveTV = lazy(() => import("@/pages/tv/LiveTV"));
+const TVWatch = lazy(() => import("@/pages/tv/TVWatch"));
 
 /**
  * Routes a browsing session reaches within the first few interactions. Home
@@ -350,6 +376,35 @@ function RequireRequestsEnabled({
 }
 
 /**
+ * Guards the issue pages on reporting being on: turning it off takes the
+ * reporter side away entirely, and the server refuses its reads too. A status
+ * that failed to load is unknown, not off, so it offers a retry instead.
+ */
+function RequireIssuesEnabled({ children }: { children: ReactNode }) {
+  const t = useT();
+  const status = useIssueStatus();
+  if (status.isLoading) {
+    return (
+      <div className="p-8" role="status" aria-live="polite">
+        {t("web.ui.loading")}
+      </div>
+    );
+  }
+  if (status.isError && !status.data) {
+    return (
+      <div className="flex flex-col items-start gap-3 p-8" role="alert">
+        <p className="text-sm">{loadErrorDescription(status.error)}</p>
+        <Button variant="outline" size="sm" onClick={() => void status.refetch()}>
+          {t("common.tryAgain")}
+        </Button>
+      </div>
+    );
+  }
+  if (!canReportIssues(status.data)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+/**
  * Puts this browser's push subscription on the current login once per sign-in
  * and profile, after the page's first content. A browser with no subscription
  * makes no request. Impersonation is skipped: its session is not the account
@@ -416,6 +471,7 @@ export function QueryCacheManager() {
       qc.removeQueries({ queryKey: ["home-row-peek"] });
       qc.removeQueries({ queryKey: ["calendar"] });
       qc.removeQueries({ queryKey: ["requests"] });
+      qc.removeQueries({ queryKey: ["issues"] });
       qc.removeQueries({ queryKey: ["notifications"] });
       // Recommendation rows include per-profile user_state (is_favorite, etc.);
       // the taste-seed picker depends on this for pre-selection.
@@ -544,6 +600,7 @@ function AppRoutes() {
       {/* The link's token is out of the address by now; see lib/linkToken. */}
       <Route path="/invite" element={<InviteClaim />} />
       <Route path="/reset-password" element={<PasswordReset />} />
+      <Route path="/sign-in-link" element={<SignInLink />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path={CHANGE_PASSWORD_PATH} element={<ChoosePassword />} />
       {/* Shared Watch Party links: offers the native app on phones, else forwards to /rooms. */}
@@ -569,6 +626,16 @@ function AppRoutes() {
                   element={
                     <RequireProfile>
                       <WatchRoute />
+                    </RequireProfile>
+                  }
+                />
+                {/* A tuned channel fills the screen, like /watch; with no id it
+                    opens the channel this device tuned last. */}
+                <Route
+                  path={`${LIVE_WATCH_PATH}/:channelId?`}
+                  element={
+                    <RequireProfile>
+                      <TVWatch />
                     </RequireProfile>
                   }
                 />
@@ -610,9 +677,11 @@ function AppRoutes() {
                   </Route>
                   <Route path="requests" element={<AdminRequests />} />
                   <Route path="requests/discover" element={<AdminRequestDiscover />} />
+                  <Route path="issues" element={<AdminIssues />} />
                   <Route path="autoscan" element={<AdminAutoscan />} />
                   <Route path="autoscan/activity" element={<AdminAutoscanActivity />} />
                   <Route path="history" element={<AdminPlaybackHistory />} />
+                  <Route path="insights" element={<AdminInsights />} />
                   <Route path="marker-history" element={<AdminMarkerHistory />} />
                   <Route path="history-import" element={<AdminHistoryImport />} />
                   <Route path="users" element={<AdminUsers />} />
@@ -631,6 +700,17 @@ function AppRoutes() {
                   <Route path="policy" element={<AdminPolicyLayout />} />
                   <Route path="recommendations" element={<AdminRecommendations />} />
                   <Route path="api-keys" element={<AdminApiKeys />} />
+                  <Route path="live/channels" element={<AdminTvChannels />} />
+                  {/* One page from /new to /:id, so Create keeps the builder mounted. */}
+                  <Route element={<AdminTvChannelEditor />}>
+                    <Route path="live/channels/new" />
+                    <Route path="live/channels/:id" />
+                  </Route>
+                  <Route path="live/collections" element={<AdminTvCollections />} />
+                  <Route path="live/collections/:id" element={<AdminTvCollectionDetail />} />
+                  <Route path="live/sources" element={<AdminTvSources />} />
+                  <Route path="live/sources/:id" element={<AdminTvSourceDetail />} />
+                  <Route path="live/guide-sources/:id" element={<AdminTvGuideSourceDetail />} />
                   <Route path="subtitles" element={<AdminSubtitles />} />
                   <Route path="tasks" element={<AdminTasks />} />
                   <Route path="tasks/:key" element={<AdminTaskDetail />} />
@@ -745,6 +825,7 @@ function AppRoutes() {
                           <Route path="/person/:id" element={<PersonDetail />} />
                           <Route path="/box-sets/:id" element={<BoxSetPage />} />
                           <Route path="/rooms" element={<WatchPartyHub />} />
+                          <Route path={LIVE_PATH} element={<LiveTV />} />
                           <Route path="/rooms/:roomId" element={<WatchTogetherRoomPage />} />
                           <Route
                             path="/favorites"
@@ -830,6 +911,22 @@ function AppRoutes() {
                           />
                           <Route path="/calendar" element={<Calendar />} />
                           <Route path="/notifications" element={<Notifications />} />
+                          <Route
+                            path="/issues"
+                            element={
+                              <RequireIssuesEnabled>
+                                <Issues />
+                              </RequireIssuesEnabled>
+                            }
+                          />
+                          <Route
+                            path="/issues/:id"
+                            element={
+                              <RequireIssuesEnabled>
+                                <IssueDetail />
+                              </RequireIssuesEnabled>
+                            }
+                          />
                           {/* Retired second profile Home editor; keep old links working. */}
                           <Route
                             path="/profile/customize-home"
@@ -868,6 +965,9 @@ function RealtimeEventChannels() {
   // Profile-scoped; the server rejects the subscription until the connection
   // is bound to a profile via the websocket ticket, which is harmless.
   useEventChannel("notifications");
+  // Profile-scoped too. Subscribed everywhere, so the Live TV entry follows
+  // an administrator turning TV channels on or off.
+  useTVRealtime();
 
   return actingAdmin ? <AdminRealtimeEventChannels /> : null;
 }
