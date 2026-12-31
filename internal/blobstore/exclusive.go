@@ -77,5 +77,8 @@ func (s *fencedStore) CreateExclusive(ctx context.Context, key string, r io.Read
 
 // CreateExclusive records where the object went, as every write does.
 func (s *recordingStore) CreateExclusive(ctx context.Context, key string, r io.Reader, contentType string) error {
-	return s.recordWrite(ctx, func() error { return CreateExclusive(ctx, s.Store, key, r, contentType) })
+	if err := CreateExclusive(ctx, s.Store, key, r, contentType); err != nil {
+		return err
+	}
+	return s.recordBackend(ctx)
 }
