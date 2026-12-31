@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // fetchGate holds each call until need calls wait at once, for synctest tests.
@@ -50,4 +52,26 @@ func (g *fetchGate) check(t *testing.T, name string) {
 
 func bubbleAfterIDEpoch() {
 	time.Sleep(time.Until(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))) //nolint:forbidigo // fake time in a synctest bubble
+}
+
+const fanoutSeriesID = "series-fanout"
+
+// fanoutIDs are the series' ids at each remote provider.
+var fanoutIDs = map[string]string{"tmdb": "100", "tvdb": "200"}
+
+func seedFanoutSeries(t *testing.T) *testHarness {
+	t.Helper()
+	h := newTestHarness()
+	h.service.seasonRepo = newFakeSeasonRepo()
+	h.service.episodeRepo = newFakeEpisodeRepo()
+	h.itemRepo.items[fanoutSeriesID] = &models.MediaItem{
+		ContentID:               fanoutSeriesID,
+		Type:                    "series",
+		Title:                   "Heat",
+		TmdbID:                  "100",
+		TvdbID:                  "200",
+		Status:                  "matched",
+		DefaultMetadataLanguage: "en",
+	}
+	return h
 }
