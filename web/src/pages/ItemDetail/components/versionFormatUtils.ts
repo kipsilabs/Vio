@@ -145,6 +145,7 @@ export interface ShortVersionLabelSource {
   codec_video?: string;
   codec_audio?: string;
   container?: string;
+  file_size?: number;
   audio_channels?: number;
   hdr?: boolean;
   video_tracks?: VideoRangeTrack[];
@@ -249,7 +250,7 @@ function shortAudioFormat(source: ShortVersionLabelSource, scan: string): string
 
 /**
  * Display-only short label for AltMount-style virtual releases, e.g.
- * "⚡ ALT-4K - MULTI En/Fr - FLUX - DV HDR - EAC3 5.1 - MKV".
+ * "⚡ ALT-4K - MULTI En/Fr - FLUX - DV HDR - EAC3 5.1 - MKV - 16.5 GB".
  * Internal identity and the stored raw label are untouched: callers keep the
  * raw text for tooltips/details and render this compact form in version lists.
  * Returns undefined for rows that are not AltMount-shaped releases, so ordinary
@@ -330,18 +331,17 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
   const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
   const format = shortFileFormat(source);
   const audioFormat = shortAudioFormat(source, scan);
+  const size = formatFileSize(source.file_size);
   return (
     cached +
-    [tier, episodeCode, audioLanguages, group, repack, quality, audioFormat, format]
+    [tier, episodeCode, audioLanguages, group, repack, quality, audioFormat, format, size]
       .filter(Boolean)
       .join(" - ")
   );
 }
 
 /** The version fields a detail line reads. Both version shapes satisfy it. */
-export interface VersionDetailSource extends ShortVersionLabelSource {
-  file_size?: number;
-}
+export type VersionDetailSource = ShortVersionLabelSource;
 
 /**
  * The release + structured size + source hint line a version row shows below
@@ -350,11 +350,12 @@ export interface VersionDetailSource extends ShortVersionLabelSource {
  * item-page picker read identically, including their empty-detail fallback.
  */
 export function buildVersionDetailLine(version: VersionDetailSource): string {
+  const short = shortVersionLabel(version);
   return formatVersionDetail({
-    label:
-      shortVersionLabel(version) ??
-      sanitizeVersionLabel(version.release_name || version.edition_raw),
-    fileSize: version.file_size,
+    label: short ?? sanitizeVersionLabel(version.release_name || version.edition_raw),
+    // The short label already carries the size in GB; keep the structured size
+    // only for the raw-label fallback so the detail line never repeats it.
+    fileSize: short ? undefined : version.file_size,
     scanText: [version.file_name, version.edition_raw, version.release_name]
       .filter(Boolean)
       .join(" "),

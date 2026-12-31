@@ -885,11 +885,12 @@ it("shows the compact AltMount label and keeps the raw provider text as its tool
     codec_video: "hevc",
     codec_audio: "eac3",
     hdr: true,
+    file_size: 17_740_000_000,
     audio_tracks: [{ language: "en" }, { language: "fr" }],
     video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
   });
   const menu = openPicker([candidate, makeVersion({ file_id: 2 })]);
-  const label = menu.getByText("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 - MKV");
+  const label = menu.getByText("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 - MKV - 16.5 GB");
   expect(label).toHaveAttribute("title", original);
   expect(
     menu.queryByText(

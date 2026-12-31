@@ -153,13 +153,14 @@ describe("shortVersionLabel", () => {
         resolution: "2160p",
         codec_audio: "eac3",
         container: "mkv",
+        file_size: 17_740_000_000,
         audio_tracks: [
           { language: "en", codec: "eac3", channels: 6 },
           { language: "fr", codec: "aac", channels: 2 },
         ],
         video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
       }),
-    ).toBe("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 5.1 - MKV");
+    ).toBe("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 5.1 - MKV - 16.5 GB");
   });
 
   it("includes a single audio language, format and file-extension fallback when applicable", () => {
@@ -170,9 +171,10 @@ describe("shortVersionLabel", () => {
         file_name: "Movie.2026.1080p.WEB-DL.mp4",
         resolution: "1080p",
         codec_audio: "aac",
+        file_size: 1_500_000_000,
         audio_tracks: [{ language: "en", codec: "aac", channels: 2 }],
       }),
-    ).toBe("ALT-FHD - En - FLUX - AAC 2.0 - MP4");
+    ).toBe("ALT-FHD - En - FLUX - AAC 2.0 - MP4 - 1.4 GB");
   });
 
   it("leaves ordinary non-virtual releases without a release group unshortened", () => {
