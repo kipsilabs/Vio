@@ -40,7 +40,7 @@ func containerProbeFormat(filePath string) string {
 
 func canReadContainer(ffprobePath, path string, limits probeLimits) bool {
 	base := filepath.Base(ffprobePath)
-	return (base == "ffprobe" || base == "ffprobe.exe") && !fspath.IsRelayed(path) &&
+	return (base == "ffprobe" || base == "ffprobe.exe") && !fspath.IsRelayed(path) && !fspath.IsRemoteURL(path) &&
 		len(limits.inputOptions) == 0 && limits.probe == defaultProbeLimits.probe
 }
 

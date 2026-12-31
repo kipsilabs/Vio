@@ -217,6 +217,18 @@ func TestCommandContextRestrictsLocalMediaInputs(t *testing.T) {
 			want:   []string{"-f", "concat", "-i", "pipe:0", "-f", "null", "-"},
 		},
 		{
+			name:   "virtual relay HTTP input is untouched",
+			binary: "/usr/bin/ffmpeg",
+			args:   []string{"-i", "http://127.0.0.1:35909/source/token/stream.mkv", "-f", "null", "-"},
+			want:   []string{"-i", "http://127.0.0.1:35909/source/token/stream.mkv", "-f", "null", "-"},
+		},
+		{
+			name:   "ffprobe positional HTTP input is untouched",
+			binary: "/usr/bin/ffprobe",
+			args:   []string{"-v", "error", "-print_format", "json", "-show_format", "https://provider.example/movie.mkv"},
+			want:   []string{"-v", "error", "-print_format", "json", "-show_format", "https://provider.example/movie.mkv"},
+		},
+		{
 			name:   "custom wrapper binary with -i is still guarded",
 			binary: "/usr/local/bin/custom-transcoder",
 			args:   []string{"-v", "error", "-i", "/library/movie.mkv", "-f", "null", "-"},
