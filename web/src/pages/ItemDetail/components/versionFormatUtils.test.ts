@@ -159,7 +159,7 @@ describe("shortVersionLabel", () => {
         ],
         video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
       }),
-    ).toBe("⚡ ALT-4K - MULTI English/French - GRACE - DV - EAC3 5.1 - MKV");
+    ).toBe("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 5.1 - MKV");
   });
 
   it("includes a single audio language, format and file-extension fallback when applicable", () => {
@@ -172,7 +172,7 @@ describe("shortVersionLabel", () => {
         codec_audio: "aac",
         audio_tracks: [{ language: "en", codec: "aac", channels: 2 }],
       }),
-    ).toBe("ALT-FHD - English - FLUX - AAC 2.0 - MP4");
+    ).toBe("ALT-FHD - En - FLUX - AAC 2.0 - MP4");
   });
 
   it("leaves ordinary non-virtual releases without a release group unshortened", () => {

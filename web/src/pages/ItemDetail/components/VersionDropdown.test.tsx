@@ -889,7 +889,7 @@ it("shows the compact AltMount label and keeps the raw provider text as its tool
     video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
   });
   const menu = openPicker([candidate, makeVersion({ file_id: 2 })]);
-  const label = menu.getByText("⚡ ALT-4K - MULTI English/French - GRACE - DV - EAC3 - MKV");
+  const label = menu.getByText("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 - MKV");
   expect(label).toHaveAttribute("title", original);
   expect(
     menu.queryByText(

@@ -5,7 +5,7 @@ import type {
   VersionVideoTrack,
 } from "@/api/types";
 import { normalizeSortCriteria } from "@/components/streaming/scoringPresets";
-import { englishLanguageName, getLanguageName } from "@/lib/languageNames";
+import { englishLanguageName, getLanguageName, normalizeLanguageCode } from "@/lib/languageNames";
 import type { ServerVersionRanking } from "@/lib/qualityRanking";
 import { videoRangeLabel, type VideoRangeTrack } from "@/lib/videoRange";
 import {
@@ -169,6 +169,59 @@ function shortChannelLayout(channels?: number): string {
   return "";
 }
 
+let reverseLanguageNameCache: Map<string, string> | undefined;
+
+/** Resolves a full language name ("Japanese") to an ISO 639-1 code ("ja"). */
+function reverseLanguageName(value?: string | null): string {
+  const name = value?.trim().toLowerCase();
+  if (!name) return "";
+  if (!reverseLanguageNameCache) {
+    reverseLanguageNameCache = new Map();
+    for (let first = 97; first <= 122; first += 1) {
+      for (let second = 97; second <= 122; second += 1) {
+        const code = String.fromCharCode(first, second);
+        const display = englishLanguageName(code);
+        if (display && !reverseLanguageNameCache.has(display.toLowerCase())) {
+          reverseLanguageNameCache.set(display.toLowerCase(), code);
+        }
+      }
+    }
+  }
+  return reverseLanguageNameCache.get(name) ?? "";
+}
+
+/** Compact ISO language tag ("En", "Fr") for a track language or name. */
+function shortLanguageCode(value?: string | null): string {
+  const raw = value?.trim();
+  if (!raw || LANGUAGE_PLACEHOLDERS.has(raw.toLowerCase())) return "";
+  const normalized =
+    normalizeLanguageCode(raw) ||
+    normalizeLanguageCode(formatLanguageName(raw)) ||
+    reverseLanguageName(raw) ||
+    reverseLanguageName(formatLanguageName(raw));
+  if (!normalized) return "";
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase();
+}
+
+/** Audio language tags in track order, skipping generic MULTI/DUAL markers. */
+function shortAudioLanguageCodes(
+  tracks: ReadonlyArray<ShortVersionAudioTrack> | undefined,
+): string[] {
+  const codes: string[] = [];
+  for (const track of tracks ?? []) {
+    const languages = track.languages?.filter((language) => language?.trim()) ?? [];
+    const values = languages.length > 0 ? languages : [track.language];
+    for (const value of values) {
+      const trimmed = value?.trim();
+      if (!trimmed) continue;
+      if (/^(multi|dual)\b/i.test(formatLanguageName(trimmed))) continue;
+      const code = shortLanguageCode(trimmed);
+      if (code && !codes.includes(code)) codes.push(code);
+    }
+  }
+  return codes;
+}
+
 /** The primary audio codec plus its channel layout, with Atmos when known. */
 function shortAudioFormat(source: ShortVersionLabelSource, scan: string): string {
   const tracks = source.audio_tracks ?? [];
@@ -196,7 +249,7 @@ function shortAudioFormat(source: ShortVersionLabelSource, scan: string): string
 
 /**
  * Display-only short label for AltMount-style virtual releases, e.g.
- * "⚡ ALT-4K - MULTI English/French - FLUX - DV HDR - EAC3 5.1 - MKV".
+ * "⚡ ALT-4K - MULTI En/Fr - FLUX - DV HDR - EAC3 5.1 - MKV".
  * Internal identity and the stored raw label are untouched: callers keep the
  * raw text for tooltips/details and render this compact form in version lists.
  * Returns undefined for rows that are not AltMount-shaped releases, so ordinary
@@ -232,10 +285,10 @@ export function shortVersionLabel(source: ShortVersionLabelSource): string | und
       : undefined;
   const tier = namedTier ?? source.resolution;
   const trackLabels = audioLanguageLabels(source.audio_tracks);
-  const languages = trackLabels.filter((label) => !/^(multi|dual)\b/i.test(label));
+  const languages = shortAudioLanguageCodes(source.audio_tracks);
   const scanFrench = /\b(?:TRUE)?FRE(?:NCH)?\b|\bVF[FI]?\b/i.test(scan);
-  if (scanFrench && !languages.some((label) => /^french/i.test(label))) {
-    languages.push("French");
+  if (scanFrench && !languages.includes("Fr")) {
+    languages.push("Fr");
   }
   const isMulti =
     languages.length > 1 ||
