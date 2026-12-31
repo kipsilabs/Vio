@@ -3293,7 +3293,6 @@ export interface EventsRejectedChannel {
 
 export interface EventsSubscribedMessage {
   type: "subscribed";
-  user_state_marker?: string;
   request_id?: string;
   channels: EventChannel[];
   rejected?: EventsRejectedChannel[];
@@ -4404,7 +4403,7 @@ export interface NodePathMapping {
 
 /** A node's build identity as reported on its health response. */
 export interface NodeBuildInfo {
-  /** Release version on a release image, otherwise the short revision; `+dirty` when built from a modified tree, or "unavailable". */
+  /** Short revision, `+dirty` when built from a modified tree, or "unavailable". */
   display?: string;
   revision?: string;
   dirty?: boolean;
@@ -4762,8 +4761,6 @@ export interface ResolvedSectionLayout extends SectionTitleKey {
 
 export interface HomeLayoutResponse {
   sections: ResolvedSectionLayout[];
-  /** Opaque response header for the initial user_state subscription. */
-  userStateMarker?: string;
 }
 
 export interface LibraryLayoutResponse {
@@ -5184,8 +5181,6 @@ export interface AdminServerStatus {
 export interface AdminArtworkStorageStatus {
   backend?: string;
   locked: boolean;
-  /** False when the lock state could not be read; then `locked: false` permits nothing. */
-  status_known?: boolean;
   private_locked?: boolean;
 }
 

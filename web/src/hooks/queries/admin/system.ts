@@ -28,23 +28,9 @@ interface BuildInfo {
 
 export interface RenderDeviceInfo {
   path: string;
-  /** The card's PCI slot, which `host_gpus` names it by too. */
-  pci_address?: string;
   description: string;
   /** The card's PCI slot, which `host_gpus` names it by too. */
   pci_address?: string;
-}
-
-export interface HostGPU {
-  /** "intel", "nvidia" or "amd". */
-  vendor: string;
-  pci_address: string;
-  /**
-   * "available" when Silo can open the device, which doesn't mean it works.
-   * Otherwise what is in the way: "not_shared" (the container wasn't given
-   * the device), "no_permission" or "no_driver".
-   */
-  access: string;
 }
 
 export interface HostGPU {
@@ -90,8 +76,6 @@ export interface HWAccelInfo {
   node_url?: string;
   /** Validated tone-map executors on this server or its transcode nodes. */
   tone_map_capabilities?: ToneMapCapability[];
-  /** The machine's graphics cards, including any Silo can't use. Older nodes leave it out. */
-  host_gpus?: HostGPU[];
   /** Per-node inventories when transcode nodes are registered. */
   nodes?: NodeHWAccel[];
   /** The machine's graphics cards, including any Silo can't use. Older nodes leave it out. */
@@ -167,7 +151,6 @@ export function useHWAccelDetection(
     staleTime: 60_000,
     refetchInterval: ({ state }) => (state.data && refreshMs?.(state.data)) ?? false,
     retry: false,
-    refetchInterval: ({ state }) => (state.data && refreshMs?.(state.data)) ?? false,
     enabled: enabled && profileContext !== null,
   });
 }

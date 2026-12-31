@@ -143,6 +143,8 @@ const DEFAULT_PUSH_RELAY_URL = "https://push.siloserver.org";
 
 /** Product and service names; they read the same in every language. */
 const PUSH_RELAY_TITLE = "Silo Push Relay";
+const APPLE_PUSH_LABEL = "Apple Push (APNs)";
+const ANDROID_PUSH_LABEL = "Android Push (FCM)";
 const DISCORD_TITLE = "Discord";
 
 const DISCORD_DEVELOPER_PORTAL = "https://discord.com/developers/applications";
@@ -994,7 +996,7 @@ export default function NotificationsAdminSettings() {
                 }
               >
                 <SettingField
-                  label={t("web.admin.settings.search.notifications.setting.applePushApns")}
+                  label={APPLE_PUSH_LABEL}
                   type="toggle"
                   value={String(applePushOn)}
                   onChange={(value) =>
@@ -1003,7 +1005,7 @@ export default function NotificationsAdminSettings() {
                   restartRequired={needsRestart("notifications.apple_push_delivery_enabled")}
                 />
                 <SettingField
-                  label={t("web.admin.settings.search.notifications.setting.androidPushFcm")}
+                  label={ANDROID_PUSH_LABEL}
                   type="toggle"
                   value={String(androidPushOn)}
                   onChange={(value) =>

@@ -59672,7 +59672,7 @@
   "web.admin.homeRows.commandDialog.description": [
     {
       "type": 0,
-      "value": "Zadejte název nebo otázku a otevřete nastavení nebo stránku."
+      "value": "Vyhledávejte a otevírejte sekce správy."
     }
   ],
   "web.admin.homeRows.commandDialog.matchCount": [
@@ -59732,31 +59732,25 @@
   "web.admin.homeRows.commandDialog.noMatches": [
     {
       "type": 0,
-      "value": "Žádná odpovídající nastavení ani stránky"
-    }
-  ],
-  "web.admin.homeRows.commandDialog.personalSettings": [
-    {
-      "type": 0,
-      "value": "Vaše nastavení"
+      "value": "Žádné odpovídající sekce správy"
     }
   ],
   "web.admin.homeRows.commandDialog.resultsLabel": [
     {
       "type": 0,
-      "value": "Nastavení a stránky správy"
+      "value": "Sekce správy"
     }
   ],
   "web.admin.homeRows.commandDialog.searchLabel": [
     {
       "type": 0,
-      "value": "Hledat v nastavení a na stránkách správy"
+      "value": "Hledat v sekcích správy"
     }
   ],
   "web.admin.homeRows.commandDialog.searchPlaceholder": [
     {
       "type": 0,
-      "value": "Prohledejte nastavení nebo zadejte otázku…"
+      "value": "Hledat v sekcích správy…"
     }
   ],
   "web.admin.homeRows.commandDialog.sectionCount": [
@@ -59816,7 +59810,7 @@
   "web.admin.homeRows.commandDialog.title": [
     {
       "type": 0,
-      "value": "Hledat v nastavení a na stránkách správy"
+      "value": "Hledat v sekcích správy"
     }
   ],
   "web.admin.homeRows.delete.failed": [
@@ -108493,13 +108487,13 @@
   "web.admin.shell.search.label": [
     {
       "type": 0,
-      "value": "Hledat v nastavení a na stránkách správy"
+      "value": "Hledat v sekcích správy"
     }
   ],
   "web.admin.shell.search.title": [
     {
       "type": 0,
-      "value": "Hledat v nastavení a na stránkách správy ("
+      "value": "Hledat v sekcích správy ("
     },
     {
       "type": 1,
@@ -115267,7 +115261,7 @@
   "web.admin.tv.builder.how.help": [
     {
       "type": 0,
-      "value": "Co právě běží, se dohraje do konce, pokud to při uložení nenahradíte."
+      "value": "Co právě běží, se po změně dohraje do konce."
     }
   ],
   "web.admin.tv.builder.how.moviesOnlyHelp": [
@@ -115778,126 +115772,6 @@
       "value": "Nový kanál"
     }
   ],
-  "web.admin.tv.builder.onAir.keep": [
-    {
-      "type": 0,
-      "value": "Nechat dohrát"
-    }
-  ],
-  "web.admin.tv.builder.onAir.noViewers": [
-    {
-      "type": 0,
-      "value": "Tento kanál teď nikdo nesleduje."
-    }
-  ],
-  "web.admin.tv.builder.onAir.playing": [
-    {
-      "type": 0,
-      "value": "Pořad „"
-    },
-    {
-      "type": 1,
-      "value": "title"
-    },
-    {
-      "type": 0,
-      "value": "“ běží do "
-    },
-    {
-      "type": 1,
-      "value": "time"
-    },
-    {
-      "type": 0,
-      "value": ". Nechte ho dohrát, než začne nový plán vysílání, nebo ho nahraďte hned."
-    }
-  ],
-  "web.admin.tv.builder.onAir.replace": [
-    {
-      "type": 0,
-      "value": "Nahradit hned"
-    }
-  ],
-  "web.admin.tv.builder.onAir.title": [
-    {
-      "type": 0,
-      "value": "Nahradit pořad, který právě běží?"
-    }
-  ],
-  "web.admin.tv.builder.onAir.viewers": [
-    {
-      "type": 6,
-      "value": "count",
-      "options": {
-        "one": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Pokud ho nahradíte hned, přehrávání se zastaví "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " aktuálnímu divákovi. Kanál může znovu otevřít."
-            }
-          ]
-        },
-        "few": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Pokud ho nahradíte hned, přehrávání se zastaví všem "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " aktuálním divákům. Kanál mohou znovu otevřít."
-            }
-          ]
-        },
-        "many": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Pokud ho nahradíte hned, přehrávání se zastaví všem "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " aktuálním divákům. Kanál mohou znovu otevřít."
-            }
-          ]
-        },
-        "other": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Pokud ho nahradíte hned, přehrávání se zastaví všem "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " aktuálním divákům. Kanál mohou znovu otevřít."
-            }
-          ]
-        }
-      },
-      "offset": 0,
-      "pluralType": "cardinal"
-    }
-  ],
   "web.admin.tv.builder.opensNewTab": [
     {
       "type": 0,
@@ -116024,12 +115898,6 @@
       "value": "Vyberte zdroje, zužte je pravidly a zvolte pořadí přehrávání. Náhled se aktualizuje průběžně."
     }
   ],
-  "web.admin.tv.builder.plays.librariesGone": [
-    {
-      "type": 0,
-      "value": "Knihovny, ze kterých tento kanál přehrává, byly smazány. Vyberte, ze kterých knihoven má přehrávat nyní."
-    }
-  ],
   "web.admin.tv.builder.plays.needsResave": [
     {
       "type": 0,
@@ -116040,12 +115908,6 @@
     {
       "type": 0,
       "value": "Pravidla"
-    }
-  ],
-  "web.admin.tv.builder.plays.someLibrariesGone": [
-    {
-      "type": 0,
-      "value": "Jedna z knihoven, ze kterých tento kanál přehrával, byla smazána. Kanál dál přehrává z ostatních."
     }
   ],
   "web.admin.tv.builder.plays.unfinished": [
@@ -116948,12 +116810,6 @@
     {
       "type": 0,
       "value": "Zadejte platnou minimální délku v programovém průvodci."
-    }
-  ],
-  "web.admin.tv.builder.save.needsLibrary": [
-    {
-      "type": 0,
-      "value": "Zatím nelze uložit: vyberte knihovnu."
     }
   ],
   "web.admin.tv.builder.save.needsName": [
@@ -131366,12 +131222,6 @@
     {
       "type": 0,
       "value": "Zastaví se jako první"
-    }
-  ],
-  "web.admin.tv.warning.onAirKept": [
-    {
-      "type": 0,
-      "value": "Pořad, který právě běží, nebyl nahrazen. Dohraje se do konce."
     }
   ],
   "web.admin.tv.warning.scheduleCapped": [
@@ -193632,70 +193482,6 @@
       "value": ": "
     }
   ],
-  "web.profiles.librarySelect.unavailable": [
-    {
-      "type": 6,
-      "value": "count",
-      "options": {
-        "one": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " nedostupná knihovna"
-            }
-          ]
-        },
-        "few": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " nedostupné knihovny"
-            }
-          ]
-        },
-        "many": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " nedostupné knihovny"
-            }
-          ]
-        },
-        "other": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " nedostupných knihoven"
-            }
-          ]
-        }
-      },
-      "offset": 0,
-      "pluralType": "cardinal"
-    }
-  ],
-  "web.profiles.librarySelect.unavailableHelp": [
-    {
-      "type": 0,
-      "value": "Smazáno nebo skryto"
-    }
-  ],
   "web.profiles.noLibraries": [
     {
       "type": 0,
@@ -203087,7 +202873,7 @@
   "web.settings.index.noMatchesHint": [
     {
       "type": 0,
-      "value": "Zkuste název nastavení nebo popište, co chcete změnit."
+      "value": "Zkuste název kategorie, funkce nebo nastavení."
     }
   ],
   "web.settings.interface.addLink": [
@@ -212562,44 +212348,6 @@
       "value": "Funkce AI"
     }
   ],
-  "web.setup.backups.enabledDescription": [
-    {
-      "type": 0,
-      "value": "Spouští se v 04:00 podle časového pásma serveru, uchovává 7 kopií a před upgradem vytvoří zálohu."
-    }
-  ],
-  "web.setup.backups.lede": [
-    {
-      "type": 0,
-      "value": "Silo zálohuje databázi a nahranou grafiku, avatary a titulky, ne vaše mediální soubory. Plán můžete později změnit v části Správa."
-    }
-  ],
-  "web.setup.backups.loadFailed": [
-    {
-      "type": 0,
-      "value": "Nastavení záloh serveru se nepodařilo načíst."
-    }
-  ],
-  "web.setup.backups.s3Summary": [
-    {
-      "type": 0,
-      "value": "Používá se bucket "
-    },
-    {
-      "type": 1,
-      "value": "bucket"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.backups.title": [
-    {
-      "type": 0,
-      "value": "Zálohujte svůj server"
-    }
-  ],
   "web.setup.choices.addressHint": [
     {
       "type": 0,
@@ -212652,12 +212400,6 @@
       "value": "Nastavení serveru se nepodařilo načíst."
     }
   ],
-  "web.setup.choices.localAddressInvalid": [
-    {
-      "type": 0,
-      "value": "Zadejte úplnou adresu bez cesty, například http://192.168.1.20:8080."
-    }
-  ],
   "web.setup.choices.onlineDescription": [
     {
       "type": 0,
@@ -212685,7 +212427,7 @@
   "web.setup.choices.pushDescription": [
     {
       "type": 0,
-      "value": "Používá službu Silo Push Relay"
+      "value": "Aby se oznámení dostala do aplikací pro iOS a Android, posílá Silo požadavek přes přenosovou službu projektu Silo a poté přes Apple nebo Google. Přenosová služba nikdy nedostane názvy titulů, text zpráv ani jména. Obsah si aplikace načte přímo z vašeho serveru."
     }
   ],
   "web.setup.choices.pushRequired": [
@@ -212697,7 +212439,7 @@
   "web.setup.choices.pushTitle": [
     {
       "type": 0,
-      "value": "Povolit push oznámení"
+      "value": "Povolit oznámení na telefonu a tabletu?"
     }
   ],
   "web.setup.choices.reload": [
@@ -213148,40 +212890,10 @@
       "value": "Vaše knihovny"
     }
   ],
-  "web.setup.library.metadata": [
-    {
-      "type": 0,
-      "value": "Názvy a obrázky"
-    }
-  ],
-  "web.setup.library.metadataHint": [
-    {
-      "type": 0,
-      "value": "Kterých poskytovatelů se Silo ptá, v jakém pořadí a zda má číst soubory uložené vedle vašich médií."
-    }
-  ],
   "web.setup.library.newTitle": [
     {
       "type": 0,
       "value": "Nová knihovna"
-    }
-  ],
-  "web.setup.library.notWatched": [
-    {
-      "type": 0,
-      "value": "Změny nelze sledovat"
-    }
-  ],
-  "web.setup.library.previews": [
-    {
-      "type": 0,
-      "value": "Náhledy a detekce přeskakování"
-    }
-  ],
-  "web.setup.library.previewsHint": [
-    {
-      "type": 0,
-      "value": "Miniatury kapitol, náhledy při posouvání a hledání částí k přeskočení. Běží na pozadí na procesoru."
     }
   ],
   "web.setup.library.rowDetail": [
@@ -213272,12 +212984,6 @@
     {
       "type": 0,
       "value": "Přidejte svá média"
-    }
-  ],
-  "web.setup.library.watched": [
-    {
-      "type": 0,
-      "value": "Změny se sledují"
     }
   ],
   "web.setup.media.addFailed": [
@@ -213388,18 +213094,6 @@
     {
       "type": 0,
       "value": "Nenalezena žádná složka s médii"
-    }
-  ],
-  "web.setup.media.otherLanguages": [
-    {
-      "type": 0,
-      "value": "Další jazyky"
-    }
-  ],
-  "web.setup.media.otherLanguagesHint": [
-    {
-      "type": 0,
-      "value": "Záložní jazyk pro případ, že název chybí, a další jazyky, které se uloží při prvním prohledávání."
     }
   ],
   "web.setup.media.overlaps": [
@@ -213950,12 +213644,6 @@
       "value": "AI"
     }
   ],
-  "web.setup.progress.backups": [
-    {
-      "type": 0,
-      "value": "Zálohy"
-    }
-  ],
   "web.setup.progress.choices": [
     {
       "type": 0,
@@ -214148,24 +213836,6 @@
     {
       "type": 0,
       "value": "Hledání vašich titulů…"
-    }
-  ],
-  "web.setup.ready.nextAutoscan": [
-    {
-      "type": 0,
-      "value": "Nastavit Autoscan"
-    }
-  ],
-  "web.setup.ready.nextAutoscanDetail": [
-    {
-      "type": 0,
-      "value": "Nechte Sonarr, Radarr a další aplikace upozorňovat Silo na nové soubory"
-    }
-  ],
-  "web.setup.ready.nextBackupsKey": [
-    {
-      "type": 0,
-      "value": "Potvrdit klíč pro zálohy"
     }
   ],
   "web.setup.ready.nextDownloads": [
@@ -215010,176 +214680,6 @@
     {
       "type": 0,
       "value": "Ponechte prázdné, chcete-li zachovat uložené uživatelské jméno."
-    }
-  ],
-  "web.setup.watch.checking": [
-    {
-      "type": 0,
-      "value": "Ověřování, zda Silo může sledovat tyto složky…"
-    }
-  ],
-  "web.setup.watch.description": [
-    {
-      "type": 0,
-      "value": "Když soubory přidáte, přejmenujete nebo odeberete, Silo tuto knihovnu během několika sekund aktualizuje."
-    }
-  ],
-  "web.setup.watch.failed": [
-    {
-      "type": 0,
-      "value": "Silo nemůže sledovat složku "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.fallback": [
-    {
-      "type": 0,
-      "value": "Noční prohledávání nové soubory stále najde. Chcete-li je zachytit dříve, nastavte po dokončení úvodního nastavení Autoscan, aby Sonarr, Radarr a další aplikace upozorňovaly Silo na nové soubory."
-    }
-  ],
-  "web.setup.watch.limit": [
-    {
-      "type": 0,
-      "value": "Tento server dosáhl limitu sledovaných složek, takže Silo nemůže sledovat složku "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.network": [
-    {
-      "type": 0,
-      "value": "Složka "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " je na síťovém disku ("
-    },
-    {
-      "type": 1,
-      "value": "filesystem"
-    },
-    {
-      "type": 0,
-      "value": "), který o změnách Silo neinformuje, takže ji Silo nemůže sledovat."
-    }
-  ],
-  "web.setup.watch.noChange": [
-    {
-      "type": 0,
-      "value": "Uplynula minuta a Silo ve složce "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " nezaznamenalo žádnou změnu."
-    }
-  ],
-  "web.setup.watch.off": [
-    {
-      "type": 0,
-      "value": "Nové soubory najde jen noční prohledávání, Autoscan nebo „Prohledat nyní“."
-    }
-  ],
-  "web.setup.watch.ready": [
-    {
-      "type": 0,
-      "value": "Na tomto serveru může Silo tyto složky sledovat. Otestujte to, abyste měli jistotu, že se změny projeví."
-    }
-  ],
-  "web.setup.watch.title": [
-    {
-      "type": 0,
-      "value": "Sledovat změny"
-    }
-  ],
-  "web.setup.watch.try": [
-    {
-      "type": 0,
-      "value": "Otestovat sledování"
-    }
-  ],
-  "web.setup.watch.tryAgain": [
-    {
-      "type": 0,
-      "value": "Otestovat znovu"
-    }
-  ],
-  "web.setup.watch.tryBody": [
-    {
-      "type": 0,
-      "value": "Počítá se jakákoli změna přímo v této složce. Silo počká jednu minutu, a jakmile nějakou změnu zaznamená, zobrazí to zde."
-    }
-  ],
-  "web.setup.watch.tryFailed": [
-    {
-      "type": 0,
-      "value": "Test se nepodařilo spustit."
-    }
-  ],
-  "web.setup.watch.tryTitle": [
-    {
-      "type": 0,
-      "value": "Vytvořte novou složku v umístění "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    }
-  ],
-  "web.setup.watch.unsure": [
-    {
-      "type": 0,
-      "value": "Složka "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " je na sdruženém nebo sdíleném disku ("
-    },
-    {
-      "type": 1,
-      "value": "filesystem"
-    },
-    {
-      "type": 0,
-      "value": "). Silo nemusí zaznamenat změny provedené mimo toto připojení, proto sledování otestujte."
-    }
-  ],
-  "web.setup.watch.works": [
-    {
-      "type": 0,
-      "value": "Silo zaznamenalo změnu ve složce "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": ", takže sledování funguje. Pokud jste vytvořili testovací složku, můžete ji teď smazat."
     }
   ],
   "web.setup.wizard.brandSubtitle": [

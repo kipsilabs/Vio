@@ -268,7 +268,6 @@ function ChatGPTConnectionPanel({
             {t("web.admin.settings.ai.chatgptConnection.loadFailed")}
           </SettingFieldStatus>
           <Button
-            type="button"
             size="sm"
             variant="outline"
             className={WRAPPING_BUTTON}
@@ -337,7 +336,6 @@ function ChatGPTConnectionPanel({
                 {t("web.admin.settings.ai.chatgptConnection.modelsFailed")}
               </SettingFieldStatus>
               <Button
-                type="button"
                 size="sm"
                 variant="outline"
                 className={WRAPPING_BUTTON}
@@ -355,7 +353,6 @@ function ChatGPTConnectionPanel({
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          type="button"
           size="sm"
           onClick={() => void begin()}
           disabled={start.isPending || status.isLoading || status.isError}
@@ -366,7 +363,6 @@ function ChatGPTConnectionPanel({
           <div key={account.client_id} className="flex flex-wrap items-center gap-2">
             {!account.plan_ineligible && (!account.usage_limited || account.needs_login) ? (
               <Button
-                type="button"
                 size="sm"
                 variant="outline"
                 className={WRAPPING_BUTTON}
@@ -384,7 +380,6 @@ function ChatGPTConnectionPanel({
             ) : null}
             {account.client_id !== active?.client_id ? (
               <Button
-                type="button"
                 size="sm"
                 variant="outline"
                 className={WRAPPING_BUTTON}
@@ -413,7 +408,6 @@ function ChatGPTConnectionPanel({
         ))}
         {active ? (
           <Button
-            type="button"
             size="sm"
             variant="outline"
             disabled={disconnect.isPending}
@@ -503,12 +497,7 @@ function ChatGPTConnectionPanel({
           <p className="text-muted-foreground text-xs">
             {t("web.admin.settings.ai.chatgptConnection.deadline")}
           </p>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={complete.isPending}
-            onClick={clearLogin}
-          >
+          <Button variant="outline" disabled={complete.isPending} onClick={clearLogin}>
             {t("common.cancel")}
           </Button>
         </DialogContent>
@@ -521,7 +510,7 @@ function ChatGPTConnectionPanel({
               {t("web.admin.settings.ai.chatgptConnection.welcomeDescription")}
             </DialogDescription>
           </DialogHeader>
-          <Button type="button" onClick={() => setWelcomeOpen(false)}>
+          <Button onClick={() => setWelcomeOpen(false)}>
             {t("web.admin.settings.ai.chatgptConnection.gotIt")}
           </Button>
         </DialogContent>

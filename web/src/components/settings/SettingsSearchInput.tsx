@@ -4,14 +4,11 @@ import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
 import { SEARCH_SHORTCUT_LABEL } from "@/lib/keyboardShortcut";
-import { isImeComposing } from "@/lib/imeComposition";
 import { cn } from "@/lib/utils";
 
 interface SettingsSearchInputProps {
   value: string;
   onChange: (value: string) => void;
-  /** Enter in the field, for opening the best result. */
-  onSubmit?: () => void;
   resultCount: number;
   placeholder?: string;
   emptyLabel?: string;
@@ -28,7 +25,6 @@ interface SettingsSearchInputProps {
 export function SettingsSearchInput({
   value,
   onChange,
-  onSubmit,
   resultCount,
   placeholder: placeholderProp,
   emptyLabel: emptyLabelProp,
@@ -92,9 +88,6 @@ export function SettingsSearchInput({
           value={value}
           placeholder={placeholder}
           onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !isImeComposing(event)) onSubmit?.();
-          }}
           className={cn(
             // The browser's own clear button would sit beside ours.
             "h-11 rounded-xl ps-9 [&::-webkit-search-cancel-button]:appearance-none",

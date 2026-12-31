@@ -10,10 +10,8 @@ import {
   deleteAdminTvChannel,
   getAdminTvChannel,
   getAdminTvChannelNumbers,
-  getAdminTvChannelOnAir,
   isTvEditConflict,
   type AdminTvChannel,
-  type AdminTvOnAirProgram,
   type AdminTvWarning,
   type Guarded,
 } from "@/api/v2/adminTv";
@@ -31,7 +29,6 @@ import { adminTvKeys, useAdminTvCollections, useInvalidateAdminTv } from "@/hook
 import { useDebounce } from "@/hooks/useDebounce";
 import { useAuth } from "@/hooks/useAuth";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { useMounted } from "@/hooks/useMounted";
 import { useHasUnsavedChanges, useReportUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { useT, type MessageKey } from "@/i18n";
 import { joinList } from "@/lib/appLocale";
@@ -51,7 +48,6 @@ import { staysDeleted } from "./channelList";
 import { ChannelIdentityPanel } from "./ChannelIdentityPanel";
 import { ChannelPlaysPanel } from "./ChannelPlaysPanel";
 import { LiveChannelEditor } from "./LiveChannelEditor";
-import { OnAirDialog } from "./OnAirDialog";
 import { OnScreenLogoPanel } from "./OnScreenLogoPanel";
 import { focusControl, focusStart } from "./builderFocus";
 import { presetStart, type NewChannelState } from "./channelPresets";
@@ -65,7 +61,6 @@ import {
   selectsNothing,
   sourceCollections,
   videoLibraries,
-  withoutGoneLibraries,
   type RuleDraft,
 } from "./channelRule";
 import { useChannelMemberships } from "./useChannelMemberships";
@@ -223,24 +218,6 @@ function ChannelBuilder({
   // The shuffle order of a first rule, drawn here so the preview shows the
   // order the save stores.
   const [firstSeed] = useState(randomSeed);
-  // Libraries the rule names that no longer exist. Only a list asked for after
-  // the rule was read says so: an older one may lack a library that is merely new.
-  const [ruleRead, setRuleRead] = useState(1);
-  const [checkedRead, setCheckedRead] = useState(0);
-  const unlisted = libraries.data
-    ? rule.filter.library_ids.filter((id) => !libraries.data.some((library) => library.id === id))
-    : [];
-  const mustCheck = rule.filter.library_ids.length > 0 && checkedRead !== ruleRead;
-  const rereadLibraries = libraries.refetch;
-  useEffect(() => {
-    if (!mustCheck) return;
-    void rereadLibraries().then((read) => {
-      if (read.isSuccess) setCheckedRead(ruleRead);
-    });
-  }, [mustCheck, rereadLibraries, ruleRead]);
-  const goneLibraries = checkedRead === ruleRead ? unlisted : [];
-  const allLibrariesGone =
-    goneLibraries.length > 0 && goneLibraries.length === rule.filter.library_ids.length;
   const [warnings, setWarnings] = useState<AdminTvWarning[]>([]);
   const [reloaded, setReloaded] = useState<ReloadOutcome | null>(null);
   const [nameError, setNameError] = useState("");
@@ -249,17 +226,6 @@ function ChannelBuilder({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
-  // What is on while a changed rule waits for the admin's word on it.
-  const [onAir, setOnAir] = useState<{ program: AdminTvOnAirProgram; viewers: number } | null>(
-    null,
-  );
-  const asking = useSingleFlight();
-  // Counts the questions asked, and moves on when the edits one is about are discarded.
-  const asked = useRef(0);
-  // An edit made while a save runs, or asks what is on, would be lost.
-  const locked = busy || asking.pending;
-  // Edits are discarded with the page: nothing is saved once it is left.
-  const onPage = useMounted();
   const deletion = useSingleFlight();
 
   // What the server says of the number typed: who else has it, and the next
@@ -327,7 +293,7 @@ function ChannelBuilder({
   ];
   // A deleted channel has nothing left to lose.
   const entered = channel ? dirty : drafted.length > 0;
-  useReportUnsavedChanges(entered && !deleted, locked);
+  useReportUnsavedChanges(entered && !deleted, busy);
   const guarded = useHasUnsavedChanges();
   useEffect(() => {
     if (deleted && !guarded) navigate(LIST, { replace: true });
@@ -402,11 +368,9 @@ function ChannelBuilder({
             ? { text: t("web.admin.tv.channels.logo.tooLarge"), focus: ids.screenLogo }
             : emptiedRule
               ? { text: t("web.admin.tv.builder.save.cannot"), focus: ids.sources }
-              : ruleDirty && allLibrariesGone
-                ? { text: t("web.admin.tv.builder.save.needsLibrary"), focus: ids.libraries }
-                : ruleDirty && orderGone
-                  ? { text: t("web.admin.tv.builder.save.cannotOrder"), focus: ids.sources }
-                  : null;
+              : ruleDirty && orderGone
+                ? { text: t("web.admin.tv.builder.save.cannotOrder"), focus: ids.sources }
+                : null;
   const changedParts = [
     ...(ruleDirty ? [t("web.admin.tv.builder.save.partPlays")] : []),
     ...(identityDirty && channel ? [t("web.admin.tv.builder.save.partDetails")] : []),
@@ -452,9 +416,7 @@ function ChannelBuilder({
   /** After a conflict: the latest record, with the admin's own edits kept. */
   async function reloadLatest() {
     const moved = await reload();
-    if (!moved) return;
-    setRuleRead((read) => read + 1);
-    setReloaded(carryOver(moved.previous, moved.latest));
+    if (moved) setReloaded(carryOver(moved.previous, moved.latest));
   }
 
   function resetTo(saved: AdminTvChannel) {
@@ -470,7 +432,7 @@ function ChannelBuilder({
 
   /** What is missing is said at once, at its field; only a real save takes the page's one flight. */
   function save() {
-    if (conflict || locked) return;
+    if (conflict || busy) return;
     if (blocked) {
       if (blocked.focus === ids.name) setNameError(blocked.text);
       if (blocked.focus === ids.guideMin)
@@ -478,33 +440,17 @@ function ChannelBuilder({
       focusControl(blocked.focus);
       return;
     }
-    // A new rule changes what follows the program on air. What becomes of that
-    // program, and of who is watching it, is the admin's to say.
-    if (channel?.enabled && ruleDirty && patch.enabled !== false) return askAboutOnAir(channel.id);
     return write();
   }
 
-  async function askAboutOnAir(id: string) {
-    const ask = ++asked.current;
-    const now = await asking.run(() =>
-      // Not known, the program stays on, as it does without an answer.
-      getAdminTvChannelOnAir(id, { profileContext: authority }).catch(() => null),
-    );
-    if (now === undefined || !onPage.current || ask !== asked.current) return;
-    if (now?.program) setOnAir({ program: now.program, viewers: now.viewer_count });
-    else await write();
-  }
-
-  async function write(replaceProgramId?: string) {
+  async function write() {
     const wantsRule = ruleDirty && !selectsNothing(rule);
-    const ruleBody = wantsRule
-      ? ruleWriteBody(withoutGoneLibraries(rule, goneLibraries), stored, firstSeed)
-      : undefined;
+    const ruleBody = wantsRule ? ruleWriteBody(rule, stored, firstSeed) : undefined;
     const plan: ChannelSavePlan = {
       ...(editor
         ? {
             patch,
-            ...(ruleBody ? { rule: ruleBody, replaceProgramId } : {}),
+            ...(ruleBody ? { rule: ruleBody } : {}),
             collections: changes,
           }
         : {
@@ -631,7 +577,7 @@ function ChannelBuilder({
             type="button"
             variant="outline"
             // A delete under a stale validator answers 412 and changes nothing.
-            disabled={conflict || locked}
+            disabled={conflict || busy}
             onClick={() => setConfirmDelete(true)}
           >
             <Trash2 className="size-4" aria-hidden="true" />
@@ -665,7 +611,7 @@ function ChannelBuilder({
         refusals={imageRefusalIsLogo ? refusals : { ...refusals, image: "" }}
         guideMinShown={guideMinShown}
         ids={ids}
-        disabled={locked}
+        disabled={busy}
       >
         <ChannelPlaysPanel
           draft={rule}
@@ -683,8 +629,6 @@ function ChannelBuilder({
           guideMinSeconds={parseGuideMin(details.guideMin) ?? 0}
           channel={{ ...shown, number: details.number.trim(), kind: details.programKind }}
           libraries={video}
-          goneLibraries={goneLibraries}
-          allLibrariesGone={allLibrariesGone}
           collections={collections}
           listsFirst={start.listsFirst}
           refusals={
@@ -693,7 +637,7 @@ function ChannelBuilder({
               : refusals
           }
           ids={ids}
-          disabled={locked}
+          disabled={busy}
         />
 
         <ChannelCollectionsPanel
@@ -705,7 +649,7 @@ function ChannelBuilder({
           collections={tvCollections.data}
           loading={tvCollections.isLoading}
           failed={tvCollections.isError}
-          disabled={locked}
+          disabled={busy}
           error={refusals.collection_ids}
         />
       </ChannelIdentityPanel>
@@ -725,20 +669,19 @@ function ChannelBuilder({
           setScreenImage(next);
         }}
         refusal={Object.entries(refusals).find(([key]) => SCREEN_LOGO_FIELD.test(key))?.[1]}
-        disabled={locked}
+        disabled={busy}
       />
       {channel ? (
         <SaveBar
           placement="page"
           dirtyCount={changedParts.length}
           visible={dirty && !deleted}
-          isSaving={locked}
+          isSaving={busy}
           saveLabel={error ? t("common.tryAgain") : t("common.save")}
           canSave={!conflict}
           label={t("web.admin.tv.builder.save.label")}
           onSave={save}
           onDiscard={() => {
-            asked.current += 1;
             resetTo(channel);
             clearError();
             topRef.current?.focus();
@@ -797,18 +740,6 @@ function ChannelBuilder({
         />
       )}
 
-      {onAir ? (
-        <OnAirDialog
-          {...onAir}
-          onClose={() => setOnAir(null)}
-          onSave={(replace) => {
-            setOnAir(null);
-            // What stops a save can have turned up while the question was open.
-            if (blocked) void save();
-            else void write(replace ? onAir.program.id : undefined);
-          }}
-        />
-      ) : null}
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={(open) => {

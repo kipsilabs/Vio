@@ -18,7 +18,6 @@ import {
   CLAIM_CLIENT_SELECTED_AUDIO_TRACK_V3,
   CLAIM_NATIVE_MP4_DEFAULT_AUDIO_V3,
   FEATURE_H264_8BIT_ONLY_V3,
-  FEATURE_HLS_CLIENT_CACHE_V3,
   FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3,
   PROTOCOL_V3,
   claimClientManagedDVBaseLayerV3,
@@ -276,8 +275,6 @@ export interface DeliveryRecoveryV3 {
    * treat the refusal as a failed route.
    */
   reopensProgressiveAtPosition?: boolean;
-  /** The player keeps HLS segments on disk (`DiskBuffer`). */
-  buffersOnDisk?: boolean;
 }
 
 /**
@@ -324,8 +321,6 @@ export function buildDeliveriesV3(
       ? [CLAIM_NATIVE_MP4_DEFAULT_AUDIO_V3]
       : [],
   };
-  // Only hls.js lets the disk buffer supply segments.
-  const cachesHLS = recovery.buffersOnDisk === true && !useNativeHLS;
   return {
     original_http: buildDeliveryCapability(
       probe,
@@ -352,11 +347,7 @@ export function buildDeliveriesV3(
         containers: ["hls"],
         video_codecs: hlsVideoCodecs,
         audio_decode_codecs: hlsAudioCodecs,
-        features: useNativeHLS
-          ? ["native_hls_playback_v1"]
-          : cachesHLS
-            ? [FEATURE_HLS_CLIENT_CACHE_V3]
-            : [],
+        features: useNativeHLS ? ["native_hls_playback_v1"] : [],
         hdr_details: hlsHDRDetails,
       },
       useNativeHLS ? probe.h264High10 : probe.mseH264High10,

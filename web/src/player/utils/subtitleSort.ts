@@ -63,10 +63,7 @@ function normalizeConcreteLanguage(value: string | undefined | null): string | n
   return normalized;
 }
 
-export function sameLanguageCode(
-  a: string | undefined | null,
-  b: string | undefined | null,
-): boolean {
+function sameLanguageCode(a: string | undefined | null, b: string | undefined | null): boolean {
   const left = normalizeLanguageCode(normalizeConcreteLanguage(a));
   const right = normalizeLanguageCode(normalizeConcreteLanguage(b));
   return left !== "" && left === right;

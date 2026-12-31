@@ -4,15 +4,14 @@ import { useT } from "@/i18n";
 import { useWatchCompanionCapability } from "@/player/companion/useWatchCompanion";
 
 import { SettingCard, SWITCH_TOUCH_TARGET } from "./SettingCard";
-import { settingDescriptionId } from "./settingDescriptionId";
-import type { LibrarySettingsController } from "./useLibrarySettings";
+import type { LibraryFormController } from "./useLibraryForm";
 
 /**
  * The library's consent switch for Understory's recaps and Ask. Nothing
  * reads it while the server's dialogue capability is not available, so the card
  * is absent then, and the form leaves the saved value alone.
  */
-export function LibraryDialogueCard({ form }: { form: LibrarySettingsController }) {
+export function LibraryDialogueCard({ form }: { form: LibraryFormController }) {
   const capability = useWatchCompanionCapability(true);
   if (!form.settingSupport.dialogue || capability.data?.state !== "available") return null;
   return <DialogueSwitch form={form} noTextProvider={capability.data.text_provider === "none"} />;
@@ -22,7 +21,7 @@ function DialogueSwitch({
   form,
   noTextProvider,
 }: {
-  form: LibrarySettingsController;
+  form: LibraryFormController;
   /**
    * The server read its AI settings and found no text provider, so no recap or
    * question sends text.
@@ -58,7 +57,6 @@ function DialogueSwitch({
     >
       <Switch
         id="dialogue-processing-switch"
-        aria-describedby={settingDescriptionId("dialogue-processing-switch")}
         className={SWITCH_TOUCH_TARGET}
         checked={enabled}
         disabled={noTextProvider && !enabled}

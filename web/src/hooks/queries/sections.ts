@@ -105,15 +105,7 @@ export function homeLayoutQueryOptions(queryClient: QueryClient) {
     queryKey: sectionKeys.homeLayout(),
     queryFn: async ({ signal }): Promise<HomeLayoutResponse> => {
       const artwork = artworkQuery("homeLayout");
-      // A newer layout cannot vouch for rows retained from an older read.
-      const opening = !queryClient
-        .getQueriesData({ queryKey: sectionKeys.home() })
-        .some(([, data]) => data !== undefined);
-      let userStateMarker: string | undefined;
-      const layout = await fetchHomeLayout(artwork, signal, (response) => {
-        if (opening)
-          userStateMarker = response.headers.get("X-Silo-User-State-Marker") || undefined;
-      });
+      const layout = await fetchHomeLayout(artwork, signal);
       for (const section of layout.included_sections) {
         // The layout's backdrops are hero-sized. A row of wide cards loads
         // its own at card size rather than drawing those. An empty row has no
@@ -140,7 +132,7 @@ export function homeLayoutQueryOptions(queryClient: QueryClient) {
         queryClient.getQueryCache().build(queryClient, { queryKey, gcTime: HOME_SECTION_GC_TIME });
         queryClient.setQueryData<HomeSectionItemsResponse>(queryKey, row);
       }
-      return { sections: layout.sections, userStateMarker };
+      return { sections: layout.sections };
     },
     staleTime: HOME_SECTION_STALE_TIME,
     gcTime: HOME_SECTION_GC_TIME,
@@ -158,15 +150,13 @@ export function homeLayoutQueryOptions(queryClient: QueryClient) {
  */
 async function fetchHomeLayout(
   artwork: ArtworkWidthQuery,
-  signal: AbortSignal,
-  onResponse: (response: Response) => void,
+  signal?: AbortSignal,
 ): Promise<V2HomeLayout> {
   const included = { include_items: HOME_LAYOUT_INCLUDED_ROWS, ...artwork };
   try {
     return await v2("GET /api/v2/home/layout", {
       query: { ...included, item_limit: HOME_ROW_ITEM_LIMIT },
       signal,
-      onResponse,
     });
   } catch (error) {
     if (!isUnprocessable(error)) throw error;

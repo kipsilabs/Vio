@@ -16,10 +16,7 @@ const NONE: readonly TVHomeRow[] = [];
  * this browser, so what comes after them does not move when they come. A
  * profile that had none has nothing held.
  */
-export function useHomeOnNowRows(): {
-  items: readonly (TVHomeRow | OnNowPlace)[];
-  isPending: boolean;
-} {
+export function useHomeOnNowRows(): readonly (TVHomeRow | OnNowPlace)[] {
   const profileId = useTVProfileId();
   const liveTV = useLiveTVAvailable();
   const mayHaveRows = liveTV.available && liveTV.homeRows;
@@ -32,6 +29,6 @@ export function useHomeOnNowRows(): {
   useEffect(() => {
     if (rows) homeOnNowHint.keepOnly(profileId, rows);
   }, [profileId, rows]);
-  const isPending = profileId !== null && (liveTV.isPending || (mayHaveRows && read.isPending));
-  return { items: rows ?? (isPending ? held : NONE), isPending };
+  if (rows) return rows;
+  return liveTV.isPending || (mayHaveRows && read.isPending) ? held : NONE;
 }

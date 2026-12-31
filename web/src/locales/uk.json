@@ -59411,7 +59411,7 @@
   "web.admin.homeRows.commandDialog.description": [
     {
       "type": 0,
-      "value": "Введіть назву або запитання, щоб відкрити налаштування чи сторінку."
+      "value": "Шукайте й відкривайте розділи адміністрування."
     }
   ],
   "web.admin.homeRows.commandDialog.matchCount": [
@@ -59471,31 +59471,25 @@
   "web.admin.homeRows.commandDialog.noMatches": [
     {
       "type": 0,
-      "value": "Немає відповідних налаштувань або сторінок"
-    }
-  ],
-  "web.admin.homeRows.commandDialog.personalSettings": [
-    {
-      "type": 0,
-      "value": "Ваші налаштування"
+      "value": "Немає відповідних розділів адміністрування"
     }
   ],
   "web.admin.homeRows.commandDialog.resultsLabel": [
     {
       "type": 0,
-      "value": "Налаштування й сторінки адміністрування"
+      "value": "Розділи адміністрування"
     }
   ],
   "web.admin.homeRows.commandDialog.searchLabel": [
     {
       "type": 0,
-      "value": "Пошук налаштувань і сторінок адміністрування"
+      "value": "Пошук розділів адміністрування"
     }
   ],
   "web.admin.homeRows.commandDialog.searchPlaceholder": [
     {
       "type": 0,
-      "value": "Шукайте в налаштуваннях або поставте запитання…"
+      "value": "Пошук розділів адміністрування…"
     }
   ],
   "web.admin.homeRows.commandDialog.sectionCount": [
@@ -59555,7 +59549,7 @@
   "web.admin.homeRows.commandDialog.title": [
     {
       "type": 0,
-      "value": "Пошук налаштувань і сторінок адміністрування"
+      "value": "Пошук розділів адміністрування"
     }
   ],
   "web.admin.homeRows.delete.failed": [
@@ -108274,13 +108268,13 @@
   "web.admin.shell.search.label": [
     {
       "type": 0,
-      "value": "Шукати налаштування й сторінки адміністрування"
+      "value": "Шукати розділи адміністрування"
     }
   ],
   "web.admin.shell.search.title": [
     {
       "type": 0,
-      "value": "Шукати налаштування й сторінки адміністрування ("
+      "value": "Шукати розділи адміністрування ("
     },
     {
       "type": 1,
@@ -115016,7 +115010,7 @@
   "web.admin.tv.builder.how.help": [
     {
       "type": 0,
-      "value": "Те, що йде зараз, відтворюється до кінця, якщо ви не заміните це під час збереження."
+      "value": "Те, що йде зараз, після зміни все одно відтворюється до кінця."
     }
   ],
   "web.admin.tv.builder.how.moviesOnlyHelp": [
@@ -115527,126 +115521,6 @@
       "value": "Новий канал"
     }
   ],
-  "web.admin.tv.builder.onAir.keep": [
-    {
-      "type": 0,
-      "value": "Дати завершитися"
-    }
-  ],
-  "web.admin.tv.builder.onAir.noViewers": [
-    {
-      "type": 0,
-      "value": "Зараз цей канал ніхто не дивиться."
-    }
-  ],
-  "web.admin.tv.builder.onAir.playing": [
-    {
-      "type": 0,
-      "value": "«"
-    },
-    {
-      "type": 1,
-      "value": "title"
-    },
-    {
-      "type": 0,
-      "value": "» триває до "
-    },
-    {
-      "type": 1,
-      "value": "time"
-    },
-    {
-      "type": 0,
-      "value": ". Дайте передачі завершитися, перш ніж почнеться новий розклад, або замініть її зараз."
-    }
-  ],
-  "web.admin.tv.builder.onAir.replace": [
-    {
-      "type": 0,
-      "value": "Замінити зараз"
-    }
-  ],
-  "web.admin.tv.builder.onAir.title": [
-    {
-      "type": 0,
-      "value": "Замінити передачу, яка йде зараз?"
-    }
-  ],
-  "web.admin.tv.builder.onAir.viewers": [
-    {
-      "type": 6,
-      "value": "count",
-      "options": {
-        "one": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Якщо замінити її зараз, відтворення зупиниться для "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " глядача. Канал можна відкрити знову."
-            }
-          ]
-        },
-        "few": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Якщо замінити її зараз, відтворення зупиниться для всіх "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " глядачів. Канал можна відкрити знову."
-            }
-          ]
-        },
-        "many": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Якщо замінити її зараз, відтворення зупиниться для всіх "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " глядачів. Канал можна відкрити знову."
-            }
-          ]
-        },
-        "other": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Якщо замінити її зараз, відтворення зупиниться для всіх "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " глядача. Канал можна відкрити знову."
-            }
-          ]
-        }
-      },
-      "offset": 0,
-      "pluralType": "cardinal"
-    }
-  ],
   "web.admin.tv.builder.opensNewTab": [
     {
       "type": 0,
@@ -115773,12 +115647,6 @@
       "value": "Виберіть джерела, відфільтруйте їх правилами та виберіть порядок відтворення. Попередній перегляд оновлюється одразу."
     }
   ],
-  "web.admin.tv.builder.plays.librariesGone": [
-    {
-      "type": 0,
-      "value": "Бібліотеки, з яких відтворюється цей канал, видалено. Виберіть, з яких бібліотек він має відтворювати вміст тепер."
-    }
-  ],
   "web.admin.tv.builder.plays.needsResave": [
     {
       "type": 0,
@@ -115789,12 +115657,6 @@
     {
       "type": 0,
       "value": "Правила"
-    }
-  ],
-  "web.admin.tv.builder.plays.someLibrariesGone": [
-    {
-      "type": 0,
-      "value": "Одну з бібліотек, з яких відтворювався цей канал, видалено. Він і далі відтворює вміст з інших."
     }
   ],
   "web.admin.tv.builder.plays.unfinished": [
@@ -116697,12 +116559,6 @@
     {
       "type": 0,
       "value": "Введіть правильну мінімальну тривалість у телепрограмі."
-    }
-  ],
-  "web.admin.tv.builder.save.needsLibrary": [
-    {
-      "type": 0,
-      "value": "Зберегти ще не можна: виберіть бібліотеку."
     }
   ],
   "web.admin.tv.builder.save.needsName": [
@@ -131127,12 +130983,6 @@
     {
       "type": 0,
       "value": "Зупиниться першим"
-    }
-  ],
-  "web.admin.tv.warning.onAirKept": [
-    {
-      "type": 0,
-      "value": "Передачу, яка йде зараз, не замінено. Вона відтворюється до кінця."
     }
   ],
   "web.admin.tv.warning.scheduleCapped": [
@@ -193300,70 +193150,6 @@
       "value": ": "
     }
   ],
-  "web.profiles.librarySelect.unavailable": [
-    {
-      "type": 6,
-      "value": "count",
-      "options": {
-        "one": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " недоступна бібліотека"
-            }
-          ]
-        },
-        "few": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " недоступні бібліотеки"
-            }
-          ]
-        },
-        "many": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " недоступних бібліотек"
-            }
-          ]
-        },
-        "other": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " недоступної бібліотеки"
-            }
-          ]
-        }
-      },
-      "offset": 0,
-      "pluralType": "cardinal"
-    }
-  ],
-  "web.profiles.librarySelect.unavailableHelp": [
-    {
-      "type": 0,
-      "value": "Видалено або приховано"
-    }
-  ],
   "web.profiles.noLibraries": [
     {
       "type": 0,
@@ -202635,7 +202421,7 @@
   "web.settings.index.noMatchesHint": [
     {
       "type": 0,
-      "value": "Спробуйте ввести назву параметра або опишіть, що хочете змінити."
+      "value": "Спробуйте назву категорії, функції або параметра."
     }
   ],
   "web.settings.interface.addLink": [
@@ -212066,44 +211852,6 @@
       "value": "Функції ШІ"
     }
   ],
-  "web.setup.backups.enabledDescription": [
-    {
-      "type": 0,
-      "value": "Запускається о 04:00 за часовим поясом сервера, зберігає 7 копій і створює резервну копію перед оновленнями."
-    }
-  ],
-  "web.setup.backups.lede": [
-    {
-      "type": 0,
-      "value": "Silo створює резервні копії бази даних і завантажених обкладинок, аватарів і субтитрів, але не ваших медіафайлів. Розклад можна змінити пізніше в розділі адміністрування."
-    }
-  ],
-  "web.setup.backups.loadFailed": [
-    {
-      "type": 0,
-      "value": "Не вдалося завантажити налаштування резервного копіювання сервера."
-    }
-  ],
-  "web.setup.backups.s3Summary": [
-    {
-      "type": 0,
-      "value": "Використовується бакет "
-    },
-    {
-      "type": 1,
-      "value": "bucket"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.backups.title": [
-    {
-      "type": 0,
-      "value": "Регулярно створюйте резервні копії сервера"
-    }
-  ],
   "web.setup.choices.addressHint": [
     {
       "type": 0,
@@ -212156,12 +211904,6 @@
       "value": "Не вдалося завантажити налаштування сервера."
     }
   ],
-  "web.setup.choices.localAddressInvalid": [
-    {
-      "type": 0,
-      "value": "Введіть повну адресу без шляху, як-от http://192.168.1.20:8080."
-    }
-  ],
   "web.setup.choices.onlineDescription": [
     {
       "type": 0,
@@ -212189,7 +211931,7 @@
   "web.setup.choices.pushDescription": [
     {
       "type": 0,
-      "value": "Використовує сервіс Silo Push Relay"
+      "value": "Щоб доставити сповіщення в застосунки для iOS і Android, Silo надсилає запит через push-ретранслятор проєкту Silo, а потім через Apple або Google. Ретранслятор ніколи не отримує назв, тексту повідомлень чи імен. Застосунок завантажує вміст із вашого власного сервера."
     }
   ],
   "web.setup.choices.pushRequired": [
@@ -212201,7 +211943,7 @@
   "web.setup.choices.pushTitle": [
     {
       "type": 0,
-      "value": "Увімкнути push-сповіщення"
+      "value": "Дозволити сповіщення на телефонах і планшетах?"
     }
   ],
   "web.setup.choices.reload": [
@@ -212652,40 +212394,10 @@
       "value": "Ваші бібліотеки"
     }
   ],
-  "web.setup.library.metadata": [
-    {
-      "type": 0,
-      "value": "Назви й зображення"
-    }
-  ],
-  "web.setup.library.metadataHint": [
-    {
-      "type": 0,
-      "value": "Яких постачальників опитує Silo, у якому порядку і чи читати файли, збережені поруч із вашими медіа."
-    }
-  ],
   "web.setup.library.newTitle": [
     {
       "type": 0,
       "value": "Нова бібліотека"
-    }
-  ],
-  "web.setup.library.notWatched": [
-    {
-      "type": 0,
-      "value": "Не вдається відстежувати зміни"
-    }
-  ],
-  "web.setup.library.previews": [
-    {
-      "type": 0,
-      "value": "Прев’ю й виявлення фрагментів для пропуску"
-    }
-  ],
-  "web.setup.library.previewsHint": [
-    {
-      "type": 0,
-      "value": "Мініатюри розділів, прев’ю під час перемотування й виявлення фрагментів, які можна пропустити. Це виконується на процесорі у фоновому режимі."
     }
   ],
   "web.setup.library.rowDetail": [
@@ -212776,12 +212488,6 @@
     {
       "type": 0,
       "value": "Додайте свої медіа"
-    }
-  ],
-  "web.setup.library.watched": [
-    {
-      "type": 0,
-      "value": "Зміни відстежуються"
     }
   ],
   "web.setup.media.addFailed": [
@@ -212892,18 +212598,6 @@
     {
       "type": 0,
       "value": "Папку з медіа не знайдено"
-    }
-  ],
-  "web.setup.media.otherLanguages": [
-    {
-      "type": 0,
-      "value": "Інші мови"
-    }
-  ],
-  "web.setup.media.otherLanguagesHint": [
-    {
-      "type": 0,
-      "value": "Запасна мова, якщо назви бракує, і додаткові мови, які зберігаються під час першого сканування."
     }
   ],
   "web.setup.media.overlaps": [
@@ -213454,12 +213148,6 @@
       "value": "ШІ"
     }
   ],
-  "web.setup.progress.backups": [
-    {
-      "type": 0,
-      "value": "Резервні копії"
-    }
-  ],
   "web.setup.progress.choices": [
     {
       "type": 0,
@@ -213652,24 +213340,6 @@
     {
       "type": 0,
       "value": "Шукаємо ваші фільми й серіали…"
-    }
-  ],
-  "web.setup.ready.nextAutoscan": [
-    {
-      "type": 0,
-      "value": "Налаштувати Autoscan"
-    }
-  ],
-  "web.setup.ready.nextAutoscanDetail": [
-    {
-      "type": 0,
-      "value": "Нехай Sonarr, Radarr та інші застосунки повідомляють Silo про нові файли"
-    }
-  ],
-  "web.setup.ready.nextBackupsKey": [
-    {
-      "type": 0,
-      "value": "Підтвердити ключ резервного копіювання"
     }
   ],
   "web.setup.ready.nextDownloads": [
@@ -214514,168 +214184,6 @@
     {
       "type": 0,
       "value": "Залиште порожнім, щоб зберегти поточне ім’я користувача."
-    }
-  ],
-  "web.setup.watch.checking": [
-    {
-      "type": 0,
-      "value": "Перевіряємо, чи може Silo відстежувати ці папки…"
-    }
-  ],
-  "web.setup.watch.description": [
-    {
-      "type": 0,
-      "value": "Silo оновлює цю бібліотеку за лічені секунди, коли файли додаються, перейменовуються або видаляються."
-    }
-  ],
-  "web.setup.watch.failed": [
-    {
-      "type": 0,
-      "value": "Silo не може відстежувати "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.fallback": [
-    {
-      "type": 0,
-      "value": "Нічне сканування все одно знайде нові файли. Щоб вони з’являлися швидше, після початкового налаштування налаштуйте Autoscan – тоді Sonarr, Radarr та інші застосунки повідомлятимуть Silo про нові файли."
-    }
-  ],
-  "web.setup.watch.limit": [
-    {
-      "type": 0,
-      "value": "Цей сервер досяг ліміту відстежуваних папок, тому Silo не може відстежувати "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.network": [
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " розташовано на мережевому диску ("
-    },
-    {
-      "type": 1,
-      "value": "filesystem"
-    },
-    {
-      "type": 0,
-      "value": "), який не повідомляє Silo про зміни, тому Silo не може його відстежувати."
-    }
-  ],
-  "web.setup.watch.noChange": [
-    {
-      "type": 0,
-      "value": "Минула хвилина, а Silo не помітив жодних змін у "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.off": [
-    {
-      "type": 0,
-      "value": "Нові файли знайде лише нічне сканування, Autoscan або «Сканувати зараз»."
-    }
-  ],
-  "web.setup.watch.ready": [
-    {
-      "type": 0,
-      "value": "Цей сервер дозволяє Silo відстежувати ці папки. Перевірте, чи справді зміни надходять."
-    }
-  ],
-  "web.setup.watch.title": [
-    {
-      "type": 0,
-      "value": "Відстежувати зміни"
-    }
-  ],
-  "web.setup.watch.try": [
-    {
-      "type": 0,
-      "value": "Перевірити відстеження"
-    }
-  ],
-  "web.setup.watch.tryAgain": [
-    {
-      "type": 0,
-      "value": "Перевірити ще раз"
-    }
-  ],
-  "web.setup.watch.tryBody": [
-    {
-      "type": 0,
-      "value": "Підійде будь-яка зміна безпосередньо в цій папці. Silo чекатиме одну хвилину й оновить цю сторінку, щойно помітить її."
-    }
-  ],
-  "web.setup.watch.tryFailed": [
-    {
-      "type": 0,
-      "value": "Silo не вдалося запустити перевірку."
-    }
-  ],
-  "web.setup.watch.tryTitle": [
-    {
-      "type": 0,
-      "value": "Створіть нову папку в "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    }
-  ],
-  "web.setup.watch.unsure": [
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " розташовано на об’єднаному або спільному диску ("
-    },
-    {
-      "type": 1,
-      "value": "filesystem"
-    },
-    {
-      "type": 0,
-      "value": "). Зміни, зроблені поза цією точкою монтування, можуть не доходити до Silo, тому перевірте відстеження."
-    }
-  ],
-  "web.setup.watch.works": [
-    {
-      "type": 0,
-      "value": "Silo помітив зміну в "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": ", тож відстеження працює. Якщо ви створили тестову папку, тепер її можна видалити."
     }
   ],
   "web.setup.wizard.brandSubtitle": [

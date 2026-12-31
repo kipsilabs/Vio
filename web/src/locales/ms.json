@@ -43211,7 +43211,7 @@
   "web.admin.homeRows.commandDialog.description": [
     {
       "type": 0,
-      "value": "Taip nama atau soalan untuk membuka tetapan atau halaman."
+      "value": "Cari dan buka bahagian pentadbiran."
     }
   ],
   "web.admin.homeRows.commandDialog.matchCount": [
@@ -43238,31 +43238,25 @@
   "web.admin.homeRows.commandDialog.noMatches": [
     {
       "type": 0,
-      "value": "Tiada tetapan atau halaman yang sepadan"
-    }
-  ],
-  "web.admin.homeRows.commandDialog.personalSettings": [
-    {
-      "type": 0,
-      "value": "Tetapan anda"
+      "value": "Tiada bahagian pentadbiran yang sepadan"
     }
   ],
   "web.admin.homeRows.commandDialog.resultsLabel": [
     {
       "type": 0,
-      "value": "Tetapan dan halaman pentadbiran"
+      "value": "Bahagian pentadbiran"
     }
   ],
   "web.admin.homeRows.commandDialog.searchLabel": [
     {
       "type": 0,
-      "value": "Cari tetapan dan halaman pentadbiran"
+      "value": "Cari bahagian pentadbiran"
     }
   ],
   "web.admin.homeRows.commandDialog.searchPlaceholder": [
     {
       "type": 0,
-      "value": "Cari tetapan atau taip soalan…"
+      "value": "Cari bahagian pentadbiran…"
     }
   ],
   "web.admin.homeRows.commandDialog.sectionCount": [
@@ -43289,7 +43283,7 @@
   "web.admin.homeRows.commandDialog.title": [
     {
       "type": 0,
-      "value": "Cari tetapan dan halaman pentadbiran"
+      "value": "Cari bahagian pentadbiran"
     }
   ],
   "web.admin.homeRows.delete.failed": [
@@ -84449,13 +84443,13 @@
   "web.admin.shell.search.label": [
     {
       "type": 0,
-      "value": "Cari tetapan dan halaman pentadbiran"
+      "value": "Cari bahagian pentadbir"
     }
   ],
   "web.admin.shell.search.title": [
     {
       "type": 0,
-      "value": "Cari tetapan dan halaman pentadbiran ("
+      "value": "Cari bahagian pentadbir ("
     },
     {
       "type": 1,
@@ -89549,7 +89543,7 @@
   "web.admin.tv.builder.how.help": [
     {
       "type": 0,
-      "value": "Rancangan yang sedang disiarkan dimainkan hingga tamat melainkan anda menggantikannya semasa menyimpan."
+      "value": "Rancangan yang sedang disiarkan tetap dimainkan hingga tamat selepas perubahan."
     }
   ],
   "web.admin.tv.builder.how.moviesOnlyHelp": [
@@ -90016,78 +90010,6 @@
       "value": "Saluran baharu"
     }
   ],
-  "web.admin.tv.builder.onAir.keep": [
-    {
-      "type": 0,
-      "value": "Biarkan hingga tamat"
-    }
-  ],
-  "web.admin.tv.builder.onAir.noViewers": [
-    {
-      "type": 0,
-      "value": "Tiada sesiapa menonton saluran ini sekarang."
-    }
-  ],
-  "web.admin.tv.builder.onAir.playing": [
-    {
-      "type": 0,
-      "value": "“"
-    },
-    {
-      "type": 1,
-      "value": "title"
-    },
-    {
-      "type": 0,
-      "value": "” disiarkan hingga "
-    },
-    {
-      "type": 1,
-      "value": "time"
-    },
-    {
-      "type": 0,
-      "value": ". Biarkan rancangan ini tamat sebelum jadual baharu bermula, atau gantikannya sekarang."
-    }
-  ],
-  "web.admin.tv.builder.onAir.replace": [
-    {
-      "type": 0,
-      "value": "Gantikan sekarang"
-    }
-  ],
-  "web.admin.tv.builder.onAir.title": [
-    {
-      "type": 0,
-      "value": "Gantikan rancangan yang sedang disiarkan?"
-    }
-  ],
-  "web.admin.tv.builder.onAir.viewers": [
-    {
-      "type": 6,
-      "value": "count",
-      "options": {
-        "other": {
-          "value": [
-            {
-              "type": 0,
-              "value": "Menggantikannya sekarang akan menghentikan main balik untuk "
-            },
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " penonton semasa. Mereka boleh membuka saluran ini semula."
-            }
-          ]
-        }
-      },
-      "offset": 0,
-      "pluralType": "cardinal"
-    }
-  ],
   "web.admin.tv.builder.opensNewTab": [
     {
       "type": 0,
@@ -90214,12 +90136,6 @@
       "value": "Pilih sumber, tapis dengan peraturan dan pilih susunan main. Pratonton dikemas kini secara masa nyata."
     }
   ],
-  "web.admin.tv.builder.plays.librariesGone": [
-    {
-      "type": 0,
-      "value": "Pustaka sumber saluran ini telah dipadam. Pilih pustaka yang menjadi sumber saluran ini mulai sekarang."
-    }
-  ],
   "web.admin.tv.builder.plays.needsResave": [
     {
       "type": 0,
@@ -90230,12 +90146,6 @@
     {
       "type": 0,
       "value": "Peraturan"
-    }
-  ],
-  "web.admin.tv.builder.plays.someLibrariesGone": [
-    {
-      "type": 0,
-      "value": "Satu pustaka sumber saluran ini telah dipadam. Saluran ini terus dimainkan daripada pustaka yang lain."
     }
   ],
   "web.admin.tv.builder.plays.unfinished": [
@@ -90838,12 +90748,6 @@
     {
       "type": 0,
       "value": "Masukkan tempoh minimum panduan yang sah."
-    }
-  ],
-  "web.admin.tv.builder.save.needsLibrary": [
-    {
-      "type": 0,
-      "value": "Belum boleh menyimpan: pilih pustaka."
     }
   ],
   "web.admin.tv.builder.save.needsName": [
@@ -100771,12 +100675,6 @@
     {
       "type": 0,
       "value": "Akan berhenti dahulu"
-    }
-  ],
-  "web.admin.tv.warning.onAirKept": [
-    {
-      "type": 0,
-      "value": "Rancangan yang sedang disiarkan tidak digantikan. Rancangan itu dimainkan hingga tamat."
     }
   ],
   "web.admin.tv.warning.scheduleCapped": [
@@ -149540,34 +149438,6 @@
       "value": ": "
     }
   ],
-  "web.profiles.librarySelect.unavailable": [
-    {
-      "type": 6,
-      "value": "count",
-      "options": {
-        "other": {
-          "value": [
-            {
-              "type": 1,
-              "value": "count_text"
-            },
-            {
-              "type": 0,
-              "value": " pustaka tidak tersedia"
-            }
-          ]
-        }
-      },
-      "offset": 0,
-      "pluralType": "cardinal"
-    }
-  ],
-  "web.profiles.librarySelect.unavailableHelp": [
-    {
-      "type": 0,
-      "value": "Dipadam atau disembunyikan"
-    }
-  ],
   "web.profiles.noLibraries": [
     {
       "type": 0,
@@ -157535,7 +157405,7 @@
   "web.settings.index.noMatchesHint": [
     {
       "type": 0,
-      "value": "Cuba nama tetapan atau terangkan perkara yang anda mahu ubah."
+      "value": "Cuba nama kategori, ciri atau tetapan."
     }
   ],
   "web.settings.interface.addLink": [
@@ -166039,44 +165909,6 @@
       "value": "Ciri AI"
     }
   ],
-  "web.setup.backups.enabledDescription": [
-    {
-      "type": 0,
-      "value": "Berjalan pada pukul 04:00 mengikut zon waktu pelayan, menyimpan 7 salinan dan membuat sandaran sebelum naik taraf."
-    }
-  ],
-  "web.setup.backups.lede": [
-    {
-      "type": 0,
-      "value": "Silo membuat sandaran pangkalan data serta karya seni, avatar dan sari kata yang dimuat naik, bukan fail media anda. Tukar jadual kemudian dalam Admin."
-    }
-  ],
-  "web.setup.backups.loadFailed": [
-    {
-      "type": 0,
-      "value": "Tidak dapat memuatkan tetapan sandaran pelayan."
-    }
-  ],
-  "web.setup.backups.s3Summary": [
-    {
-      "type": 0,
-      "value": "Menggunakan baldi "
-    },
-    {
-      "type": 1,
-      "value": "bucket"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.backups.title": [
-    {
-      "type": 0,
-      "value": "Pastikan pelayan anda sentiasa disandarkan"
-    }
-  ],
   "web.setup.choices.addressHint": [
     {
       "type": 0,
@@ -166129,12 +165961,6 @@
       "value": "Tidak dapat memuatkan tetapan pelayan."
     }
   ],
-  "web.setup.choices.localAddressInvalid": [
-    {
-      "type": 0,
-      "value": "Masukkan alamat penuh seperti http://192.168.1.20:8080, tanpa laluan."
-    }
-  ],
   "web.setup.choices.onlineDescription": [
     {
       "type": 0,
@@ -166162,7 +165988,7 @@
   "web.setup.choices.pushDescription": [
     {
       "type": 0,
-      "value": "Menggunakan perkhidmatan Silo Push Relay"
+      "value": "Untuk sampai ke apl iOS dan Android, Silo menghantar permintaan melalui geganti tolak projek Silo, kemudian melalui Apple atau Google. Geganti itu tidak pernah menerima tajuk, teks mesej atau nama. Apl mengambil kandungan daripada pelayan anda sendiri."
     }
   ],
   "web.setup.choices.pushRequired": [
@@ -166174,7 +166000,7 @@
   "web.setup.choices.pushTitle": [
     {
       "type": 0,
-      "value": "Pemberitahuan tolak"
+      "value": "Benarkan pemberitahuan telefon dan tablet?"
     }
   ],
   "web.setup.choices.reload": [
@@ -166625,40 +166451,10 @@
       "value": "Pustaka anda"
     }
   ],
-  "web.setup.library.metadata": [
-    {
-      "type": 0,
-      "value": "Tajuk dan karya seni"
-    }
-  ],
-  "web.setup.library.metadataHint": [
-    {
-      "type": 0,
-      "value": "Pembekal mana yang dirujuk oleh Silo, dalam susunan apa, dan sama ada fail yang disimpan bersebelahan media anda dibaca."
-    }
-  ],
   "web.setup.library.newTitle": [
     {
       "type": 0,
       "value": "Pustaka baharu"
-    }
-  ],
-  "web.setup.library.notWatched": [
-    {
-      "type": 0,
-      "value": "Tidak dapat memantau perubahan"
-    }
-  ],
-  "web.setup.library.previews": [
-    {
-      "type": 0,
-      "value": "Pratonton dan pengesanan langkau"
-    }
-  ],
-  "web.setup.library.previewsHint": [
-    {
-      "type": 0,
-      "value": "Lakaran kenit bab, pratonton kedudukan dan pengesanan bahagian untuk dilangkau. Semua ini dijalankan pada pemproses di latar belakang."
     }
   ],
   "web.setup.library.rowDetail": [
@@ -166713,12 +166509,6 @@
     {
       "type": 0,
       "value": "Tambah media anda"
-    }
-  ],
-  "web.setup.library.watched": [
-    {
-      "type": 0,
-      "value": "Memantau perubahan"
     }
   ],
   "web.setup.media.addFailed": [
@@ -166825,18 +166615,6 @@
     {
       "type": 0,
       "value": "Tiada folder media ditemui"
-    }
-  ],
-  "web.setup.media.otherLanguages": [
-    {
-      "type": 0,
-      "value": "Bahasa lain"
-    }
-  ],
-  "web.setup.media.otherLanguagesHint": [
-    {
-      "type": 0,
-      "value": "Bahasa sandaran apabila tajuk tiada, dan bahasa tambahan untuk disimpan semasa imbasan pertama."
     }
   ],
   "web.setup.media.overlaps": [
@@ -167391,12 +167169,6 @@
       "value": "AI"
     }
   ],
-  "web.setup.progress.backups": [
-    {
-      "type": 0,
-      "value": "Sandaran"
-    }
-  ],
   "web.setup.progress.choices": [
     {
       "type": 0,
@@ -167589,24 +167361,6 @@
     {
       "type": 0,
       "value": "Mencari tajuk anda…"
-    }
-  ],
-  "web.setup.ready.nextAutoscan": [
-    {
-      "type": 0,
-      "value": "Sediakan Autoscan"
-    }
-  ],
-  "web.setup.ready.nextAutoscanDetail": [
-    {
-      "type": 0,
-      "value": "Benarkan Sonarr, Radarr dan apl lain memberitahu Silo apabila fail baharu tiba"
-    }
-  ],
-  "web.setup.ready.nextBackupsKey": [
-    {
-      "type": 0,
-      "value": "Sahkan kunci sandaran anda"
     }
   ],
   "web.setup.ready.nextDownloads": [
@@ -168415,168 +168169,6 @@
     {
       "type": 0,
       "value": "Biarkan kosong untuk mengekalkan nama pengguna yang disimpan."
-    }
-  ],
-  "web.setup.watch.checking": [
-    {
-      "type": 0,
-      "value": "Menyemak sama ada Silo boleh memantau folder ini…"
-    }
-  ],
-  "web.setup.watch.description": [
-    {
-      "type": 0,
-      "value": "Silo mengemas kini pustaka ini dalam masa beberapa saat apabila fail ditambah, dinamakan semula atau dialih keluar."
-    }
-  ],
-  "web.setup.watch.failed": [
-    {
-      "type": 0,
-      "value": "Silo tidak dapat memantau "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.fallback": [
-    {
-      "type": 0,
-      "value": "Imbasan malam masih akan menemui fail baharu. Untuk mengesannya lebih awal, sediakan Autoscan selepas persediaan supaya Sonarr, Radarr dan apl lain memberitahu Silo apabila fail tiba."
-    }
-  ],
-  "web.setup.watch.limit": [
-    {
-      "type": 0,
-      "value": "Pelayan ini telah mencapai had folder yang dipantau, jadi Silo tidak dapat memantau "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.network": [
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " berada pada pemacu rangkaian ("
-    },
-    {
-      "type": 1,
-      "value": "filesystem"
-    },
-    {
-      "type": 0,
-      "value": ") yang tidak memberitahu Silo tentang perubahan, jadi Silo tidak dapat memantaunya."
-    }
-  ],
-  "web.setup.watch.noChange": [
-    {
-      "type": 0,
-      "value": "Seminit telah berlalu dan Silo tidak melihat sebarang perubahan dalam "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": "."
-    }
-  ],
-  "web.setup.watch.off": [
-    {
-      "type": 0,
-      "value": "Hanya imbasan malam, Autoscan atau “Imbas sekarang” akan menemui fail baharu."
-    }
-  ],
-  "web.setup.watch.ready": [
-    {
-      "type": 0,
-      "value": "Pelayan ini membenarkan Silo memantau folder ini. Uji untuk memastikan perubahan sampai."
-    }
-  ],
-  "web.setup.watch.title": [
-    {
-      "type": 0,
-      "value": "Pemantauan perubahan"
-    }
-  ],
-  "web.setup.watch.try": [
-    {
-      "type": 0,
-      "value": "Uji pemantauan"
-    }
-  ],
-  "web.setup.watch.tryAgain": [
-    {
-      "type": 0,
-      "value": "Uji lagi"
-    }
-  ],
-  "web.setup.watch.tryBody": [
-    {
-      "type": 0,
-      "value": "Sebarang perubahan terus dalam folder itu dikira. Silo akan menunggu seminit dan mengemas kini di sini sebaik sahaja melihatnya."
-    }
-  ],
-  "web.setup.watch.tryFailed": [
-    {
-      "type": 0,
-      "value": "Silo tidak dapat menjalankan ujian."
-    }
-  ],
-  "web.setup.watch.tryTitle": [
-    {
-      "type": 0,
-      "value": "Buat folder baharu dalam "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    }
-  ],
-  "web.setup.watch.unsure": [
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": " berada pada pemacu terkumpul atau dikongsi ("
-    },
-    {
-      "type": 1,
-      "value": "filesystem"
-    },
-    {
-      "type": 0,
-      "value": "). Perubahan yang dibuat di luar lekapan ini mungkin tidak sampai ke Silo, jadi uji untuk memastikannya."
-    }
-  ],
-  "web.setup.watch.works": [
-    {
-      "type": 0,
-      "value": "Silo melihat perubahan dalam "
-    },
-    {
-      "type": 1,
-      "value": "path"
-    },
-    {
-      "type": 0,
-      "value": ", jadi pemantauan berfungsi. Jika anda membuat folder ujian, anda boleh memadamnya sekarang."
     }
   ],
   "web.setup.wizard.brandSubtitle": [

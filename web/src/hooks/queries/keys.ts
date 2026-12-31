@@ -64,8 +64,6 @@ export const itemKeys = {
 
 export const catalogKeys = {
   all: ["catalog"] as const,
-  onDeck: ["catalog", "on-deck"] as const,
-  onDeckDetail: (id: string) => [...catalogKeys.itemDetail(id), "on-deck"] as const,
   list: (params: CatalogParams) => ["catalog", "list", params] as const,
   filters: (params: Omit<CatalogParams, "limit">) => ["catalog", "filters", params] as const,
   customTags: ["catalog", "customTags"] as const,

@@ -58,7 +58,7 @@ vi.mock("@/pages/Catalog", () => ({ default: () => <Page name="Search" /> }));
 vi.mock("@/pages/Calendar", () => ({ default: () => <Page name="Calendar" /> }));
 vi.mock("@/components/AdminLayout", () => ({ default: () => <Page name="Admin" /> }));
 vi.mock("@/lib/routeChunkPrefetch", () => ({
-  prefetchRoutes: () => () => {},
+  prefetchRouteChunks: () => () => {},
   scheduleWhenIdle: () => () => {},
 }));
 vi.mock("@/player/hooks/useCodecDetection", async () => {

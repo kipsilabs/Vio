@@ -96,8 +96,6 @@ const ADMIN_TEXT_PATHS = [
   "src/pages/Admin*",
   "src/pages/admin*",
   "src/pages/admin*/**",
-  // Names settings by message id to look them up, and never formats one.
-  "src/lib/settingsSearch/phrases.ts",
   // The setup wizard waits for the admin part (useAdminMessages).
   "src/components/FolderBrowser.tsx",
   "src/pages/setup/**",
