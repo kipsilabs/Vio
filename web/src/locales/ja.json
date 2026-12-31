@@ -43315,7 +43315,7 @@
   "web.admin.homeRows.commandDialog.description": [
     {
       "type": 0,
-      "value": "管理セクションを検索して開きます。"
+      "value": "名前や質問を入力して、設定やページを開きます。"
     }
   ],
   "web.admin.homeRows.commandDialog.matchCount": [
@@ -43342,25 +43342,31 @@
   "web.admin.homeRows.commandDialog.noMatches": [
     {
       "type": 0,
-      "value": "一致する管理セクションはありません"
+      "value": "一致する設定やページはありません"
+    }
+  ],
+  "web.admin.homeRows.commandDialog.personalSettings": [
+    {
+      "type": 0,
+      "value": "自分の設定"
     }
   ],
   "web.admin.homeRows.commandDialog.resultsLabel": [
     {
       "type": 0,
-      "value": "管理セクション"
+      "value": "設定と管理ページ"
     }
   ],
   "web.admin.homeRows.commandDialog.searchLabel": [
     {
       "type": 0,
-      "value": "管理セクションを検索"
+      "value": "設定と管理ページを検索"
     }
   ],
   "web.admin.homeRows.commandDialog.searchPlaceholder": [
     {
       "type": 0,
-      "value": "管理セクションを検索…"
+      "value": "設定を検索、または質問を入力…"
     }
   ],
   "web.admin.homeRows.commandDialog.sectionCount": [
@@ -43387,7 +43393,7 @@
   "web.admin.homeRows.commandDialog.title": [
     {
       "type": 0,
-      "value": "管理セクションを検索"
+      "value": "設定と管理ページを検索"
     }
   ],
   "web.admin.homeRows.delete.failed": [
@@ -84655,13 +84661,13 @@
   "web.admin.shell.search.label": [
     {
       "type": 0,
-      "value": "管理セクションを検索"
+      "value": "設定と管理ページを検索"
     }
   ],
   "web.admin.shell.search.title": [
     {
       "type": 0,
-      "value": "管理セクションを検索（"
+      "value": "設定と管理ページを検索（"
     },
     {
       "type": 1,
@@ -89675,7 +89681,7 @@
   "web.admin.tv.builder.how.help": [
     {
       "type": 0,
-      "value": "変更後も、現在放送中の番組は最後まで再生されます。"
+      "value": "保存時に置き換えない限り、現在放送中の番組は最後まで再生されます。"
     }
   ],
   "web.admin.tv.builder.how.moviesOnlyHelp": [
@@ -90138,6 +90144,78 @@
       "value": "新しいチャンネル"
     }
   ],
+  "web.admin.tv.builder.onAir.keep": [
+    {
+      "type": 0,
+      "value": "最後まで再生"
+    }
+  ],
+  "web.admin.tv.builder.onAir.noViewers": [
+    {
+      "type": 0,
+      "value": "現在このチャンネルを視聴している人はいません。"
+    }
+  ],
+  "web.admin.tv.builder.onAir.playing": [
+    {
+      "type": 0,
+      "value": "「"
+    },
+    {
+      "type": 1,
+      "value": "title"
+    },
+    {
+      "type": 0,
+      "value": "」は"
+    },
+    {
+      "type": 1,
+      "value": "time"
+    },
+    {
+      "type": 0,
+      "value": "まで放送されます。新しいスケジュールの開始前に最後まで再生するか、今すぐ置き換えてください。"
+    }
+  ],
+  "web.admin.tv.builder.onAir.replace": [
+    {
+      "type": 0,
+      "value": "今すぐ置き換え"
+    }
+  ],
+  "web.admin.tv.builder.onAir.title": [
+    {
+      "type": 0,
+      "value": "現在放送中の番組を置き換えますか？"
+    }
+  ],
+  "web.admin.tv.builder.onAir.viewers": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "今すぐ置き換えると、現在の視聴者"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "人の再生が停止します。視聴者はチャンネルをもう一度開くことができます。"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
   "web.admin.tv.builder.opensNewTab": [
     {
       "type": 0,
@@ -90264,6 +90342,12 @@
       "value": "ソースを選び、ルールで絞り込み、再生順を選択します。プレビューはリアルタイムで更新されます。"
     }
   ],
+  "web.admin.tv.builder.plays.librariesGone": [
+    {
+      "type": 0,
+      "value": "このチャンネルの再生元のライブラリは削除されました。今後の再生元にするライブラリを選択してください。"
+    }
+  ],
   "web.admin.tv.builder.plays.needsResave": [
     {
       "type": 0,
@@ -90274,6 +90358,12 @@
     {
       "type": 0,
       "value": "ルール"
+    }
+  ],
+  "web.admin.tv.builder.plays.someLibrariesGone": [
+    {
+      "type": 0,
+      "value": "このチャンネルの再生元のライブラリが削除されました。残りのライブラリから引き続き再生されます。"
     }
   ],
   "web.admin.tv.builder.plays.unfinished": [
@@ -90880,6 +90970,12 @@
     {
       "type": 0,
       "value": "有効な番組表の最短時間を入力してください。"
+    }
+  ],
+  "web.admin.tv.builder.save.needsLibrary": [
+    {
+      "type": 0,
+      "value": "まだ保存できません：ライブラリを選択してください。"
     }
   ],
   "web.admin.tv.builder.save.needsName": [
@@ -100791,6 +100887,12 @@
     {
       "type": 0,
       "value": "最初に停止"
+    }
+  ],
+  "web.admin.tv.warning.onAirKept": [
+    {
+      "type": 0,
+      "value": "現在放送中の番組は置き換えられませんでした。最後まで再生されます。"
     }
   ],
   "web.admin.tv.warning.scheduleCapped": [
@@ -149192,6 +149294,38 @@
       "value": "："
     }
   ],
+  "web.profiles.librarySelect.unavailable": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "利用できないライブラリ"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "件"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.librarySelect.unavailableHelp": [
+    {
+      "type": 0,
+      "value": "削除済みまたは非表示"
+    }
+  ],
   "web.profiles.noLibraries": [
     {
       "type": 0,
@@ -157067,7 +157201,7 @@
   "web.settings.index.noMatchesHint": [
     {
       "type": 0,
-      "value": "カテゴリ、機能、または設定の名前で検索してください。"
+      "value": "設定の名前を入力するか、変更したい内容を説明してください。"
     }
   ],
   "web.settings.interface.addLink": [
@@ -165487,6 +165621,44 @@
       "value": "AI機能"
     }
   ],
+  "web.setup.backups.enabledDescription": [
+    {
+      "type": 0,
+      "value": "サーバーのタイムゾーンで04:00に実行され、7世代分を保持し、アップグレード前にもバックアップします。"
+    }
+  ],
+  "web.setup.backups.lede": [
+    {
+      "type": 0,
+      "value": "Siloはデータベースと、アップロードされたアートワーク、アバター、字幕をバックアップします。メディアファイルはバックアップしません。スケジュールはあとで管理画面から変更できます。"
+    }
+  ],
+  "web.setup.backups.loadFailed": [
+    {
+      "type": 0,
+      "value": "サーバーのバックアップ設定を読み込めませんでした。"
+    }
+  ],
+  "web.setup.backups.s3Summary": [
+    {
+      "type": 0,
+      "value": "バケット"
+    },
+    {
+      "type": 1,
+      "value": "bucket"
+    },
+    {
+      "type": 0,
+      "value": "を使用しています。"
+    }
+  ],
+  "web.setup.backups.title": [
+    {
+      "type": 0,
+      "value": "サーバーを常にバックアップ"
+    }
+  ],
   "web.setup.choices.addressHint": [
     {
       "type": 0,
@@ -165539,6 +165711,12 @@
       "value": "サーバーの設定を読み込めませんでした。"
     }
   ],
+  "web.setup.choices.localAddressInvalid": [
+    {
+      "type": 0,
+      "value": "http://192.168.1.20:8080のような、パスを含まない完全なアドレスを入力してください。"
+    }
+  ],
   "web.setup.choices.onlineDescription": [
     {
       "type": 0,
@@ -165566,7 +165744,7 @@
   "web.setup.choices.pushDescription": [
     {
       "type": 0,
-      "value": "iOSとAndroidのアプリに届けるため、SiloはSiloプロジェクトのプッシュリレーを経由し、AppleまたはGoogleを通じてリクエストを送信します。リレーがタイトル、メッセージ本文、名前を受け取ることはありません。アプリはコンテンツをご自身のサーバーから取得します。"
+      "value": "Silo Push Relayサービスを使用します"
     }
   ],
   "web.setup.choices.pushRequired": [
@@ -165578,7 +165756,7 @@
   "web.setup.choices.pushTitle": [
     {
       "type": 0,
-      "value": "スマートフォンとタブレットの通知を許可しますか？"
+      "value": "プッシュ通知を有効にする"
     }
   ],
   "web.setup.choices.reload": [
@@ -166025,10 +166203,40 @@
       "value": "ライブラリ一覧"
     }
   ],
+  "web.setup.library.metadata": [
+    {
+      "type": 0,
+      "value": "タイトルとアートワーク"
+    }
+  ],
+  "web.setup.library.metadataHint": [
+    {
+      "type": 0,
+      "value": "Siloが問い合わせるプロバイダーとその順序、およびメディアと同じ場所に保存されたファイルを読み込むかどうかを設定します。"
+    }
+  ],
   "web.setup.library.newTitle": [
     {
       "type": 0,
       "value": "新しいライブラリ"
+    }
+  ],
+  "web.setup.library.notWatched": [
+    {
+      "type": 0,
+      "value": "変更を監視できません"
+    }
+  ],
+  "web.setup.library.previews": [
+    {
+      "type": 0,
+      "value": "プレビューとスキップ検出"
+    }
+  ],
+  "web.setup.library.previewsHint": [
+    {
+      "type": 0,
+      "value": "チャプターのサムネイル、シークプレビュー、スキップする部分の検出を行います。これらはバックグラウンドでプロセッサーを使用して実行されます。"
     }
   ],
   "web.setup.library.rowDetail": [
@@ -166083,6 +166291,12 @@
     {
       "type": 0,
       "value": "メディアを追加"
+    }
+  ],
+  "web.setup.library.watched": [
+    {
+      "type": 0,
+      "value": "変更を監視中"
     }
   ],
   "web.setup.media.addFailed": [
@@ -166189,6 +166403,18 @@
     {
       "type": 0,
       "value": "メディアフォルダが見つかりません"
+    }
+  ],
+  "web.setup.media.otherLanguages": [
+    {
+      "type": 0,
+      "value": "その他の言語"
+    }
+  ],
+  "web.setup.media.otherLanguagesHint": [
+    {
+      "type": 0,
+      "value": "タイトルがない場合に使う代替言語と、初回スキャン時に保存する追加の言語です。"
     }
   ],
   "web.setup.media.overlaps": [
@@ -166735,6 +166961,12 @@
       "value": "AI"
     }
   ],
+  "web.setup.progress.backups": [
+    {
+      "type": 0,
+      "value": "バックアップ"
+    }
+  ],
   "web.setup.progress.choices": [
     {
       "type": 0,
@@ -166927,6 +167159,24 @@
     {
       "type": 0,
       "value": "タイトルを探しています…"
+    }
+  ],
+  "web.setup.ready.nextAutoscan": [
+    {
+      "type": 0,
+      "value": "Autoscanを設定"
+    }
+  ],
+  "web.setup.ready.nextAutoscanDetail": [
+    {
+      "type": 0,
+      "value": "新しいファイルの追加をSonarr、RadarrなどのアプリからSiloに通知"
+    }
+  ],
+  "web.setup.ready.nextBackupsKey": [
+    {
+      "type": 0,
+      "value": "バックアップキーを確認"
     }
   ],
   "web.setup.ready.nextDownloads": [
@@ -167735,6 +167985,168 @@
     {
       "type": 0,
       "value": "保存済みのユーザー名を使う場合は空欄のままにしてください。"
+    }
+  ],
+  "web.setup.watch.checking": [
+    {
+      "type": 0,
+      "value": "Siloがこれらのフォルダーを監視できるか確認しています…"
+    }
+  ],
+  "web.setup.watch.description": [
+    {
+      "type": 0,
+      "value": "ファイルが追加、名前変更、削除されると、Siloは数秒以内にこのライブラリを更新します。"
+    }
+  ],
+  "web.setup.watch.failed": [
+    {
+      "type": 0,
+      "value": "Siloは"
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "を監視できません。"
+    }
+  ],
+  "web.setup.watch.fallback": [
+    {
+      "type": 0,
+      "value": "新しいファイルは毎晩のスキャンで引き続き検出されます。より早く取り込むには、セットアップ後にAutoscanを設定し、Sonarr、Radarrなどのアプリからファイルの追加をSiloに通知するようにしてください。"
+    }
+  ],
+  "web.setup.watch.limit": [
+    {
+      "type": 0,
+      "value": "このサーバーは監視できるフォルダー数の上限に達しているため、Siloは"
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "を監視できません。"
+    }
+  ],
+  "web.setup.watch.network": [
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "はネットワークドライブ（"
+    },
+    {
+      "type": 1,
+      "value": "filesystem"
+    },
+    {
+      "type": 0,
+      "value": "）上にあり、変更がSiloに通知されないため、Siloはこのフォルダーを監視できません。"
+    }
+  ],
+  "web.setup.watch.noChange": [
+    {
+      "type": 0,
+      "value": "1分が経過しましたが、Siloは"
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "で変更を検出しませんでした。"
+    }
+  ],
+  "web.setup.watch.off": [
+    {
+      "type": 0,
+      "value": "新しいファイルは、毎晩のスキャン、Autoscan、または「今すぐスキャン」でのみ検出されます。"
+    }
+  ],
+  "web.setup.watch.ready": [
+    {
+      "type": 0,
+      "value": "このサーバーでは、Siloはこれらのフォルダーを監視できます。変更が確実に届くか、テストして確認してください。"
+    }
+  ],
+  "web.setup.watch.title": [
+    {
+      "type": 0,
+      "value": "変更を監視"
+    }
+  ],
+  "web.setup.watch.try": [
+    {
+      "type": 0,
+      "value": "監視をテスト"
+    }
+  ],
+  "web.setup.watch.tryAgain": [
+    {
+      "type": 0,
+      "value": "もう一度テスト"
+    }
+  ],
+  "web.setup.watch.tryBody": [
+    {
+      "type": 0,
+      "value": "そのフォルダーの直下で行われた変更であれば、どんな変更でも対象になります。Siloは1分間待機し、変更を検出するとすぐにここに表示します。"
+    }
+  ],
+  "web.setup.watch.tryFailed": [
+    {
+      "type": 0,
+      "value": "Siloはテストを実行できませんでした。"
+    }
+  ],
+  "web.setup.watch.tryTitle": [
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "に新しいフォルダーを作成してください"
+    }
+  ],
+  "web.setup.watch.unsure": [
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "はプールドライブまたは共有ドライブ（"
+    },
+    {
+      "type": 1,
+      "value": "filesystem"
+    },
+    {
+      "type": 0,
+      "value": "）上にあります。このマウントの外で行われた変更はSiloに届かない場合があるため、テストして確認してください。"
+    }
+  ],
+  "web.setup.watch.works": [
+    {
+      "type": 0,
+      "value": "Siloが"
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "の変更を検出したため、監視は機能しています。テスト用のフォルダーを作成した場合は、削除してかまいません。"
     }
   ],
   "web.setup.wizard.brandSubtitle": [

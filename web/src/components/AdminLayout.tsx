@@ -4,6 +4,7 @@ import AdminSidebar from "@/components/AdminSidebar";
 import { AdminSectionCommandDialog } from "@/components/AdminSectionCommandDialog";
 import ServerActivity from "@/components/ServerActivity";
 import { RestartBanner } from "@/components/admin/RestartBanner";
+import { SetupBanner } from "@/components/admin/SetupBanner";
 import { PageFrame } from "@/components/page/PageHeader";
 import { RouteLoading } from "@/components/RouteLoading";
 import {
@@ -16,6 +17,7 @@ import {
 } from "@/components/ui/sheet";
 import { AdminNavTopicsProvider } from "@/hooks/useAdminNavTopics";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { useRevealSetting } from "@/hooks/useRevealSetting";
 import { useAdminMessages, useT } from "@/i18n";
 import { useAdminPluginInstallations } from "@/hooks/queries/admin/plugins";
 import { usePolicyCapability } from "@/hooks/queries/admin/policy";
@@ -68,6 +70,7 @@ function AdminLayoutContent() {
   const mobileTitle = resolveAdminHeaderTitle(location.pathname);
 
   useDocumentTitle(documentTitle);
+  useRevealSetting();
 
   // Publish this shell on the document root, as Layout does with
   // `data-app-shell`. Out-of-tree chrome (the audiobook MiniBar, which stays
@@ -215,6 +218,7 @@ function AdminLayoutContent() {
           {/* Above the routed page and inside the content column, so every
               admin page carries the prompt and none of them can be covered by
               it. */}
+          <SetupBanner />
           <RestartBanner
             restartRequired={serverStatus?.restart_required}
             restartSignal={serverStatus?.restart_mark_count}

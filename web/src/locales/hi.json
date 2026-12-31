@@ -48268,7 +48268,7 @@
   "web.admin.homeRows.commandDialog.description": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन खोजें और खोलें।"
+      "value": "कोई सेटिंग या पेज खोलने के लिए कोई नाम या सवाल टाइप करें।"
     }
   ],
   "web.admin.homeRows.commandDialog.matchCount": [
@@ -48306,25 +48306,31 @@
   "web.admin.homeRows.commandDialog.noMatches": [
     {
       "type": 0,
-      "value": "कोई मिलता-जुलता एडमिन सेक्शन नहीं"
+      "value": "मिलती-जुलती कोई सेटिंग या पेज नहीं"
+    }
+  ],
+  "web.admin.homeRows.commandDialog.personalSettings": [
+    {
+      "type": 0,
+      "value": "आपकी सेटिंग"
     }
   ],
   "web.admin.homeRows.commandDialog.resultsLabel": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन"
+      "value": "सेटिंग और एडमिन पेज"
     }
   ],
   "web.admin.homeRows.commandDialog.searchLabel": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन खोजें"
+      "value": "सेटिंग और एडमिन पेज खोजें"
     }
   ],
   "web.admin.homeRows.commandDialog.searchPlaceholder": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन खोजें…"
+      "value": "सेटिंग खोजें या कोई सवाल टाइप करें…"
     }
   ],
   "web.admin.homeRows.commandDialog.sectionCount": [
@@ -48362,7 +48368,7 @@
   "web.admin.homeRows.commandDialog.title": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन खोजें"
+      "value": "सेटिंग और एडमिन पेज खोजें"
     }
   ],
   "web.admin.homeRows.delete.failed": [
@@ -91949,13 +91955,13 @@
   "web.admin.shell.search.label": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन खोजें"
+      "value": "सेटिंग और एडमिन पेज खोजें"
     }
   ],
   "web.admin.shell.search.title": [
     {
       "type": 0,
-      "value": "एडमिन सेक्शन खोजें ("
+      "value": "सेटिंग और एडमिन पेज खोजें ("
     },
     {
       "type": 1,
@@ -97555,7 +97561,7 @@
   "web.admin.tv.builder.how.help": [
     {
       "type": 0,
-      "value": "बदलाव के बाद भी अभी चल रहा प्रोग्राम अंत तक चलता है।"
+      "value": "अभी चल रहा प्रोग्राम अंत तक चलता है, जब तक कि सेव करते समय उसे बदला न जाए।"
     }
   ],
   "web.admin.tv.builder.how.moviesOnlyHelp": [
@@ -98042,6 +98048,94 @@
       "value": "नया चैनल"
     }
   ],
+  "web.admin.tv.builder.onAir.keep": [
+    {
+      "type": 0,
+      "value": "इसे पूरा होने दें"
+    }
+  ],
+  "web.admin.tv.builder.onAir.noViewers": [
+    {
+      "type": 0,
+      "value": "अभी इस चैनल का कोई दर्शक नहीं है।"
+    }
+  ],
+  "web.admin.tv.builder.onAir.playing": [
+    {
+      "type": 0,
+      "value": "प्रोग्राम “"
+    },
+    {
+      "type": 1,
+      "value": "title"
+    },
+    {
+      "type": 0,
+      "value": "” "
+    },
+    {
+      "type": 1,
+      "value": "time"
+    },
+    {
+      "type": 0,
+      "value": " तक चलेगा। नया शेड्यूल शुरू होने से पहले इसे पूरा होने दें, या इसे अभी बदलें।"
+    }
+  ],
+  "web.admin.tv.builder.onAir.replace": [
+    {
+      "type": 0,
+      "value": "इसे अभी बदलें"
+    }
+  ],
+  "web.admin.tv.builder.onAir.title": [
+    {
+      "type": 0,
+      "value": "अभी चल रहा प्रोग्राम बदलें?"
+    }
+  ],
+  "web.admin.tv.builder.onAir.viewers": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "इसे अभी बदलने पर "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " मौजूदा दर्शक के लिए प्लेबैक रुक जाएगा। वे चैनल फिर से खोल सकते हैं।"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "इसे अभी बदलने पर सभी "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " मौजूदा दर्शकों के लिए प्लेबैक रुक जाएगा। वे चैनल फिर से खोल सकते हैं।"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
   "web.admin.tv.builder.opensNewTab": [
     {
       "type": 0,
@@ -98168,6 +98262,12 @@
       "value": "सोर्स चुनें, नियमों से फ़िल्टर करें और प्लेबैक का क्रम चुनें। प्रीव्यू तुरंत अपडेट होता है।"
     }
   ],
+  "web.admin.tv.builder.plays.librariesGone": [
+    {
+      "type": 0,
+      "value": "यह चैनल जिन लाइब्रेरियों से चलता था, वे मिटा दी गई हैं। चुनें कि अब यह किन लाइब्रेरियों से चले।"
+    }
+  ],
   "web.admin.tv.builder.plays.needsResave": [
     {
       "type": 0,
@@ -98178,6 +98278,12 @@
     {
       "type": 0,
       "value": "नियम"
+    }
+  ],
+  "web.admin.tv.builder.plays.someLibrariesGone": [
+    {
+      "type": 0,
+      "value": "यह चैनल जिन लाइब्रेरियों से चलता था, उनमें से एक मिटा दी गई है। यह बाकी लाइब्रेरियों से चलता रहेगा।"
     }
   ],
   "web.admin.tv.builder.plays.unfinished": [
@@ -98872,6 +98978,12 @@
     {
       "type": 0,
       "value": "गाइड की सही न्यूनतम अवधि डालें।"
+    }
+  ],
+  "web.admin.tv.builder.save.needsLibrary": [
+    {
+      "type": 0,
+      "value": "अभी सेव नहीं किया जा सकता: कोई लाइब्रेरी चुनें।"
     }
   ],
   "web.admin.tv.builder.save.needsName": [
@@ -110242,6 +110354,12 @@
     {
       "type": 0,
       "value": "सबसे पहले रुकेगा"
+    }
+  ],
+  "web.admin.tv.warning.onAirKept": [
+    {
+      "type": 0,
+      "value": "अभी चल रहा प्रोग्राम बदला नहीं गया। यह अंत तक चलेगा।"
     }
   ],
   "web.admin.tv.warning.scheduleCapped": [
@@ -163042,6 +163160,46 @@
       "value": ": "
     }
   ],
+  "web.profiles.librarySelect.unavailable": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " अनुपलब्ध लाइब्रेरी"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " अनुपलब्ध लाइब्रेरी"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.librarySelect.unavailableHelp": [
+    {
+      "type": 0,
+      "value": "मिटाई गई या छिपी हुई"
+    }
+  ],
   "web.profiles.noLibraries": [
     {
       "type": 0,
@@ -171407,7 +171565,7 @@
   "web.settings.index.noMatchesHint": [
     {
       "type": 0,
-      "value": "किसी कैटेगरी, सुविधा या सेटिंग का नाम आज़माएँ।"
+      "value": "किसी सेटिंग का नाम आज़माएँ या बताएँ कि क्या बदलना है।"
     }
   ],
   "web.settings.interface.addLink": [
@@ -180112,6 +180270,44 @@
       "value": "AI सुविधाएँ"
     }
   ],
+  "web.setup.backups.enabledDescription": [
+    {
+      "type": 0,
+      "value": "सर्वर के टाइम ज़ोन में 04:00 बजे चलता है, 7 कॉपी रखता है, और अपग्रेड से पहले बैकअप लेता है।"
+    }
+  ],
+  "web.setup.backups.lede": [
+    {
+      "type": 0,
+      "value": "Silo डेटाबेस और अपलोड किए गए आर्टवर्क, अवतार और सबटाइटल का बैकअप लेता है, आपकी मीडिया फ़ाइलों का नहीं। शेड्यूल बाद में एडमिन में बदला जा सकता है।"
+    }
+  ],
+  "web.setup.backups.loadFailed": [
+    {
+      "type": 0,
+      "value": "सर्वर की बैकअप सेटिंग लोड नहीं की जा सकीं।"
+    }
+  ],
+  "web.setup.backups.s3Summary": [
+    {
+      "type": 0,
+      "value": "बकेट "
+    },
+    {
+      "type": 1,
+      "value": "bucket"
+    },
+    {
+      "type": 0,
+      "value": " इस्तेमाल हो रहा है।"
+    }
+  ],
+  "web.setup.backups.title": [
+    {
+      "type": 0,
+      "value": "अपने सर्वर का बैकअप रखें"
+    }
+  ],
   "web.setup.choices.addressHint": [
     {
       "type": 0,
@@ -180164,6 +180360,12 @@
       "value": "सर्वर की सेटिंग लोड नहीं की जा सकीं।"
     }
   ],
+  "web.setup.choices.localAddressInvalid": [
+    {
+      "type": 0,
+      "value": "पूरा पता डालें, जैसे http://192.168.1.20:8080, बिना किसी पाथ के।"
+    }
+  ],
   "web.setup.choices.onlineDescription": [
     {
       "type": 0,
@@ -180191,7 +180393,7 @@
   "web.setup.choices.pushDescription": [
     {
       "type": 0,
-      "value": "iOS और Android ऐप तक पहुँचने के लिए, Silo पहले Silo प्रोजेक्ट के पुश रिले और फिर Apple या Google के ज़रिए एक अनुरोध भेजता है। रिले को कभी भी टाइटल, मैसेज का टेक्स्ट या नाम नहीं मिलते। ऐप कॉन्टेंट आपके अपने सर्वर से लाता है।"
+      "value": "Silo Push Relay सेवा का इस्तेमाल होता है"
     }
   ],
   "web.setup.choices.pushRequired": [
@@ -180203,7 +180405,7 @@
   "web.setup.choices.pushTitle": [
     {
       "type": 0,
-      "value": "फ़ोन और टैबलेट पर सूचनाओं की अनुमति दें?"
+      "value": "पुश सूचनाएँ चालू करना"
     }
   ],
   "web.setup.choices.reload": [
@@ -180662,10 +180864,40 @@
       "value": "आपकी लाइब्रेरी"
     }
   ],
+  "web.setup.library.metadata": [
+    {
+      "type": 0,
+      "value": "टाइटल और आर्टवर्क"
+    }
+  ],
+  "web.setup.library.metadataHint": [
+    {
+      "type": 0,
+      "value": "Silo किन प्रोवाइडर से पूछता है, किस क्रम में, और क्या वह आपके मीडिया के पास सेव की गई फ़ाइलें पढ़ता है।"
+    }
+  ],
   "web.setup.library.newTitle": [
     {
       "type": 0,
       "value": "नई लाइब्रेरी"
+    }
+  ],
+  "web.setup.library.notWatched": [
+    {
+      "type": 0,
+      "value": "बदलावों की निगरानी नहीं हो सकती"
+    }
+  ],
+  "web.setup.library.previews": [
+    {
+      "type": 0,
+      "value": "प्रीव्यू और स्किप की पहचान"
+    }
+  ],
+  "web.setup.library.previewsHint": [
+    {
+      "type": 0,
+      "value": "चैप्टर थंबनेल, आगे-पीछे करते समय प्रीव्यू, और स्किप करने लायक हिस्से ढूँढना। ये बैकग्राउंड में प्रोसेसर पर चलते हैं।"
     }
   ],
   "web.setup.library.rowDetail": [
@@ -180732,6 +180964,12 @@
     {
       "type": 0,
       "value": "अपना मीडिया जोड़ें"
+    }
+  ],
+  "web.setup.library.watched": [
+    {
+      "type": 0,
+      "value": "बदलावों की निगरानी हो रही है"
     }
   ],
   "web.setup.media.addFailed": [
@@ -180838,6 +181076,18 @@
     {
       "type": 0,
       "value": "कोई मीडिया फ़ोल्डर नहीं मिला"
+    }
+  ],
+  "web.setup.media.otherLanguages": [
+    {
+      "type": 0,
+      "value": "दूसरी भाषाएँ"
+    }
+  ],
+  "web.setup.media.otherLanguagesHint": [
+    {
+      "type": 0,
+      "value": "जब किसी टाइटल की जानकारी न मिले, तब के लिए फ़ॉलबैक भाषा, और पहले स्कैन के दौरान सेव की जाने वाली अतिरिक्त भाषाएँ।"
     }
   ],
   "web.setup.media.overlaps": [
@@ -181396,6 +181646,12 @@
       "value": "AI"
     }
   ],
+  "web.setup.progress.backups": [
+    {
+      "type": 0,
+      "value": "बैकअप"
+    }
+  ],
   "web.setup.progress.choices": [
     {
       "type": 0,
@@ -181588,6 +181844,24 @@
     {
       "type": 0,
       "value": "आपके टाइटल ढूँढे जा रहे हैं…"
+    }
+  ],
+  "web.setup.ready.nextAutoscan": [
+    {
+      "type": 0,
+      "value": "Autoscan सेट अप करें"
+    }
+  ],
+  "web.setup.ready.nextAutoscanDetail": [
+    {
+      "type": 0,
+      "value": "नई फ़ाइलें आने पर Sonarr, Radarr और दूसरे ऐप Silo को बता सकें"
+    }
+  ],
+  "web.setup.ready.nextBackupsKey": [
+    {
+      "type": 0,
+      "value": "अपनी बैकअप कुंजी की पुष्टि करें"
     }
   ],
   "web.setup.ready.nextDownloads": [
@@ -182408,6 +182682,180 @@
     {
       "type": 0,
       "value": "सेव किया गया यूज़रनेम रखने के लिए खाली छोड़ें।"
+    }
+  ],
+  "web.setup.watch.checking": [
+    {
+      "type": 0,
+      "value": "जाँचा जा रहा है कि Silo इन फ़ोल्डरों की निगरानी कर सकता है या नहीं…"
+    }
+  ],
+  "web.setup.watch.description": [
+    {
+      "type": 0,
+      "value": "फ़ाइलें जोड़ने, उनका नाम बदलने या उन्हें हटाने पर Silo कुछ ही सेकंड में यह लाइब्रेरी अपडेट कर देता है।"
+    }
+  ],
+  "web.setup.watch.failed": [
+    {
+      "type": 0,
+      "value": "Silo फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " की निगरानी नहीं कर सकता।"
+    }
+  ],
+  "web.setup.watch.fallback": [
+    {
+      "type": 0,
+      "value": "रात का स्कैन फिर भी नई फ़ाइलें ढूँढ लेगा। उन्हें जल्दी लाने के लिए, सेटअप के बाद Autoscan सेट अप करें, ताकि फ़ाइलें आने पर Sonarr, Radarr और दूसरे ऐप Silo को बता सकें।"
+    }
+  ],
+  "web.setup.watch.limit": [
+    {
+      "type": 0,
+      "value": "यह सर्वर निगरानी वाले फ़ोल्डरों की अपनी सीमा तक पहुँच गया है, इसलिए Silo फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " की निगरानी नहीं कर सकता।"
+    }
+  ],
+  "web.setup.watch.network": [
+    {
+      "type": 0,
+      "value": "फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " एक नेटवर्क ड्राइव ("
+    },
+    {
+      "type": 1,
+      "value": "filesystem"
+    },
+    {
+      "type": 0,
+      "value": ") पर है, जो Silo को बदलावों के बारे में नहीं बताती, इसलिए Silo इसकी निगरानी नहीं कर सकता।"
+    }
+  ],
+  "web.setup.watch.noChange": [
+    {
+      "type": 0,
+      "value": "एक मिनट बीत गया और Silo को फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " में कोई बदलाव नहीं दिखा।"
+    }
+  ],
+  "web.setup.watch.off": [
+    {
+      "type": 0,
+      "value": "नई फ़ाइलें सिर्फ़ रात के स्कैन, Autoscan या “अभी स्कैन करें” से मिलेंगी।"
+    }
+  ],
+  "web.setup.watch.ready": [
+    {
+      "type": 0,
+      "value": "यह सर्वर Silo को इन फ़ोल्डरों की निगरानी करने देता है। पक्का करने के लिए टेस्ट करें कि बदलाव पहुँच रहे हैं।"
+    }
+  ],
+  "web.setup.watch.title": [
+    {
+      "type": 0,
+      "value": "बदलावों की निगरानी"
+    }
+  ],
+  "web.setup.watch.try": [
+    {
+      "type": 0,
+      "value": "निगरानी टेस्ट करें"
+    }
+  ],
+  "web.setup.watch.tryAgain": [
+    {
+      "type": 0,
+      "value": "फिर से टेस्ट करें"
+    }
+  ],
+  "web.setup.watch.tryBody": [
+    {
+      "type": 0,
+      "value": "सीधे उस फ़ोल्डर में किया गया कोई भी बदलाव गिना जाता है। Silo एक मिनट इंतज़ार करेगा और बदलाव दिखते ही यहाँ अपडेट करेगा।"
+    }
+  ],
+  "web.setup.watch.tryFailed": [
+    {
+      "type": 0,
+      "value": "Silo टेस्ट नहीं चला सका।"
+    }
+  ],
+  "web.setup.watch.tryTitle": [
+    {
+      "type": 0,
+      "value": "फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " में एक नया फ़ोल्डर बनाएँ"
+    }
+  ],
+  "web.setup.watch.unsure": [
+    {
+      "type": 0,
+      "value": "फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " एक पूल्ड या शेयर्ड ड्राइव ("
+    },
+    {
+      "type": 1,
+      "value": "filesystem"
+    },
+    {
+      "type": 0,
+      "value": ") पर है। इस माउंट के बाहर किए गए बदलाव शायद Silo तक न पहुँचें, इसलिए पक्का करने के लिए टेस्ट करें।"
+    }
+  ],
+  "web.setup.watch.works": [
+    {
+      "type": 0,
+      "value": "Silo को फ़ोल्डर "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " में बदलाव दिखा, इसलिए निगरानी काम कर रही है। अगर आपने टेस्ट फ़ोल्डर बनाया था, तो उसे अब मिटाया जा सकता है।"
     }
   ],
   "web.setup.wizard.brandSubtitle": [

@@ -72,15 +72,6 @@ const (
 // Valid reports whether f names a field.
 func (f MetadataField) Valid() bool { return f >= 0 && f < metadataFieldCount }
 
-// RefreshPriority controls queue ordering.
-type RefreshPriority int
-
-const (
-	PriorityHigh   RefreshPriority = 0 // Manual refresh, identify
-	PriorityNormal RefreshPriority = 1 // Newly matched items
-	PriorityLow    RefreshPriority = 2 // Scheduled background refresh
-)
-
 // ProcessRequest is the unified input to MetadataService.Process().
 type ProcessRequest struct {
 	ContentID   string            // Existing item (refresh/identify) or empty (new match)
@@ -127,6 +118,10 @@ type ProcessRequest struct {
 	// fallback is the fallback-language text processInternal fetched for the
 	// gaps its providers left; mergeAndPersist applies it to a base-row write.
 	fallback *fallbackText
+	// sidecarMatch holds the local sidecar files an initial match is reading,
+	// stamped before and after its reads; nil records nothing. See
+	// local_sidecar_match.go.
+	sidecarMatch *matchSidecars
 	// movieFileID is the primary file a movie worker matched. A later scan
 	// can convert it to an extra while the providers are answering.
 	movieFileID int
@@ -176,6 +171,10 @@ type MatchDecision struct {
 	// sidecar (NFO) the server could not read rather than by a provider, so
 	// the queue's message points at the share instead of a provider outage.
 	localSidecarUnreadable bool
+	// storedIDs are the provider IDs the item had when the match began, and
+	// sidecars the files the match was about to read (failedMatchDigest).
+	storedIDs map[string]string
+	sidecars  *matchSidecars
 }
 
 type MatchDecisionCandidate struct {
@@ -192,6 +191,8 @@ type MatchFailure struct {
 	Kind     MatchOutcome
 	Message  string
 	Decision *MatchDecision
+	// inputDigest is the matchInputDigest of the failed match.
+	inputDigest string
 }
 
 // MatchOutcome is the stable matcher/queue failure taxonomy exposed in
@@ -244,8 +245,6 @@ type MatchHints struct {
 	Title                     string
 	Year                      int
 	Type                      string // "movie" or "series"
-	SeasonNum                 int
-	EpisodeNum                int
 	HintSource                string // "xattr", "nfo", "folder", "filename"
 	DurationSeconds           int64  // Probed duration of the representative media file in seconds, or 0 when unknown.
 	FilePath                  string // Absolute path to media file (legacy local-provider field)
@@ -372,8 +371,14 @@ type MetadataResult struct {
 	OriginalLanguage     string
 	TitleAliases         []TitleAlias
 	TitleAliasesComplete bool
-	TitleLanguage        string
-	TitleIsFallback      bool
+	// LocalizedTitles is the title in each language the providers have one for,
+	// whatever language was asked for, in provider order.
+	LocalizedTitles []TitleAlias
+	// LocalizedDescriptions is the overview and tagline in each language the
+	// providers have either for, in provider order.
+	LocalizedDescriptions []LocalizedDescription
+	TitleLanguage         string
+	TitleIsFallback       bool
 	// OverviewLanguage is the language of Overview and Tagline when a provider
 	// reported them in a language other than the requested one; empty means
 	// the requested language or unknown.

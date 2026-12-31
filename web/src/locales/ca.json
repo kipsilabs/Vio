@@ -54088,7 +54088,7 @@
   "web.admin.homeRows.commandDialog.description": [
     {
       "type": 0,
-      "value": "Cerca i obre seccions d’administració."
+      "value": "Escriu un nom o una pregunta per obrir una opció o una pàgina."
     }
   ],
   "web.admin.homeRows.commandDialog.matchCount": [
@@ -54137,25 +54137,31 @@
   "web.admin.homeRows.commandDialog.noMatches": [
     {
       "type": 0,
-      "value": "No hi ha cap secció d’administració que coincideixi"
+      "value": "No hi ha cap opció ni pàgina que coincideixi"
+    }
+  ],
+  "web.admin.homeRows.commandDialog.personalSettings": [
+    {
+      "type": 0,
+      "value": "La teva configuració"
     }
   ],
   "web.admin.homeRows.commandDialog.resultsLabel": [
     {
       "type": 0,
-      "value": "Seccions d’administració"
+      "value": "Opcions i pàgines d’administració"
     }
   ],
   "web.admin.homeRows.commandDialog.searchLabel": [
     {
       "type": 0,
-      "value": "Cerca seccions d’administració"
+      "value": "Cerca opcions i pàgines d’administració"
     }
   ],
   "web.admin.homeRows.commandDialog.searchPlaceholder": [
     {
       "type": 0,
-      "value": "Cerca seccions d’administració…"
+      "value": "Cerca opcions o escriu una pregunta…"
     }
   ],
   "web.admin.homeRows.commandDialog.sectionCount": [
@@ -54204,7 +54210,7 @@
   "web.admin.homeRows.commandDialog.title": [
     {
       "type": 0,
-      "value": "Cerca seccions d’administració"
+      "value": "Cerca opcions i pàgines d’administració"
     }
   ],
   "web.admin.homeRows.delete.failed": [
@@ -100292,13 +100298,13 @@
   "web.admin.shell.search.label": [
     {
       "type": 0,
-      "value": "Cerca seccions d’administració"
+      "value": "Cerca opcions i pàgines d’administració"
     }
   ],
   "web.admin.shell.search.title": [
     {
       "type": 0,
-      "value": "Cerca seccions d’administració ("
+      "value": "Cerca opcions i pàgines d’administració ("
     },
     {
       "type": 1,
@@ -106524,7 +106530,7 @@
   "web.admin.tv.builder.how.help": [
     {
       "type": 0,
-      "value": "El que s’emet ara es continua reproduint fins al final després d’un canvi."
+      "value": "El que s’emet ara es reprodueix fins al final, tret que el substitueixis en desar."
     }
   ],
   "web.admin.tv.builder.how.moviesOnlyHelp": [
@@ -107023,6 +107029,110 @@
       "value": "Canal nou"
     }
   ],
+  "web.admin.tv.builder.onAir.keep": [
+    {
+      "type": 0,
+      "value": "Deixa’l acabar"
+    }
+  ],
+  "web.admin.tv.builder.onAir.noViewers": [
+    {
+      "type": 0,
+      "value": "Ara mateix ningú no està veient aquest canal."
+    }
+  ],
+  "web.admin.tv.builder.onAir.playing": [
+    {
+      "type": 0,
+      "value": "«"
+    },
+    {
+      "type": 1,
+      "value": "title"
+    },
+    {
+      "type": 0,
+      "value": "» s’emet fins a "
+    },
+    {
+      "type": 1,
+      "value": "time"
+    },
+    {
+      "type": 0,
+      "value": ". Deixa’l acabar abans que comenci la programació nova, o substitueix-lo ara."
+    }
+  ],
+  "web.admin.tv.builder.onAir.replace": [
+    {
+      "type": 0,
+      "value": "Substitueix-lo ara"
+    }
+  ],
+  "web.admin.tv.builder.onAir.title": [
+    {
+      "type": 0,
+      "value": "Vols substituir el programa que s’emet ara?"
+    }
+  ],
+  "web.admin.tv.builder.onAir.viewers": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Si el substitueixes ara, s’aturarà la reproducció per a "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " espectador actual. Podrà tornar a obrir el canal."
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Si el substitueixes ara, s’aturarà la reproducció per als "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " d’espectadors actuals. Podran tornar a obrir el canal."
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Si el substitueixes ara, s’aturarà la reproducció per als "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " espectadors actuals. Podran tornar a obrir el canal."
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
   "web.admin.tv.builder.opensNewTab": [
     {
       "type": 0,
@@ -107149,6 +107259,12 @@
       "value": "Tria els orígens, filtra amb regles i tria un ordre de reproducció. La previsualització s’actualitza a l’instant."
     }
   ],
+  "web.admin.tv.builder.plays.librariesGone": [
+    {
+      "type": 0,
+      "value": "S’han eliminat les biblioteques d’on reproduïa contingut aquest canal. Tria de quines biblioteques n’ha de reproduir a partir d’ara."
+    }
+  ],
   "web.admin.tv.builder.plays.needsResave": [
     {
       "type": 0,
@@ -107159,6 +107275,12 @@
     {
       "type": 0,
       "value": "Regles"
+    }
+  ],
+  "web.admin.tv.builder.plays.someLibrariesGone": [
+    {
+      "type": 0,
+      "value": "S’ha eliminat una de les biblioteques d’on reproduïa contingut aquest canal. Continua reproduint contingut de les altres."
     }
   ],
   "web.admin.tv.builder.plays.unfinished": [
@@ -107957,6 +108079,12 @@
     {
       "type": 0,
       "value": "Introdueix una durada mínima de la guia vàlida."
+    }
+  ],
+  "web.admin.tv.builder.save.needsLibrary": [
+    {
+      "type": 0,
+      "value": "Encara no es pot desar: tria una biblioteca."
     }
   ],
   "web.admin.tv.builder.save.needsName": [
@@ -120828,6 +120956,12 @@
     {
       "type": 0,
       "value": "S’aturaria primer"
+    }
+  ],
+  "web.admin.tv.warning.onAirKept": [
+    {
+      "type": 0,
+      "value": "No s’ha substituït el programa que s’emet ara. Es reprodueix fins al final."
     }
   ],
   "web.admin.tv.warning.scheduleCapped": [
@@ -178676,6 +178810,58 @@
       "value": ": "
     }
   ],
+  "web.profiles.librarySelect.unavailable": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " biblioteca no disponible"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " de biblioteques no disponibles"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " biblioteques no disponibles"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.profiles.librarySelect.unavailableHelp": [
+    {
+      "type": 0,
+      "value": "Eliminades o ocultes"
+    }
+  ],
   "web.profiles.noLibraries": [
     {
       "type": 0,
@@ -187541,7 +187727,7 @@
   "web.settings.index.noMatchesHint": [
     {
       "type": 0,
-      "value": "Prova amb el nom d’una categoria, d’una funció o d’una opció."
+      "value": "Prova amb el nom d’una opció o descriu què vols canviar."
     }
   ],
   "web.settings.interface.addLink": [
@@ -196695,6 +196881,44 @@
       "value": "Funcions d’IA"
     }
   ],
+  "web.setup.backups.enabledDescription": [
+    {
+      "type": 0,
+      "value": "S’executa a les 04:00 segons la zona horària del servidor, conserva 7 còpies i fa una còpia de seguretat abans de les actualitzacions."
+    }
+  ],
+  "web.setup.backups.lede": [
+    {
+      "type": 0,
+      "value": "Silo fa una còpia de seguretat de la base de dades i de les imatges, els avatars i els subtítols penjats, però no dels fitxers de contingut. Pots canviar la programació més endavant a Administració."
+    }
+  ],
+  "web.setup.backups.loadFailed": [
+    {
+      "type": 0,
+      "value": "No s’ha pogut carregar la configuració de còpia de seguretat del servidor."
+    }
+  ],
+  "web.setup.backups.s3Summary": [
+    {
+      "type": 0,
+      "value": "S’utilitza el bucket "
+    },
+    {
+      "type": 1,
+      "value": "bucket"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.setup.backups.title": [
+    {
+      "type": 0,
+      "value": "Mantén una còpia de seguretat del servidor"
+    }
+  ],
   "web.setup.choices.addressHint": [
     {
       "type": 0,
@@ -196747,6 +196971,12 @@
       "value": "No s’ha pogut carregar la configuració del servidor."
     }
   ],
+  "web.setup.choices.localAddressInvalid": [
+    {
+      "type": 0,
+      "value": "Introdueix una adreça completa, com ara http://192.168.1.20:8080, sense cap camí."
+    }
+  ],
   "web.setup.choices.onlineDescription": [
     {
       "type": 0,
@@ -196774,7 +197004,7 @@
   "web.setup.choices.pushDescription": [
     {
       "type": 0,
-      "value": "Per arribar a les aplicacions d’iOS i Android, Silo envia una sol·licitud a través del servei de retransmissió push del projecte Silo i després a través d’Apple o Google. El servei de retransmissió mai no rep títols, text dels missatges ni noms. L’aplicació obté el contingut del teu propi servidor."
+      "value": "Utilitza el servei Silo Push Relay"
     }
   ],
   "web.setup.choices.pushRequired": [
@@ -196786,7 +197016,7 @@
   "web.setup.choices.pushTitle": [
     {
       "type": 0,
-      "value": "Vols permetre les notificacions al telèfon i la tauleta?"
+      "value": "Activa les notificacions push"
     }
   ],
   "web.setup.choices.reload": [
@@ -197237,10 +197467,40 @@
       "value": "Les teves biblioteques"
     }
   ],
+  "web.setup.library.metadata": [
+    {
+      "type": 0,
+      "value": "Títols i imatges"
+    }
+  ],
+  "web.setup.library.metadataHint": [
+    {
+      "type": 0,
+      "value": "Quins proveïdors consulta Silo, en quin ordre i si s’han de llegir els fitxers desats al costat del contingut."
+    }
+  ],
   "web.setup.library.newTitle": [
     {
       "type": 0,
       "value": "Biblioteca nova"
+    }
+  ],
+  "web.setup.library.notWatched": [
+    {
+      "type": 0,
+      "value": "No es poden vigilar els canvis"
+    }
+  ],
+  "web.setup.library.previews": [
+    {
+      "type": 0,
+      "value": "Previsualitzacions i detecció de parts per ometre"
+    }
+  ],
+  "web.setup.library.previewsHint": [
+    {
+      "type": 0,
+      "value": "Miniatures dels capítols, previsualitzacions de la barra de progrés i detecció de parts per ometre. S’executen en segon pla amb el processador."
     }
   ],
   "web.setup.library.rowDetail": [
@@ -197319,6 +197579,12 @@
     {
       "type": 0,
       "value": "Afegeix el teu contingut"
+    }
+  ],
+  "web.setup.library.watched": [
+    {
+      "type": 0,
+      "value": "S’estan vigilant els canvis"
     }
   ],
   "web.setup.media.addFailed": [
@@ -197425,6 +197691,18 @@
     {
       "type": 0,
       "value": "No s’ha trobat cap carpeta de contingut"
+    }
+  ],
+  "web.setup.media.otherLanguages": [
+    {
+      "type": 0,
+      "value": "Altres idiomes"
+    }
+  ],
+  "web.setup.media.otherLanguagesHint": [
+    {
+      "type": 0,
+      "value": "Idioma alternatiu quan falta un títol i idiomes addicionals que es desen durant el primer escaneig."
     }
   ],
   "web.setup.media.overlaps": [
@@ -197975,6 +198253,12 @@
       "value": "IA"
     }
   ],
+  "web.setup.progress.backups": [
+    {
+      "type": 0,
+      "value": "Còpies"
+    }
+  ],
   "web.setup.progress.choices": [
     {
       "type": 0,
@@ -198167,6 +198451,24 @@
     {
       "type": 0,
       "value": "S’estan cercant els títols…"
+    }
+  ],
+  "web.setup.ready.nextAutoscan": [
+    {
+      "type": 0,
+      "value": "Configura Autoscan"
+    }
+  ],
+  "web.setup.ready.nextAutoscanDetail": [
+    {
+      "type": 0,
+      "value": "Permet que Sonarr, Radarr i altres aplicacions avisin Silo quan arribin fitxers nous"
+    }
+  ],
+  "web.setup.ready.nextBackupsKey": [
+    {
+      "type": 0,
+      "value": "Confirma la clau de les còpies de seguretat"
     }
   ],
   "web.setup.ready.nextDownloads": [
@@ -198999,6 +199301,176 @@
     {
       "type": 0,
       "value": "Deixa-ho en blanc per conservar el nom d’usuari desat."
+    }
+  ],
+  "web.setup.watch.checking": [
+    {
+      "type": 0,
+      "value": "S’està comprovant si Silo pot vigilar aquestes carpetes…"
+    }
+  ],
+  "web.setup.watch.description": [
+    {
+      "type": 0,
+      "value": "Silo actualitza aquesta biblioteca en pocs segons quan s’afegeixen, es reanomenen o s’eliminen fitxers."
+    }
+  ],
+  "web.setup.watch.failed": [
+    {
+      "type": 0,
+      "value": "Silo no pot vigilar la carpeta "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.setup.watch.fallback": [
+    {
+      "type": 0,
+      "value": "L’escaneig nocturn continuarà trobant els fitxers nous. Per detectar-los abans, configura Autoscan després de la configuració inicial perquè Sonarr, Radarr i altres aplicacions avisin Silo quan arribin fitxers."
+    }
+  ],
+  "web.setup.watch.limit": [
+    {
+      "type": 0,
+      "value": "Aquest servidor ha arribat al límit de carpetes vigilades, així que Silo no pot vigilar la carpeta "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.setup.watch.network": [
+    {
+      "type": 0,
+      "value": "La carpeta "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " és en una unitat de xarxa ("
+    },
+    {
+      "type": 1,
+      "value": "filesystem"
+    },
+    {
+      "type": 0,
+      "value": "), que no informa Silo dels canvis, així que Silo no la pot vigilar."
+    }
+  ],
+  "web.setup.watch.noChange": [
+    {
+      "type": 0,
+      "value": "Ha passat un minut i Silo no ha detectat cap canvi a la carpeta "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": "."
+    }
+  ],
+  "web.setup.watch.off": [
+    {
+      "type": 0,
+      "value": "Només l’escaneig nocturn, Autoscan o «Escaneja ara» trobaran fitxers nous."
+    }
+  ],
+  "web.setup.watch.ready": [
+    {
+      "type": 0,
+      "value": "Aquest servidor permet que Silo vigili aquestes carpetes. Fes una prova per assegurar-te que els canvis arriben."
+    }
+  ],
+  "web.setup.watch.title": [
+    {
+      "type": 0,
+      "value": "Vigilància de canvis"
+    }
+  ],
+  "web.setup.watch.try": [
+    {
+      "type": 0,
+      "value": "Prova la vigilància"
+    }
+  ],
+  "web.setup.watch.tryAgain": [
+    {
+      "type": 0,
+      "value": "Torna a fer la prova"
+    }
+  ],
+  "web.setup.watch.tryBody": [
+    {
+      "type": 0,
+      "value": "Compta qualsevol canvi fet directament en aquella carpeta. Silo esperarà un minut i ho indicarà aquí tan bon punt en detecti un."
+    }
+  ],
+  "web.setup.watch.tryFailed": [
+    {
+      "type": 0,
+      "value": "Silo no ha pogut fer la prova."
+    }
+  ],
+  "web.setup.watch.tryTitle": [
+    {
+      "type": 0,
+      "value": "Crea una carpeta nova a "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    }
+  ],
+  "web.setup.watch.unsure": [
+    {
+      "type": 0,
+      "value": "La carpeta "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": " és en una unitat agrupada o compartida ("
+    },
+    {
+      "type": 1,
+      "value": "filesystem"
+    },
+    {
+      "type": 0,
+      "value": "). És possible que els canvis fets fora d’aquest punt de muntatge no arribin a Silo, així que fes una prova per assegurar-te’n."
+    }
+  ],
+  "web.setup.watch.works": [
+    {
+      "type": 0,
+      "value": "Silo ha detectat el canvi a la carpeta "
+    },
+    {
+      "type": 1,
+      "value": "path"
+    },
+    {
+      "type": 0,
+      "value": ", així que la vigilància funciona. Si has creat una carpeta de prova, ja la pots eliminar."
     }
   ],
   "web.setup.wizard.brandSubtitle": [
