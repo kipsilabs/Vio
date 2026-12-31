@@ -9,9 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChevronDown } from "lucide-react";
-import { numberText, useT, type Translate } from "@/i18n";
-import { TOUCH_TARGETS } from "@/lib/touchTargets";
-import { cn } from "@/lib/utils";
+import { useT, type Translate } from "@/i18n";
 
 interface LibraryOption {
   id: number;
@@ -40,14 +38,15 @@ function formatLibraryFilterSummary(
     .map((libraryId) => libraries.find((library) => library.id === libraryId)?.name)
     .filter((name): name is string => Boolean(name));
 
-  if (names.length === 0) {
-    const count = { count: libraryIds.length, count_text: numberText(libraryIds.length) };
-    // Before the list has loaded, nothing is known of them but how many.
-    return libraries.length === 0
-      ? t("web.profiles.libraries.count", count)
-      : t("web.profiles.librarySelect.unavailable", count);
+  if (libraryIds.length === 1) {
+    return names[0] ?? t("web.profiles.libraries.count", { count: 1, count_text: 1 });
   }
-  if (libraryIds.length === 1) return names[0]!;
+  if (names.length === 0) {
+    return t("web.profiles.libraries.count", {
+      count: libraryIds.length,
+      count_text: libraryIds.length,
+    });
+  }
   const fallback = t("web.profiles.librarySelect.libraryFallback");
   // Unnamed IDs (deleted or not yet loaded) still count toward "+N more".
   if (libraryIds.length === 2 && names.length === 2) {
@@ -109,10 +108,6 @@ export default function LibraryMultiSelect({
     Array.isArray(eligibleKinds) &&
     eligibleKinds.length > 0 &&
     libraries.some((library) => !isLibraryEligible(library, eligibleKinds));
-  // Picked libraries the list does not have: deleted, or hidden from this viewer. They are
-  // shown so that they can be unticked, and only the viewer takes them away.
-  const available = value.filter((id) => libraries.some((library) => library.id === id));
-  const unavailable = libraries.length === 0 ? 0 : value.length - available.length;
 
   return (
     <DropdownMenu>
@@ -134,7 +129,7 @@ export default function LibraryMultiSelect({
           <ChevronDown className="ms-2 h-4 w-4 shrink-0" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className={cn("w-[260px]", TOUCH_TARGETS)} align="start">
+      <DropdownMenuContent className="w-[260px]" align="start">
         {hideAllOption ? null : (
           <>
             <DropdownMenuItem
@@ -149,26 +144,6 @@ export default function LibraryMultiSelect({
             <DropdownMenuSeparator />
           </>
         )}
-        {unavailable > 0 ? (
-          <>
-            <DropdownMenuCheckboxItem
-              checked
-              onCheckedChange={() => onChange(available)}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <span className="grid">
-                {t("web.profiles.librarySelect.unavailable", {
-                  count: unavailable,
-                  count_text: numberText(unavailable),
-                })}
-                <span className="text-muted-foreground text-xs">
-                  {t("web.profiles.librarySelect.unavailableHelp")}
-                </span>
-              </span>
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
         {libraries.map((library) => {
           const eligible = isLibraryEligible(library, eligibleKinds);
           const selected = value.includes(library.id);

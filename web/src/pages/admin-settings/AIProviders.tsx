@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
 
-import { readableErrorText } from "@/api/v2/request";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   ProviderPanelActions,
@@ -20,7 +19,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  useAIProviderCreatePending,
   useAIProviders,
   useCheckAIProvider,
   useCreateAIProvider,
@@ -101,6 +99,10 @@ function draftForType(type: AIProviderType, capability: AICapability): AIProvide
     base_url: type.default_base_url,
     capabilities: type.capabilities.length > 0 ? type.capabilities : [capability],
   };
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 /**
@@ -254,7 +256,6 @@ function TypeCard({
     <button
       type="button"
       role="radio"
-      data-slot="choice-card"
       aria-checked={selected}
       onClick={onSelect}
       className={cn(
@@ -264,7 +265,6 @@ function TypeCard({
     >
       <span
         aria-hidden="true"
-        data-slot="monogram"
         className={cn(
           "grid size-8 shrink-0 place-items-center rounded-md text-xs font-bold",
           monogram[1],
@@ -293,8 +293,7 @@ const CHATGPT_TYPE = "chatgpt";
  * Connects a provider in two steps: what kind it is, then where it is and its
  * key. `types` is never empty while the dialog is open. `capability` is what a
  * new custom endpoint is assumed to serve until the administrator says
- * otherwise. It stays open while Add is pending, so a caller staging the new
- * provider from `onCreated` gets it before moving on.
+ * otherwise.
  */
 export function AddAIProviderDialog({
   open,
@@ -311,10 +310,9 @@ export function AddAIProviderDialog({
   onCreated?: (provider: AIProvider) => void;
   onChooseChatGPT?: () => void;
 }) {
-  const saving = useAIProviderCreatePending();
   return (
-    <Dialog open={open} onOpenChange={saving ? undefined : onOpenChange}>
-      <DialogContent className="sm:max-w-2xl" showCloseButton={!saving}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
         {/* Remounting on every open starts the wizard at step one. */}
         {open ? (
           <AddAIProviderSteps
@@ -361,10 +359,7 @@ function AddAIProviderSteps({
     return (
       <>
         <DialogHeader>
-          <p
-            data-slot="dialog-step"
-            className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase"
-          >
+          <p className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase">
             {t("web.admin.settings.ai.providers.step", { current: "2", total: "2" })}
           </p>
           {/* A flex title ignores the header's text-center, so center it on phones. */}
@@ -392,10 +387,7 @@ function AddAIProviderSteps({
   return (
     <>
       <DialogHeader>
-        <p
-          data-slot="dialog-step"
-          className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase"
-        >
+        <p className="text-xs font-semibold tracking-wide text-[var(--settings-accent)] uppercase">
           {t("web.admin.settings.ai.providers.step", { current: "1", total: "2" })}
         </p>
         <DialogTitle>{t("web.admin.settings.ai.providers.addTitle")}</DialogTitle>
@@ -506,7 +498,7 @@ function ProviderPanel({
     } catch (error) {
       setTest({
         ok: false,
-        message: readableErrorText(error, t("web.admin.settings.ai.providers.checkFailed")),
+        message: errorMessage(error, t("web.admin.settings.ai.providers.checkFailed")),
         at: Date.now(),
         durationMs: Date.now() - started,
       });
@@ -531,7 +523,7 @@ function ProviderPanel({
       }
       onDone();
     } catch (error) {
-      toast.error(readableErrorText(error, t("web.admin.settings.ai.providers.saveFailed")));
+      toast.error(errorMessage(error, t("web.admin.settings.ai.providers.saveFailed")));
     }
   }
 
@@ -542,7 +534,7 @@ function ProviderPanel({
       toast.success(t("web.admin.settings.ai.providers.removed", { name: provider.name }));
       onDone();
     } catch (error) {
-      toast.error(readableErrorText(error, t("web.admin.settings.ai.providers.removeFailed")));
+      toast.error(errorMessage(error, t("web.admin.settings.ai.providers.removeFailed")));
     } finally {
       setConfirmDelete(false);
     }
@@ -623,7 +615,6 @@ function ProviderPanel({
                 <button
                   key={capability}
                   type="button"
-                  data-slot="choice-chip"
                   aria-pressed={on}
                   disabled={locked}
                   onClick={() =>
@@ -735,15 +726,12 @@ export function EmbeddingProviderField({
   value,
   onChange,
   disabled,
-  dirty,
   restartRequired,
   managedByEnv,
 }: {
   value: string;
   onChange: (id: string) => void;
   disabled?: boolean;
-  /** Marks the row as holding an unsaved edit. */
-  dirty?: boolean;
   restartRequired?: boolean;
   /** The variable that sets the embedding provider; locks the choice. */
   managedByEnv?: string;
@@ -769,7 +757,6 @@ export function EmbeddingProviderField({
         type="select"
         value={value || NO_EMBEDDING_PROVIDER}
         disabled={disabled || list.isLoading}
-        dirty={dirty}
         restartRequired={restartRequired}
         managedByEnv={managedByEnv}
         description={t("web.admin.settings.ai.embeddingProvider.description")}
