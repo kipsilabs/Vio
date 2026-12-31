@@ -877,7 +877,7 @@ it("shows the compact AltMount label and keeps the raw provider text as its tool
   const original =
     "⚡ Cached · AltMount 4K - Movie (2026) [2160p]\nMovie.2026.DV.2160p.WEB.h265-GRACE\n💾 16.24 GB 🌐 NZBgeek";
   const candidate = makeVersion({
-    container: "virtual",
+    container: "mkv",
     file_path: "virtual://movie/tt1?result=a",
     file_name: "tt1?result=a",
     edition_raw: original,
