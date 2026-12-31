@@ -438,3 +438,9 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `d46b5289df` into `edge` with a real merge commit, bringing edge ancestry to parity with upstream while keeping the fork's virtual-library, virtual-playback and traditional playback shape.
 - Adopted upstream #7511's Silo FFmpeg 8.1.3-silo9 pins in the fork Dockerfiles and macOS node constants; the rest of the upstream window is deferred rather than silently dropped.
 - Deferred #7520 Dolby Vision Profile 8.1 RPU brightness matching for a dedicated playback/tonemap port: upstream's transcode/probe/tonemap and sample-thumbnail changes depend on newer playback and tonemap shapes absent from this fork's engine. Kept the fork files across the #7520 surface; the feature stays a named E4 playback follow-up.
+
+## 2026-12-31 upstream merge 6df18e8a37
+
+- Merged upstream `Silo-Server/silo-server` main `6df18e8a37` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and preserving the fork's playback and web shape.
+- Adopted #7546 in fork shape: shared `BreakableKey` now lives in `components/BreakableKey.tsx` and the admin device override rows wrap long setting keys between dotted/underscore words like backup restore rows.
+- Deferred #7215 (fallback subtitle language when the preferred one is missing) and #7228 (ask for a subtitle language when choosing Always on) to the sync contract/locale lane and a dedicated subtitle-selection/playback port. Both change sync-owned OpenAPI/settings contracts and locale catalogs; #7215 also changes Jellyfin/apiv2 subtitle selection behavior. Kept the fork files across both surfaces and recorded named follow-ups instead of silently dropping the features.
