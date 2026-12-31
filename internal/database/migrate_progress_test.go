@@ -124,7 +124,7 @@ func TestApplyMigrationsLoggedPreservesGoosePendingCheck(t *testing.T) {
 		pendingErr: boom,
 	}
 	logger, _ := newMigrationTestLogger()
-	err := applyMigrationsLogged(t.Context(), stepper, logger, 0)
+	err := applyMigrationsLogged(t.Context(), stepper, logger, 0, false)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want pending check error", err)
 	}
@@ -147,7 +147,7 @@ func TestApplyMigrationsLoggedHeartbeatsWhileAMigrationRuns(t *testing.T) {
 	out.writes = make(chan string, 16)
 	done := make(chan error, 1)
 	go func() {
-		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond)
+		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond, false)
 	}()
 	<-stepStarted
 	deadline := time.NewTimer(2 * time.Second)
@@ -213,7 +213,7 @@ func TestApplyMigrationsLoggedHeartbeatsWhileStatusWaits(t *testing.T) {
 	out.writes = make(chan string, 16)
 	done := make(chan error, 1)
 	go func() {
-		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond)
+		done <- applyMigrationsLogged(t.Context(), stepper, logger, 10*time.Millisecond, false)
 	}()
 	<-statusStarted
 
