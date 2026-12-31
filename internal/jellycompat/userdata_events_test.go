@@ -3,51 +3,15 @@ package jellycompat
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
 
 	evt "github.com/Silo-Server/silo-server/internal/events"
 )
-
-type recordedUserStateEvent struct {
-	channel evt.EventChannel
-	event   string
-	payload userStateChangedPayload
-	opts    evt.PublishOptions
-}
-
-type fakeUserStateEvents struct {
-	mu        sync.Mutex
-	published []recordedUserStateEvent
-	envelopes chan evt.Envelope
-}
-
-func newFakeUserStateEvents() *fakeUserStateEvents {
-	return &fakeUserStateEvents{envelopes: make(chan evt.Envelope, 16)}
-}
-
-func (f *fakeUserStateEvents) PublishJSON(_ context.Context, channel evt.EventChannel, event string, data any, opts evt.PublishOptions) error {
-	payload, ok := data.(userStateChangedPayload)
-	if !ok {
-		return fmt.Errorf("unexpected payload %T", data)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.published = append(f.published, recordedUserStateEvent{channel: channel, event: event, payload: payload, opts: opts})
-	return nil
-}
-
-func (f *fakeUserStateEvents) Subscribe() (<-chan evt.Envelope, func()) {
-	return f.envelopes, func() {}
-}
 
 func userStateEnvelope(t *testing.T, userID int, profileID string, payload userStateChangedPayload) evt.Envelope {
 	t.Helper()
@@ -61,43 +25,6 @@ func userStateEnvelope(t *testing.T, userID int, profileID string, payload userS
 		Data:      data,
 		UserID:    userID,
 		ProfileID: profileID,
-	}
-}
-
-func TestPublishWatchedChangeAnnouncesEachItemUpToTheCap(t *testing.T) {
-	events := newFakeUserStateEvents()
-	session := &Session{StreamAppUserID: 3, ProfileID: "profile-1"}
-	ids := make([]string, 0, maxWatchedEventsPerBatch+5)
-	for i := range maxWatchedEventsPerBatch + 5 {
-		ids = append(ids, fmt.Sprintf("episode-%d", i))
-	}
-	ids = append([]string{""}, ids...)
-
-	publishWatchedChange(t.Context(), events, session, ids, true)
-
-	if len(events.published) != maxWatchedEventsPerBatch {
-		t.Fatalf("published %d events, want %d", len(events.published), maxWatchedEventsPerBatch)
-	}
-	first := events.published[0]
-	if first.channel != evt.ChannelUserState || first.event != userStateChangedEvent {
-		t.Fatalf("event %s/%s", first.channel, first.event)
-	}
-	if first.payload.ContentID != "episode-0" || first.payload.Change != userStateChangeWatched ||
-		first.payload.Played == nil || !*first.payload.Played || first.payload.ProfileID != "profile-1" {
-		t.Fatalf("payload %+v", first.payload)
-	}
-	if first.opts.UserID != 3 || first.opts.ProfileID != "profile-1" {
-		t.Fatalf("scope %+v", first.opts)
-	}
-}
-
-func TestPublishWatchedChangeSkipsUnscopedSessions(t *testing.T) {
-	events := newFakeUserStateEvents()
-	publishWatchedChange(t.Context(), events, &Session{StreamAppUserID: 3}, []string{"movie-1"}, false)
-	publishWatchedChange(t.Context(), events, &Session{ProfileID: "profile-1"}, []string{"movie-1"}, false)
-	publishWatchedChange(t.Context(), nil, &Session{StreamAppUserID: 3, ProfileID: "profile-1"}, []string{"movie-1"}, false)
-	if len(events.published) != 0 {
-		t.Fatalf("published %+v", events.published)
 	}
 }
 
@@ -123,11 +50,10 @@ func TestUserDataChangedForTranslatesOnlyTheSessionsOwnChanges(t *testing.T) {
 	}
 
 	for name, env := range map[string]evt.Envelope{
-		"other account":   userStateEnvelope(t, 4, "profile-1", userStateChangedPayload{ProfileID: "profile-1", ContentID: "movie-1", Change: userStateChangeWatched}),
-		"other profile":   userStateEnvelope(t, 3, "profile-2", userStateChangedPayload{ProfileID: "profile-2", ContentID: "movie-1", Change: userStateChangeWatched}),
-		"no content":      userStateEnvelope(t, 3, "profile-1", userStateChangedPayload{ProfileID: "profile-1", Change: "progress"}),
-		"no account":      userStateEnvelope(t, 0, "profile-1", userStateChangedPayload{ProfileID: "profile-1", ContentID: "movie-1", Change: userStateChangeWatched}),
-		"another channel": {Channel: evt.ChannelCatalog, UserID: 3, ProfileID: "profile-1"},
+		"other account": userStateEnvelope(t, 4, "profile-1", userStateChangedPayload{ProfileID: "profile-1", ContentID: "movie-1", Change: userStateChangeWatched}),
+		"other profile": userStateEnvelope(t, 3, "profile-2", userStateChangedPayload{ProfileID: "profile-2", ContentID: "movie-1", Change: userStateChangeWatched}),
+		"no content":    userStateEnvelope(t, 3, "profile-1", userStateChangedPayload{ProfileID: "profile-1", Change: "progress"}),
+		"no account":    userStateEnvelope(t, 0, "profile-1", userStateChangedPayload{ProfileID: "profile-1", ContentID: "movie-1", Change: userStateChangeWatched}),
 	} {
 		if msg, ok := userDataChangedFor(env, session, codec); ok {
 			t.Errorf("%s: forwarded %+v", name, msg)
@@ -135,49 +61,39 @@ func TestUserDataChangedForTranslatesOnlyTheSessionsOwnChanges(t *testing.T) {
 	}
 }
 
-func TestSocketForwardsUserDataChangedForTheSession(t *testing.T) {
-	sessions := NewSessionStore(time.Hour, nil)
-	session := Session{Token: "token-1", StreamAppUserID: 3, ProfileID: "profile-1", PseudoUserID: uuid.New()}
-	if err := sessions.Put(session); err != nil {
-		t.Fatal(err)
-	}
-	events := newFakeUserStateEvents()
-	codec := NewResourceIDCodec()
-	server := httptest.NewServer(NewSocketHandlerWithUserData(sessions, nil, events, codec))
-	defer server.Close()
-
-	header := http.Header{"X-Emby-Token": []string{"token-1"}}
-	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), header)
-	if response != nil {
-		defer func() { _ = response.Body.Close() }()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var msg wsMessage
-	if err := conn.ReadJSON(&msg); err != nil || msg.MessageType != "ForceKeepAlive" {
-		t.Fatalf("initial message %+v err=%v", msg, err)
-	}
-
-	played := true
-	// Another profile's change must not reach this socket; the session's own does.
-	events.envelopes <- userStateEnvelope(t, 3, "profile-2", userStateChangedPayload{ProfileID: "profile-2", ContentID: "movie-2", Change: userStateChangeWatched, Played: &played})
-	events.envelopes <- userStateEnvelope(t, 3, "profile-1", userStateChangedPayload{ProfileID: "profile-1", ContentID: "movie-1", Change: userStateChangeWatched, Played: &played})
-
-	if err := conn.ReadJSON(&msg); err != nil {
-		t.Fatal(err)
-	}
-	if msg.MessageType != wsUserDataChanged {
-		t.Fatalf("message %+v", msg)
-	}
-	var data userDataChangedMessage
-	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		t.Fatal(err)
-	}
-	if data.UserID != compatUserID(session.PseudoUserID) || len(data.UserDataList) != 1 ||
-		data.UserDataList[0].ItemID != codec.EncodeStringID(EncodedIDItem, "movie-1") {
-		t.Fatalf("data %+v", data)
+// Home skips a reload when the viewer's marker still matches, so a change made
+// through a Jellyfin client has to replace it. A running play's position report
+// must not, or every open Home would reload every few seconds.
+func TestCompatChangesReplaceTheHomeMarker(t *testing.T) {
+	hub := evt.NewHub("node", nil)
+	session := &Session{Token: "token-1", StreamAppUserID: 1, ProfileID: "profile-1"}
+	users := &directUserDataService{storeProvider: compatTestUserStoreProvider{store: newJellycompatUserStore(t)}, events: hub}
+	play, _, item, source := newReportLivenessHandler("upstream-1", true)
+	play.events = hub
+	report := `{"PlaySessionId":"play-1","ItemId":"` + item + `","MediaSourceId":"` + source + `","PositionTicks":600000000}`
+	for _, tc := range []struct {
+		name    string
+		change  func() error
+		changes bool
+	}{
+		{"position report", func() error { postProgressReport(play, report); return nil }, false},
+		{"favorite", func() error { return users.AddFavorite(t.Context(), session, "movie-1") }, true},
+		{"favorite removed", func() error { return users.RemoveFavorite(t.Context(), session, "movie-1") }, true},
+		{"stop", func() error {
+			r := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Stopped", strings.NewReader(report))
+			play.HandleSessionPlayingStopped(httptest.NewRecorder(), r.WithContext(context.WithValue(r.Context(), compatSessionKey, session)))
+			return nil
+		}, true},
+	} {
+		before, sibling := hub.UserStateMarker(1, "profile-1"), hub.UserStateMarker(1, "profile-2")
+		if err := tc.change(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if changed := hub.UserStateMarker(1, "profile-1") != before; changed != tc.changes {
+			t.Errorf("%s: marker changed = %v, want %v", tc.name, changed, tc.changes)
+		}
+		if hub.UserStateMarker(1, "profile-2") != sibling {
+			t.Errorf("%s: another profile's marker changed", tc.name)
+		}
 	}
 }
