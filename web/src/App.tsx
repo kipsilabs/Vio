@@ -163,13 +163,9 @@ const AdminInsights = lazy(() => import("@/pages/admin-insights/AdminInsights"))
 const AdminTvChannels = lazy(() => import("@/pages/admin-tv/AdminTvChannels"));
 const AdminTvChannelEditor = lazy(() => import("@/pages/admin-tv/AdminTvChannelEditor"));
 const AdminTvCollections = lazy(() => import("@/pages/admin-tv/AdminTvCollections"));
-const AdminTvCollectionDetail = lazy(
-  () => import("@/pages/admin-tv/AdminTvCollectionDetail"),
-);
+const AdminTvCollectionDetail = lazy(() => import("@/pages/admin-tv/AdminTvCollectionDetail"));
 const AdminTvSources = lazy(() => import("@/pages/admin-tv/live/AdminTvSources"));
-const AdminTvSourceDetail = lazy(
-  () => import("@/pages/admin-tv/live/AdminTvSourceDetail"),
-);
+const AdminTvSourceDetail = lazy(() => import("@/pages/admin-tv/live/AdminTvSourceDetail"));
 const AdminTvGuideSourceDetail = lazy(
   () => import("@/pages/admin-tv/live/AdminTvGuideSourceDetail"),
 );
