@@ -128,8 +128,16 @@ func localInputRestrictions(hasProtocol bool) []string {
 	return []string{protocolWhitelistOption, "file", formatWhitelistOption, mediacontainer.FormatWhitelist()}
 }
 
+// IsRemoteURL reports whether input is an HTTP(S) media URL. The fork's
+// virtual playback relay hands FFmpeg and FFprobe loopback HTTP URLs
+// (http://127.0.0.1:<port>/source/...), which are not local files and must
+// keep the HTTP protocol allowed rather than being restricted to file.
+func IsRemoteURL(input string) bool {
+	return strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://")
+}
+
 func isNonLocalMediaInput(input string) bool {
-	return input == "" || input == "-" || strings.HasPrefix(input, "pipe:") || IsRelayed(input)
+	return input == "" || input == "-" || strings.HasPrefix(input, "pipe:") || IsRelayed(input) || IsRemoteURL(input)
 }
 
 func ffprobeOptionTakesValue(arg string) bool {

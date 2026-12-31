@@ -235,6 +235,19 @@ else
   reject "live TV wiring or web routes missing:${missing_tv}"
 fi
 
+# 12. The local media guard must leave virtual relay HTTP(S) inputs on the
+# HTTP protocol. Upstream #6111 restricts local file inputs with
+# -protocol_whitelist file; applying that to the fork's loopback relay URL
+# breaks every remuxed or transcoded virtual stream.
+if grep -q 'func IsRemoteURL' internal/fspath/media_guard.go \
+  && grep -q 'IsRemoteURL(input)' internal/fspath/media_guard.go \
+  && grep -q 'fspath.IsRemoteURL(filePath)' internal/scanner/probe.go \
+  && grep -q 'fspath.IsRemoteURL(path)' internal/scanner/probe_fastpath.go; then
+  pass "relay HTTP inputs exempt from local file-protocol guard"
+else
+  reject "virtual relay media guard missing: fspath.IsRemoteURL not applied in media_guard.go / scanner probe paths"
+fi
+
 # The merge driver itself is per-clone setup (see `make install-hooks`), not
 # committed content: fresh CI checkouts never have it. Report, don't fail —
 # verification must stay read-only and green on a clean clone.
