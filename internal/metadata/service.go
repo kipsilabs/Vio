@@ -503,6 +503,8 @@ type MetadataService struct {
 	localSidecars           localSidecarStore
 	dbPool                  *pgxpool.Pool
 	orderWriteSlots         chan struct{} // see lockEpisodeOrderWrites; nil without a bound
+	providerRPCSemOnce      sync.Once
+	providerRPCSem          chan struct{}
 	recsStaler              RecommendationStaler
 
 	dedupLocks      keyedDedupLocks
@@ -12514,4 +12516,65 @@ func suppressTitleYearFallbackForTrustedIDs(query SearchQuery) SearchQuery {
 		}
 	}
 	return query
+}
+
+// maxConcurrentEpisodeFetches bounds in-flight GetEpisodes calls per series,
+// and maxConcurrentProviderRPCs bounds parallel fan-out RPCs across the
+// MetadataService so bulk workers do not burst provider rate limits.
+const (
+	maxConcurrentEpisodeFetches = 8
+	maxConcurrentProviderRPCs   = 32
+)
+
+func (s *MetadataService) providerRPCLimiter() chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.providerRPCSemOnce.Do(func() {
+		s.providerRPCSem = make(chan struct{}, maxConcurrentProviderRPCs)
+	})
+	return s.providerRPCSem
+}
+
+func acquireProviderRPCSlot(ctx context.Context, sem chan struct{}) (func(), error) {
+	if sem == nil {
+		return func() {}, nil
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// runIndexed calls call(i) for every i in [0, n), at most limit at a time.
+func runIndexed(n, limit int, call func(i int)) {
+	if n <= 1 || limit <= 1 {
+		for i := range n {
+			call(i)
+		}
+		return
+	}
+	panics := make([]any, n)
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := range n {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() {
+				panics[i] = recover()
+				<-sem
+				wg.Done()
+			}()
+			call(i)
+		}()
+	}
+	wg.Wait()
+	for _, p := range panics {
+		if p != nil {
+			panic(p)
+		}
+	}
 }
