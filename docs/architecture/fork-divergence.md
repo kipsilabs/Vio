@@ -419,3 +419,10 @@ deferrals). Git history preserves the earlier text.
 - Earlier: full upstream merge (#908) plus follow-on syncs (#911–#924)
   reaching 0-behind on ancestry; playback fixes, French audio/subtitle
   prioritization, Vio branding defaults, artwork-repair directory match.
+
+## 2026-12-31 upstream merge e97518e285
+
+- Merged upstream `Silo-Server/silo-server` main `e97518e285` into `edge` with a real merge commit, bringing edge ancestry to parity with upstream while keeping the fork's virtual-library, virtual-playback and traditional playback shape.
+- Kept the fork's nine-step setup wizard with Requests and Streaming steps (`SetupWizard.tsx`, `setup-wizard/`, `setup-wizard.css`) instead of upstream #7220's six-screen setup; upstream's `pages/setup/` screens and `/setup/ready` route are not carried until the fork onboarding steps are ported into that flow.
+- Kept the fork playback engine, V3 candidate planner, copy/keyframe planning, protocol types, transcoders and Jellyfin virtual-playback router wiring (`internal/playback/*`, `internal/api/handlers/playback*.go`, `internal/jellycompat/{router,handlers_playback}.go`, `internal/api/router.go`, `cmd/silo/main.go`). Upstream playback commits that require re-derivation on this engine — including the paused-session end sweep (#7501), macOS HEVC frame-drop fix (#7504), HDR-to-SDR quality/speed work (#7505), live-channel first-part start (#7205), and the TV channel save/replace slice (#7485) — stay named E4/E8 slices and are not silently dropped.
+- Kept fork-absent scanner/book metadata and surrounding slices absent where upstream changed them (`internal/scanner/book_home.go`, snapshot/walk tests, `internal/transcode node` live code, split db-contract lists); their owning E7/E5 slices remain tracked. Kept the fork web tree, database schema/migrations, generated OpenAPI, fixtures and web schema/locales from edge for this merge; porting the upstream web client-perf window and new database migrations remains a named follow-up slice, not a silent drop.
