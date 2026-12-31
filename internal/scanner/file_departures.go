@@ -18,8 +18,10 @@ import (
 	"github.com/Silo-Server/silo-server/internal/naming"
 )
 
-// Keep the pending check on the file itself. A relink replaces the old path,
-// so neither a retry nor a removal event can recover it from the old name.
+// errScanIdentityChanged reports a scanStateFile whose identity changed
+// between the read and the guarded repair write.
+var errScanIdentityChanged = errors.New("scan file identity changed")
+
 func providerCheckPending(file *scanStateFile) bool {
 	return file != nil && bytes.Contains(file.IdentityJSON, []byte(`"pending_provider_check":`))
 }
@@ -134,84 +136,6 @@ func (s *Scanner) finishDepartures(ctx context.Context, folder *models.MediaFold
 
 // Only a departure needs an owner. The provider check reads the current
 // group under lock, but a different scan may have left another group.
-func withProviderCheck(group fileGroupAssignment, departure *scanStateFile, scanID string) (fileGroupAssignment, error) {
-	var evidence map[string]json.RawMessage
-	if err := json.Unmarshal(group.EvidenceJSON, &evidence); err != nil {
-		return group, err
-	}
-	if evidence == nil {
-		return group, errors.New("missing file identity evidence")
-	}
-	evidence["pending_provider_check"] = json.RawMessage("true")
-	if departure != nil {
-		evidence["pending_departure"], _ = json.Marshal(pendingDeparture{
-			ScanID: scanID, Version: departure.GroupKeyVersion, Key: departure.ContentGroupKey, Root: departure.ObservedRootPath,
-		})
-	}
-	data, err := json.Marshal(evidence)
-	if err != nil {
-		return group, err
-	}
-	group.EvidenceJSON = data
-	return group, nil
-}
-
-// seedFileSnapshots records a newly discovered group for matching.
-// One file cannot describe its siblings, so only a directory scan may replace
-// existing file counts and usable samples. A conflict can invalidate a primary group.
-func seedFileSnapshots(ctx context.Context, pool *pgxpool.Pool, folder *models.MediaFolder, groups groupInferenceResult, previous *scanStateFile, scanID string, recheck bool) error {
-	if len(groups.ScannedGroups) == 0 {
-		return nil
-	}
-	folderID := folder.ID
-	batch := &pgx.Batch{}
-
-	// One file has one group. Keep the group lock across the provider check
-	// and the write so competing file scans agree on the stored tags.
-	g := &groups.ScannedGroups[0]
-	if previous != nil && (previous.GroupKeyVersion != g.GroupKeyVersion || previous.ContentGroupKey != g.ContentGroupKey) {
-		recheck = true
-		if err := reconcileDepartedSnapshot(ctx, pool, folder, previous); err != nil {
-			return err
-		}
-	}
-	batch.Queue(snapshotFolderLockSQL(scannedGroupSnapshot.name), snapshotFolderLockArg(folderID))
-	if recheck {
-		// Lock the changed row before reading provider evidence. A rollback
-		// leaves its pending check in place for the next attempt.
-		batch.Queue(`UPDATE media_files SET identity_json = identity_json - 'pending_provider_check' - 'pending_departure'
-			WHERE media_folder_id = $1 AND file_path = $2 AND group_key_version = $3 AND content_group_key = $4
-				AND identity_json ? 'pending_provider_check'
-				AND (NOT (identity_json ? 'pending_departure') OR identity_json->'pending_departure'->>'scan_id' = $5)`, folderID, g.SampleFilePath, g.GroupKeyVersion, g.ContentGroupKey, scanID)
-	}
-	write := func(batch *pgx.Batch) {
-		batch.Queue(scannedGroupSnapshot.fileSQL, scannedGroupSnapshot.upsertArgs(folderID, groups.ScannedGroups, nil)...)
-		observedLocationSnapshot.queueFileSnapshot(batch, folderID, groups.Locations)
-		groupLocationSnapshot.queueFileSnapshot(batch, folderID, groups.GroupLocations)
-		queueSnapshotRepair(batch, folderID, *g, previous, false)
-	}
-	if g.State != groupStateResolved {
-		write(batch)
-		return sendSnapshotBatch(ctx, pool, batch)
-	}
-
-	// A relink moves the row before the old path can report a departure.
-	// A tag missing from the new name may have lost its only source.
-	// The upsert applies an incoming correction to the whole group, so the
-	// first one must also read the sibling that supplies the other fields.
-	queueProviderCheck(batch, folder, g, recheck || g.OverrideSource == overrideSourceManual)
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		updates := &pgx.Batch{}
-		write(updates)
-		return tx.SendBatch(ctx, updates).Close()
-	})
-}
-
-// Removing a version can be the last event of a replacement. Recheck
-// the surviving tags before the missing row is swept, including on retry.
 func reconcileDepartedSnapshot(ctx context.Context, pool *pgxpool.Pool, folder *models.MediaFolder, file *scanStateFile) error {
 	return recheckGroupSnapshot(ctx, pool, folder, file, nil)
 }
@@ -318,150 +242,6 @@ const disputedGroupIDsSQL = `SELECT COALESCE(g.tmdb_id, ''), COALESCE(g.imdb_id,
 
 // A file correction outranks the sample only for the field it sets.
 // Prefer the sample on ties, then path order for a stable fallback.
-type snapshotFieldSource struct {
-	file string
-	rank int
-}
-
-func (s *snapshotFieldSource) prefer(file string, forced, sample, departure bool) bool {
-	rank := 0
-	if forced {
-		rank += 2
-	}
-	if sample {
-		rank++
-	}
-	// Without a stored sample, keep the incoming file unless it left.
-	if rank == 0 && !departure {
-		return false
-	}
-	if s.file != "" && (rank < s.rank || (rank == s.rank && file >= s.file)) {
-		return false
-	}
-	s.file, s.rank = file, rank
-	return true
-}
-
-func reconcileGroupIDs(rows pgx.Rows, group *models.ScannedMediaGroup, libraryPaths []string) error {
-	var tmdb, imdb, tvdb providerSupport
-	var override models.MediaGroupOverride
-	var titleSource, yearSource, typeSource snapshotFieldSource
-	departure := group.SampleFilePath == ""
-	for rows.Next() {
-		var stored, forced naming.FolderIDHints
-		var file, root, title, kind, confidence string
-		var year int
-		var manual, sample, forcedTitle, forcedYear, forcedType bool
-		if err := rows.Scan(&stored.TmdbID, &stored.ImdbID, &stored.TvdbID, &file, &root, &manual, &sample,
-			&title, &year, &kind, &confidence, &forcedTitle, &forcedYear, &forcedType,
-			&forced.TmdbID, &forced.ImdbID, &forced.TvdbID,
-			&override.ContentGroupKey, &override.ForcedType, &override.ForcedTitle, &override.ForcedYear,
-			&override.ForcedTmdbID, &override.ForcedImdbID, &override.ForcedTvdbID); err != nil {
-			return err
-		}
-		if file == "" {
-			group.TmdbID, group.ImdbID, group.TvdbID = stored.TmdbID, stored.ImdbID, stored.TvdbID
-			continue
-		}
-		if manual {
-			group.OverrideSource = overrideSourceManual
-		}
-		if titleSource.prefer(file, forcedTitle, sample, departure) {
-			group.BaseTitle = title
-		}
-		if yearSource.prefer(file, forcedYear, sample, departure) {
-			group.BaseYear = year
-		}
-		if typeSource.prefer(file, forcedType, sample, departure) {
-			group.InferredType, group.TypeConfidence = kind, confidence
-		}
-		// A configured library directory is never an identity anchor.
-		for _, path := range libraryPaths {
-			if root == filepath.Clean(path) {
-				root = ""
-				break
-			}
-		}
-		ids := naming.GroupProviderIDs(file, root, "")
-		if manual {
-			ids = naming.CorrectedProviderIDs(kind, ids, forced)
-		}
-		group.TmdbID = tmdb.observe(stored.TmdbID, ids.TmdbID, forced.TmdbID)
-		group.ImdbID = imdb.observe(stored.ImdbID, ids.ImdbID, forced.ImdbID)
-		group.TvdbID = tvdb.observe(stored.TvdbID, ids.TvdbID, forced.TvdbID)
-	}
-	// As in a directory scan, a group correction replaces only the fields it sets.
-	if override.ContentGroupKey != "" {
-		*group = applyGroupOverrideToSnapshot(*group, override)
-	}
-	return rows.Err()
-}
-
-// Keep a supported tag. If its source left, only adopt a replacement
-// when the remaining versions that name this provider agree.
-type providerSupport struct {
-	id       string
-	conflict bool
-	forced   bool
-}
-
-func (s *providerSupport) observe(stored, id, forced string) string {
-	if forced = strings.TrimSpace(forced); forced != "" {
-		if !s.forced {
-			*s = providerSupport{forced: true}
-		}
-		id = forced
-	} else if s.forced {
-		id = ""
-	}
-	switch {
-	case id == "":
-	case id == stored:
-		s.id, s.conflict = stored, false
-	case s.id == "":
-		s.id = id
-	case s.id != stored && s.id != id:
-		s.conflict = true
-	}
-	if s.conflict {
-		return ""
-	}
-	return s.id
-}
-
-// A sibling correction can commit after another scan split this location.
-// Use the files now on record, never the incomplete directory tally. Run it
-// after the missing pass, so a version deleted from disk no longer counts.
-func repairConflictedLocations(ctx context.Context, pool *pgxpool.Pool, folderID int, locations map[string]bool) error {
-	if len(locations) == 0 {
-		return nil
-	}
-	batch := &pgx.Batch{}
-	for _, table := range []string{scannedGroupSnapshot.name, observedLocationSnapshot.name, groupLocationSnapshot.name} {
-		batch.Queue(snapshotFolderLockSQL(table), snapshotFolderLockArg(folderID))
-	}
-	for root := range locations {
-		queueSnapshotRepair(batch, folderID, models.ScannedMediaGroup{SampleObservedRootPath: root}, nil, true)
-	}
-	return sendSnapshotBatch(ctx, pool, batch)
-}
-
-// repairLeftLocation counts a location again after a row moved out of it
-// without changing group, which records no departure to repair it.
-func repairLeftLocation(ctx context.Context, pool *pgxpool.Pool, folderID int, root string) error {
-	batch := &pgx.Batch{}
-	for _, table := range []string{scannedGroupSnapshot.name, observedLocationSnapshot.name, groupLocationSnapshot.name} {
-		batch.Queue(snapshotFolderLockSQL(table), snapshotFolderLockArg(folderID))
-	}
-	queueSnapshotRepair(batch, folderID, models.ScannedMediaGroup{SampleObservedRootPath: root}, nil, false)
-	return sendSnapshotBatch(ctx, pool, batch)
-}
-
-// queueSnapshotRepair repairs the location at current's sample root, the
-// groups current and previous name, the group whose sample is current's
-// sample file, and groups that link the root but sample elsewhere.
-// allGroups also rechecks every group that samples or links the root, which
-// a directory scan's conflict needs because it names no group.
 func queueSnapshotRepair(batch *pgx.Batch, folderID int, current models.ScannedMediaGroup, previous *scanStateFile, allGroups bool) {
 	var previousVersion int
 	var previousKey string
@@ -472,6 +252,7 @@ func queueSnapshotRepair(batch *pgx.Batch, folderID int, current models.ScannedM
 		allGroups, current.GroupKeyVersion, current.ContentGroupKey)
 }
 
+// The roots API advertises each group's sample as its override path. Check
 // The roots API advertises each group's sample as its override path. Check
 // the scanned root and retained samples against the same view of media_files.
 // Another scan may have committed file changes without updating locations.
@@ -680,3 +461,118 @@ WHERE g.media_folder_id = $1 AND g.group_key_version = c.group_key_version
 	AND g.content_group_key = c.content_group_key
 	AND (NOT c.present OR c.groups = 1)
 	AND (g.sample_file_path, g.sample_observed_root_path) <> (c.file_path, c.observed_root_path)`
+
+type snapshotFieldSource struct {
+	file string
+	rank int
+}
+
+func (s *snapshotFieldSource) prefer(file string, forced, sample, departure bool) bool {
+	rank := 0
+	if forced {
+		rank += 2
+	}
+	if sample {
+		rank++
+	}
+	// Without a stored sample, keep the incoming file unless it left.
+	if rank == 0 && !departure {
+		return false
+	}
+	if s.file != "" && (rank < s.rank || (rank == s.rank && file >= s.file)) {
+		return false
+	}
+	s.file, s.rank = file, rank
+	return true
+}
+
+func reconcileGroupIDs(rows pgx.Rows, group *models.ScannedMediaGroup, libraryPaths []string) error {
+	var tmdb, imdb, tvdb providerSupport
+	var override models.MediaGroupOverride
+	var titleSource, yearSource, typeSource snapshotFieldSource
+	departure := group.SampleFilePath == ""
+	for rows.Next() {
+		var stored, forced naming.FolderIDHints
+		var file, root, title, kind, confidence string
+		var year int
+		var manual, sample, forcedTitle, forcedYear, forcedType bool
+		if err := rows.Scan(&stored.TmdbID, &stored.ImdbID, &stored.TvdbID, &file, &root, &manual, &sample,
+			&title, &year, &kind, &confidence, &forcedTitle, &forcedYear, &forcedType,
+			&forced.TmdbID, &forced.ImdbID, &forced.TvdbID,
+			&override.ContentGroupKey, &override.ForcedType, &override.ForcedTitle, &override.ForcedYear,
+			&override.ForcedTmdbID, &override.ForcedImdbID, &override.ForcedTvdbID); err != nil {
+			return err
+		}
+		if file == "" {
+			group.TmdbID, group.ImdbID, group.TvdbID = stored.TmdbID, stored.ImdbID, stored.TvdbID
+			continue
+		}
+		if manual {
+			group.OverrideSource = overrideSourceManual
+		}
+		if titleSource.prefer(file, forcedTitle, sample, departure) {
+			group.BaseTitle = title
+		}
+		if yearSource.prefer(file, forcedYear, sample, departure) {
+			group.BaseYear = year
+		}
+		if typeSource.prefer(file, forcedType, sample, departure) {
+			group.InferredType, group.TypeConfidence = kind, confidence
+		}
+		// A configured library directory is never an identity anchor.
+		for _, path := range libraryPaths {
+			if root == filepath.Clean(path) {
+				root = ""
+				break
+			}
+		}
+		ids := naming.GroupProviderIDs(file, root, "")
+		if manual {
+			ids = naming.CorrectedProviderIDs(kind, ids, forced)
+		}
+		group.TmdbID = tmdb.observe(stored.TmdbID, ids.TmdbID, forced.TmdbID)
+		group.ImdbID = imdb.observe(stored.ImdbID, ids.ImdbID, forced.ImdbID)
+		group.TvdbID = tvdb.observe(stored.TvdbID, ids.TvdbID, forced.TvdbID)
+	}
+	// As in a directory scan, a group correction replaces only the fields it sets.
+	if override.ContentGroupKey != "" {
+		*group = applyGroupOverrideToSnapshot(*group, override)
+	}
+	return rows.Err()
+}
+
+// Keep a supported tag. If its source left, only adopt a replacement
+// when the remaining versions that name this provider agree.
+type providerSupport struct {
+	id       string
+	conflict bool
+	forced   bool
+}
+
+func (s *providerSupport) observe(stored, id, forced string) string {
+	if forced = strings.TrimSpace(forced); forced != "" {
+		if !s.forced {
+			*s = providerSupport{forced: true}
+		}
+		id = forced
+	} else if s.forced {
+		id = ""
+	}
+	switch {
+	case id == "":
+	case id == stored:
+		s.id, s.conflict = stored, false
+	case s.id == "":
+		s.id = id
+	case s.id != stored && s.id != id:
+		s.conflict = true
+	}
+	if s.conflict {
+		return ""
+	}
+	return s.id
+}
+
+// A sibling correction can commit after another scan split this location.
+// Use the files now on record, never the incomplete directory tally. Run it
+// after the missing pass, so a version deleted from disk no longer counts.

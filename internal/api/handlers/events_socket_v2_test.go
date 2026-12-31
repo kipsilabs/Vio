@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-
 	"github.com/Silo-Server/silo-server/internal/access"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/cache"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/gorilla/websocket"
 )
 
 // socketValidity is what the fixture validator answers: nil until a test
@@ -29,7 +28,7 @@ func (v *socketValidity) fail(err error) { v.err.Store(&err) }
 
 func socketTestHandler() (*EventsSocketV2, *socketValidity) {
 	validity := new(socketValidity)
-	h := &EventsSocketV2{Events: NewEventsHandler(evt.NewHub("socket-fixture", nil), nil, nil, nil, nil, nil), Tickets: evt.NewSocketTicketStore(nil, evt.SocketAudienceEvents), checkInterval: time.Millisecond * 10}
+	h := &EventsSocketV2{Events: NewEventsHandler(evt.NewHub("socket-fixture", nil), nil, nil, nil, nil, nil, nil), Tickets: evt.NewSocketTicketStore(nil, evt.SocketAudienceEvents), checkInterval: time.Millisecond * 10}
 	h.Validate = func(ctx context.Context, proof evt.SocketIdentity) (context.Context, *auth.Claims, error) {
 		if err := validity.err.Load(); err != nil {
 			return ctx, nil, *err
@@ -50,11 +49,19 @@ func TestEventsSocketV2ProofOriginProtocolAndReplay(t *testing.T) {
 	h, _ := socketTestHandler()
 	server := httptest.NewServer(h)
 	defer server.Close()
+	h.PublicOrigin = server.URL
 	ticket := socketTestTicket(t, h, time.Now().Add(time.Minute))
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "?channels=user_state"
 	dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
-	// The ticket authorizes; a page on any origin may present it.
-	conn, resp, err := dialer.DialContext(t.Context(), endpoint, http.Header{"Origin": []string{"http://tv-app.example.test"}})
+	conn, resp, err := dialer.DialContext(t.Context(), endpoint, http.Header{"Origin": []string{"https://other.example.test"}})
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err == nil || resp.StatusCode != 403 {
+		t.Fatal("foreign origin accepted")
+	}
+	_ = resp.Body.Close()
+	conn, resp, err = dialer.DialContext(t.Context(), endpoint, http.Header{"Origin": []string{server.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,32 +86,17 @@ func TestEventsSocketV2ProofOriginProtocolAndReplay(t *testing.T) {
 	}
 	_ = replay.Body.Close()
 }
-
-// Every way the server ends an open events socket sends a close frame whose
-// code and reason tell the client what to do next; an access change also
-// sends the access_changed frame first.
-func TestEventsSocketV2ClosesWithCodeForCause(t *testing.T) {
-	for name, tc := range map[string]struct {
-		cause      error
-		lifetime   time.Duration
-		wantCode   int
-		wantReason string
-	}{
-		"access changed":     {cause: errSocketAccessChanged, wantCode: SocketCloseAccessChanged, wantReason: "access_changed"},
-		"credential invalid": {cause: errSocketCredentialInvalid, wantCode: SocketCloseCredentialInvalid, wantReason: "credential_invalid"},
-		"plain refusal":      {cause: evt.ErrSocketTicket, wantCode: SocketCloseCredentialInvalid, wantReason: "credential_invalid"},
-		"check failed":       {cause: socketAuthorityUnavailable(context.DeadlineExceeded), wantCode: SocketCloseAuthorityUnavailable, wantReason: "authority_unavailable"},
-		"lifetime ended":     {lifetime: 150 * time.Millisecond, wantCode: SocketCloseLifetimeEnded, wantReason: "lifetime_ended"},
-	} {
-		t.Run(name, func(t *testing.T) {
+func TestEventsSocketV2ClosesOnAuthorityLoss(t *testing.T) {
+	for _, expiry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "revoked", true: "expired"}[expiry], func(t *testing.T) {
 			h, validity := socketTestHandler()
 			server := httptest.NewServer(h)
 			defer server.Close()
-			lifetime := tc.lifetime
-			if lifetime == 0 {
-				lifetime = time.Minute
+			until := time.Now().Add(time.Minute)
+			if expiry {
+				until = time.Now().Add(150 * time.Millisecond)
 			}
-			ticket := socketTestTicket(t, h, time.Now().Add(lifetime))
+			ticket := socketTestTicket(t, h, until)
 			dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
 			conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=user_state", nil)
 			if err != nil {
@@ -115,21 +107,21 @@ func TestEventsSocketV2ClosesWithCodeForCause(t *testing.T) {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				t.Fatal("connection did not become live", err)
 			}
-			if tc.cause != nil {
-				validity.fail(tc.cause)
+			if !expiry {
+				validity.fail(evt.ErrSocketTicket)
 			}
-			frames, err := readUntilClosed(t, conn)
-
-			var closeErr *websocket.CloseError
-			if !errors.As(err, &closeErr) || closeErr.Code != tc.wantCode || closeErr.Text != tc.wantReason {
-				t.Fatalf("close = %v, want %d %q", err, tc.wantCode, tc.wantReason)
-			}
-			signaled := slices.Contains(frames, `{"type":"access_changed"}`)
-			if wantSignal := tc.wantCode == SocketCloseAccessChanged; signaled != wantSignal {
-				t.Fatalf("frames %q: access_changed frame = %v, want %v", frames, signaled, wantSignal)
-			}
-			if signaled && frames[len(frames)-1] != `{"type":"access_changed"}` {
-				t.Fatalf("frames %q: access_changed must be the last frame before the close", frames)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			for {
+				_, _, err := conn.ReadMessage()
+				if err != nil {
+					if !websocket.IsUnexpectedCloseError(err, websocket.CloseAbnormalClosure) && websocket.IsCloseError(err, websocket.CloseAbnormalClosure) {
+						return
+					}
+					if strings.Contains(err.Error(), "timeout") {
+						t.Fatal("authority loss did not close socket")
+					}
+					return
+				}
 			}
 		})
 	}
@@ -154,18 +146,9 @@ func (s *socketSessionFixture) ActiveSession(context.Context, string, int) (auth
 	return auth.SessionAuthority{Role: s.account.user.Role, Purpose: models.SessionPurposeAccount}, true, nil
 }
 
-// socketUserFixture is one account; err, when set, is the read's failure.
-type socketUserFixture struct {
-	user models.User
-	err  error
-}
+type socketUserFixture struct{ user models.User }
 
-func (s *socketUserFixture) GetByID(context.Context, int) (*models.User, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	return &s.user, nil
-}
+func (s *socketUserFixture) GetByID(context.Context, int) (*models.User, error) { return &s.user, nil }
 
 type socketViewerFixture struct {
 	scope access.Scope
@@ -182,7 +165,7 @@ func TestEventsSocketV2ValidatesCurrentSessionAccountAndProfile(t *testing.T) {
 	sessions := &socketSessionFixture{valid: true, account: users}
 	viewer := &socketViewerFixture{scope: access.Scope{UserID: 7, ProfileID: "secondary", ProfileVerified: true, PolicyRevision: 1}}
 	primaryFlag := false
-	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, apimw.NewActingAdminDecider(func(context.Context, int, string) (bool, bool, error) { return primaryFlag, true, nil }, nil), nil)
+	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, apimw.NewActingAdminDecider(func(context.Context, int, string) (bool, bool, error) { return primaryFlag, true, nil }, nil), nil, "")
 	proof := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", ProfileID: "secondary", AccessExpiresAt: time.Now().Add(time.Minute)}
 	ticket, err := h.Mint(t.Context(), proof)
 	if err != nil {
@@ -245,8 +228,8 @@ func TestEventsSocketV2ValidatesCurrentSessionAccountAndProfile(t *testing.T) {
 		t.Fatalf("degraded preferences: error = %v, want the check skipped", err)
 	}
 	// Nor does a ticket carry a fingerprint of fallback preferences.
-	if _, err := h.Mint(t.Context(), evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", ProfileID: "secondary", AccessExpiresAt: time.Now().Add(time.Minute)}); !errors.Is(err, evt.ErrSocketAuthorityUnavailable) {
-		t.Fatalf("mint with degraded preferences: error = %v, want refused as retryable", err)
+	if _, err := h.Mint(t.Context(), evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", ProfileID: "secondary", AccessExpiresAt: time.Now().Add(time.Minute)}); !errors.Is(err, evt.ErrSocketTicket) {
+		t.Fatalf("mint with degraded preferences: error = %v, want refused", err)
 	}
 }
 
@@ -270,6 +253,81 @@ func readUntilClosed(t *testing.T, conn *websocket.Conn) ([]string, error) {
 	}
 }
 
+func TestEventsSocketV2SignalsAccessChangeBeforeClosing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err        error
+		wantSignal bool
+	}{
+		"access changed":  {err: errSocketAccessChanged, wantSignal: true},
+		"session revoked": {err: evt.ErrSocketTicket},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, validity := socketTestHandler()
+			server := httptest.NewServer(h)
+			defer server.Close()
+			ticket := socketTestTicket(t, h, time.Now().Add(time.Minute))
+			dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
+			conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=user_state", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			defer func() { _ = resp.Body.Close() }()
+			if _, _, err := conn.ReadMessage(); err != nil {
+				t.Fatal("connection did not become live", err)
+			}
+
+			validity.fail(tc.err)
+			frames, err := readUntilClosed(t, conn)
+
+			signaled := slices.Contains(frames, `{"type":"access_changed"}`)
+			var closeErr *websocket.CloseError
+			closedForAccess := errors.As(err, &closeErr) && closeErr.Code == EventsCloseAccessChanged && closeErr.Text == "access_changed"
+			if signaled != tc.wantSignal || closedForAccess != tc.wantSignal {
+				t.Fatalf("frames %q, close %v; want access_changed frame and close code 4001 = %v", frames, err, tc.wantSignal)
+			}
+			if tc.wantSignal && frames[len(frames)-1] != `{"type":"access_changed"}` {
+				t.Fatalf("frames %q: access_changed must be the last frame before the close", frames)
+			}
+		})
+	}
+}
+
+func TestEventsSocketV2MalformedHandshakeDoesNotConsumeProof(t *testing.T) {
+	for _, kind := range []string{"protocol", "key", "version", "body", "query-token"} {
+		t.Run(kind, func(t *testing.T) {
+			h, _ := socketTestHandler()
+			ticket := socketTestTicket(t, h, time.Now().Add(time.Minute))
+			req := httptest.NewRequest(http.MethodGet, "http://example.test/events/ws", nil)
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Sec-WebSocket-Version", "13")
+			req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+			req.Header.Set("Sec-WebSocket-Protocol", EventsSocketProtocol+", "+eventsTicketProtocolPrefix+ticket)
+			switch kind {
+			case "protocol":
+				req.Header.Set("Sec-WebSocket-Protocol", eventsTicketProtocolPrefix+ticket)
+			case "key":
+				req.Header.Set("Sec-WebSocket-Key", "bad")
+			case "version":
+				req.Header.Set("Sec-WebSocket-Version", "12")
+			case "body":
+				req.ContentLength = 1
+			case "query-token":
+				req.URL.RawQuery = "token=forbidden"
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != 400 {
+				t.Fatal("malformed handshake accepted", rec.Code)
+			}
+			if _, err := h.Tickets.Consume(t.Context(), ticket); err != nil {
+				t.Fatal("malformed handshake consumed proof")
+			}
+		})
+	}
+}
+
 // A remote-playback handoff's ticket validates as its bound profile with the
 // account role "user", even on an admin account, and a ticket naming another
 // profile is refused.
@@ -278,7 +336,7 @@ func TestSocketValidatorBindsRemotePlayback(t *testing.T) {
 	users := &socketUserFixture{user: models.User{ID: 7, Role: "admin", Enabled: true}}
 	sessions := &socketSessionFixture{valid: true, account: users, remoteProfile: "kid"}
 	viewer := &socketViewerFixture{scope: access.Scope{UserID: 7, ProfileID: "kid", ProfileVerified: true, PolicyRevision: 1}}
-	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, apimw.NewActingAdminDecider(func(context.Context, int, string) (bool, bool, error) { return true, true, nil }, nil), nil)
+	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, apimw.NewActingAdminDecider(func(context.Context, int, string) (bool, bool, error) { return true, true, nil }, nil), nil, "")
 	identity := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "user", ProfileID: "kid", AccessExpiresAt: time.Now().Add(time.Minute)}
 	_, claims, err := h.Validate(t.Context(), identity)
 	if err != nil || claims.Role != "user" || !claims.IsRemotePlayback() || claims.IsOwnLoginSession() {
@@ -305,7 +363,7 @@ func TestWatchTogetherSocketRefusesRemotePlayback(t *testing.T) {
 	viewer := &socketViewerFixture{scope: access.Scope{UserID: 7, ProfileID: "kid", ProfileVerified: true, PolicyRevision: 1}}
 	primary := func(context.Context, int, string) (bool, bool, error) { return false, true, nil }
 	identity := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "user", ProfileID: "kid", AccessExpiresAt: time.Now().Add(time.Minute)}
-	room := NewWatchTogetherSocketV2(nil, nil, sessions, users, viewer, apimw.NewActingAdminDecider(primary, nil))
+	room := NewWatchTogetherSocketV2(nil, nil, sessions, users, viewer, apimw.NewActingAdminDecider(primary, nil), "")
 	if _, _, err := room.Validate(t.Context(), identity); !errors.Is(err, evt.ErrSocketTicket) {
 		t.Fatalf("handoff room ticket: %v", err)
 	}
@@ -334,7 +392,7 @@ func TestSocketValidatorProfileLessAdminFollowsHouseholdRequirement(t *testing.T
 			}
 			return requiresProfile.Load(), nil
 		})
-	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, decide, nil)
+	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, decide, nil, "")
 	identity := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", AccessExpiresAt: time.Now().Add(time.Minute)}
 	mint := func() evt.SocketIdentity {
 		t.Helper()
@@ -371,23 +429,43 @@ func TestSocketValidatorProfileLessAdminFollowsHouseholdRequirement(t *testing.T
 	}
 
 	householdDown.Store(true)
-	// Refused, but as a check that failed: the credential may still hold.
-	if _, _, err := h.Validate(t.Context(), demoted); !errors.Is(err, evt.ErrSocketAuthorityUnavailable) {
-		t.Fatalf("failed household lookup: %v, want the check refused as unavailable", err)
+	if _, _, err := h.Validate(t.Context(), demoted); !errors.Is(err, evt.ErrSocketTicket) {
+		t.Fatalf("failed household lookup: %v, want the credential refused", err)
+	}
+}
+
+// The acting-admin decision sees the minting request's device, as the HTTP
+// admin gate does, so a policy keyed on the device answers the same on both.
+func TestSocketValidatorPassesDeviceToActingAdmin(t *testing.T) {
+	events, _ := socketTestHandler()
+	users := &socketUserFixture{user: models.User{ID: 7, Role: "admin", Enabled: true}}
+	sessions := &socketSessionFixture{valid: true, account: users}
+	viewer := &socketViewerFixture{scope: access.Scope{UserID: 7, ProfileID: "parent", ProfileVerified: true, PolicyRevision: 1}}
+	var devices []string
+	decide := func(_ context.Context, in apimw.ActingAdminRequest) (bool, error) {
+		devices = append(devices, in.DeviceID)
+		return in.DeviceID != "refused-device", nil
+	}
+	h := NewEventsSocketV2(events.Events, events.Tickets, sessions, users, viewer, decide, nil, "")
+	identity := evt.SocketIdentity{UserID: 7, SessionID: "session", Role: "admin", ProfileID: "parent", DeviceID: "refused-device", AccessExpiresAt: time.Now().Add(time.Minute)}
+	if _, claims, err := h.Validate(t.Context(), identity); err != nil || claims.Role != "user" {
+		t.Fatalf("refused device: %+v, %v", claims, err)
+	}
+	identity.DeviceID = "tv-1"
+	if _, claims, err := h.Validate(t.Context(), identity); err != nil || claims.Role != "admin" {
+		t.Fatalf("allowed device: %+v, %v", claims, err)
+	}
+	if !slices.Equal(devices, []string{"refused-device", "tv-1"}) {
+		t.Fatalf("decider saw devices %v", devices)
 	}
 }
 
 // socketKeyFixture is one API key's current configuration; nil once deleted.
-// err, when set, is the read's failure.
 type socketKeyFixture struct {
 	key atomic.Pointer[models.APIKeyMetadata]
-	err error
 }
 
 func (s *socketKeyFixture) GetMetadataByID(_ context.Context, id int64) (*models.APIKeyMetadata, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
 	key := s.key.Load()
 	if key == nil || key.ID != id {
 		return nil, auth.ErrAPIKeyNotFound
@@ -429,7 +507,7 @@ func newMonitorKeySocket(t *testing.T) *monitorKeySocket {
 		}
 		return f.acting.Load(), nil
 	}
-	f.h = NewEventsSocketV2(events.Events, events.Tickets, f.sessions, f.users, f.viewer, decide, f.keys)
+	f.h = NewEventsSocketV2(events.Events, events.Tickets, f.sessions, f.users, f.viewer, decide, f.keys, "")
 	f.h.checkInterval = 10 * time.Millisecond
 	f.identity = evt.SocketIdentity{UserID: 7, Role: "admin", APIKeyID: 3, AccessExpiresAt: time.Now().Add(evt.APIKeySocketMaxLifetime)}
 	return f
@@ -461,7 +539,7 @@ func TestEventsSocketV2AdmitsMonitorKey(t *testing.T) {
 	if err != nil || claims.Role != "admin" || claims.TokenType != auth.TokenTypeAPIKey || claims.SessionID != "" {
 		t.Fatalf("key claims = %+v, %v", claims, err)
 	}
-	if channels := allowedChannelsForClaims(claims); !slices.Equal(channels, []evt.EventChannel{evt.ChannelCatalog, evt.ChannelSessions, evt.ChannelDownloads, evt.ChannelTVAdmin}) {
+	if channels := allowedChannelsForClaims(claims); !slices.Equal(channels, []evt.EventChannel{evt.ChannelCatalog, evt.ChannelSessions}) {
 		t.Fatalf("monitor key channels = %v", channels)
 	}
 	login := newSocketAuthorityValidator(f.sessions, users, f.viewer, apimw.NewActingAdminDecider(nil, nil))
@@ -481,29 +559,13 @@ func TestEventsSocketV2AdmitsMonitorKey(t *testing.T) {
 	}
 	credentialEnded := func(name string) {
 		t.Helper()
-		if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, errSocketCredentialInvalid) {
+		if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, evt.ErrSocketTicket) || errors.Is(err, errSocketAccessChanged) {
 			t.Fatalf("%s: error = %v, want an ended credential", name, err)
-		}
-	}
-	// A failed read says nothing about the credential: it must not be
-	// reported as revoked.
-	uncheckable := func(name string) {
-		t.Helper()
-		if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, evt.ErrSocketAuthorityUnavailable) || errors.Is(err, evt.ErrSocketTicket) {
-			t.Fatalf("%s: error = %v, want an unavailable check", name, err)
 		}
 	}
 	users.user.Enabled = false
 	credentialEnded("disabled account")
 	users.user.Enabled = true
-	users.err = auth.ErrNotFound
-	credentialEnded("deleted account")
-	users.err = context.DeadlineExceeded
-	uncheckable("account read timed out")
-	users.err = nil
-	keys.err = errors.New("connection refused")
-	uncheckable("key read failed")
-	keys.err = nil
 	users.user.Role = "user"
 	accessChanged("demoted account")
 	users.user.Role = "admin"
@@ -520,104 +582,98 @@ func TestEventsSocketV2AdmitsMonitorKey(t *testing.T) {
 	}
 }
 
-// A user key opens the events socket as the profile it acts as: with the user
-// role even on an admin account, held to the channels of its event scopes, and
-// rechecked against the key, its binding and the profile's viewer scope.
-func TestEventsSocketV2AdmitsUserKey(t *testing.T) {
+// A revoked key closes an open monitoring socket at the next recheck.
+func TestEventsSocketV2ClosesWhenKeyRevoked(t *testing.T) {
 	f := newMonitorKeySocket(t)
 	h, keys := f.h, f.keys
-	f.viewer.scope = access.Scope{UserID: 7, ProfileID: "kid", ProfileVerified: true, PolicyRevision: 1}
-	keys.key.Store(&models.APIKeyMetadata{ID: 3, UserID: 7, ProfileID: "kid", Scopes: []string{auth.ScopeWatchRead}, Revision: 40})
-	identity := evt.SocketIdentity{UserID: 7, Role: "user", APIKeyID: 3, ProfileID: "kid", AccessExpiresAt: time.Now().Add(evt.APIKeySocketMaxLifetime)}
-	mint := func() evt.SocketIdentity {
-		t.Helper()
-		ticket, err := h.Mint(t.Context(), identity)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proof, err := h.Tickets.Consume(t.Context(), ticket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return proof
-	}
-	proof := mint()
-	if proof.AccessFingerprint == "" || proof.APIKeyRevision != 40 || proof.ProfileID != "kid" {
-		t.Fatalf("user key ticket = %+v", proof)
-	}
-	_, claims, err := h.Validate(t.Context(), proof)
-	if err != nil || claims.Role != "user" || claims.TokenType != auth.TokenTypeAPIKey || claims.APIKeyProfileID != "kid" {
-		t.Fatalf("user key claims = %+v, %v", claims, err)
-	}
-	if channels := allowedChannelsForClaims(claims); !slices.Equal(channels, []evt.EventChannel{evt.ChannelUserState}) {
-		t.Fatalf("watch:read key channels = %v", channels)
-	}
-	both := *claims
-	both.APIKeyScopes = []string{auth.ScopeCatalogRead, auth.ScopeWatchRead, auth.ScopeNotifications, auth.ScopeRequests}
-	if channels := allowedChannelsForClaims(&both); !slices.Equal(channels, []evt.EventChannel{evt.ChannelCatalog, evt.ChannelUserState, evt.ChannelNotifications}) {
-		t.Fatalf("user key channels = %v", channels)
-	}
-	accessChanged := func(name string, proof evt.SocketIdentity) {
-		t.Helper()
-		if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, errSocketAccessChanged) {
-			t.Fatalf("%s: error = %v, want an access change", name, err)
-		}
-	}
-	other := proof
-	other.ProfileID = "parent"
-	accessChanged("another profile than the key's", other)
-	f.viewer.scope.PolicyRevision = 2
-	accessChanged("changed viewer scope", proof)
-	f.viewer.scope.PolicyRevision = 1
-	keys.edit(func(k *models.APIKeyMetadata) { k.Scopes = []string{auth.ScopeRequests} })
-	accessChanged("event scope removed", proof)
-	if _, err := h.Mint(t.Context(), identity); err == nil {
-		t.Fatal("key without an event scope minted")
-	}
-	keys.key.Store(nil)
-	if _, _, err := h.Validate(t.Context(), proof); !errors.Is(err, errSocketCredentialInvalid) {
-		t.Fatalf("revoked key: %v", err)
-	}
-}
-
-// The sessions channel is a cue to re-read GET /api/v2/admin/sessions: its
-// subscribe snapshot and sessions.replaced frames carry null, never rows.
-func TestEventsSocketV2SessionsFramesCarryNoRows(t *testing.T) {
-	f := newMonitorKeySocket(t)
-	server := httptest.NewServer(f.h)
+	server := httptest.NewServer(h)
 	defer server.Close()
-	ticket, err := f.h.Mint(t.Context(), f.identity)
+	ticket, err := h.Mint(t.Context(), f.identity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
-	conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=sessions", nil)
+	conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=sessions,jobs", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
 	defer func() { _ = resp.Body.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	read := func(want string) map[string]json.RawMessage {
-		t.Helper()
-		for {
-			var frame map[string]json.RawMessage
-			if err := conn.ReadJSON(&frame); err != nil {
-				t.Fatalf("waiting for %s: %v", want, err)
+	_, hello, err := conn.ReadMessage()
+	if err != nil || !strings.Contains(string(hello), `"available_channels":["catalog","sessions"]`) {
+		t.Fatalf("hello: %s %v", hello, err)
+	}
+	_, subscribed, err := conn.ReadMessage()
+	if err != nil || !strings.Contains(string(subscribed), `"channels":["sessions"]`) || !strings.Contains(string(subscribed), `"channel":"jobs"`) {
+		t.Fatalf("subscribed: %s %v", subscribed, err)
+	}
+	keys.key.Store(nil)
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			if strings.Contains(err.Error(), "timeout") {
+				t.Fatal("revoked key left the socket open")
 			}
-			if string(frame["type"]) == `"`+want+`"` {
-				return frame
+			return
+		}
+	}
+}
+
+// TestV2OnlyEventsSkipTheBridgeSocket: the v1 bridge socket is frozen, so an
+// event published for v2 connections only, such as the per-item
+// catalog.item.changed changes, reaches a v2 connection but never the bridge.
+func TestV2OnlyEventsSkipTheBridgeSocket(t *testing.T) {
+	publish := func(t *testing.T, hub *evt.Hub) {
+		t.Helper()
+		for _, p := range []struct {
+			change string
+			opts   evt.PublishOptions
+		}{
+			{"added", evt.PublishOptions{V2Only: true}},
+			{"metadata_updated", evt.PublishOptions{}},
+		} {
+			if err := hub.PublishJSON(t.Context(), evt.ChannelCatalog, "catalog.item.changed",
+				map[string]any{"content_id": "movie-1", "change": p.change}, p.opts); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
-	if snapshot := read("snapshot"); string(snapshot["data"]) != "null" {
-		t.Fatalf("sessions snapshot data = %s, want null", snapshot["data"])
-	}
-	if err := f.h.Events.hub.PublishJSON(t.Context(), evt.ChannelSessions, "sessions.replaced", nil, evt.PublishOptions{AdminOnly: true}); err != nil {
-		t.Fatal(err)
-	}
-	event := read("event")
-	if string(event["event"]) != `"sessions.replaced"` || string(event["data"]) != "null" {
-		t.Fatalf("sessions.replaced frame = %s %s, want null data", event["event"], event["data"])
-	}
+
+	t.Run("bridge", func(t *testing.T) {
+		hub := evt.NewHub("test", &cache.NoopEventBus{})
+		_, readFrame := eventsWSTestConn(t, hub, &auth.Claims{UserID: 1, Role: "admin"}, "?channels=catalog")
+		readFrame("hello")
+		readFrame("subscribed")
+		readFrame("snapshot")
+		publish(t, hub)
+		if event := readFrame("event"); !strings.Contains(string(event["data"]), `"metadata_updated"`) {
+			t.Fatalf("bridge socket received a v2-only event: %s", event["data"])
+		}
+	})
+
+	t.Run("v2", func(t *testing.T) {
+		h, _ := socketTestHandler()
+		server := httptest.NewServer(h)
+		defer server.Close()
+		ticket := socketTestTicket(t, h, time.Now().Add(time.Minute))
+		dialer := websocket.Dialer{Subprotocols: []string{EventsSocketProtocol, eventsTicketProtocolPrefix + ticket}}
+		conn, resp, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"?channels=catalog", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		defer func() { _ = resp.Body.Close() }()
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"hello", "subscribed", "snapshot"} {
+			if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), `"type":"`+want+`"`) {
+				t.Fatalf("%s: %s %v", want, body, err)
+			}
+		}
+		publish(t, h.Events.hub)
+		if _, body, err := conn.ReadMessage(); err != nil || !strings.Contains(string(body), `"change":"added"`) {
+			t.Fatalf("v2 socket missed the v2-only event: %s %v", body, err)
+		}
+	})
 }

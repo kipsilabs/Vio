@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -115,6 +115,8 @@ func (l *batchedScanLibrary) snapshot(step string) []string {
 				'confidence', identity_confidence, 'identity', identity_json,
 				'multi_start', multi_episode_start, 'multi_end', multi_episode_end)::text
 			FROM media_files WHERE media_folder_id = $1`,
+		`SELECT 'root ' || (to_jsonb(t) - 'media_folder_id' - 'first_seen_at' - 'last_seen_at')::text
+			FROM scanned_media_roots t WHERE media_folder_id = $1`,
 		`SELECT 'group ' || (to_jsonb(t) - 'media_folder_id' - 'first_seen_at' - 'last_seen_at')::text
 			FROM scanned_media_groups t WHERE media_folder_id = $1`,
 		`SELECT 'location ' || (to_jsonb(t) - 'media_folder_id' - 'first_seen_at' - 'last_seen_at')::text
@@ -247,6 +249,10 @@ func checkBatchedFirstScan(t *testing.T, pair batchedScanPair) {
 		filepath.Join(batched.root, "Alpha (2019) [tvdb-81189]")); n != 1 {
 		t.Fatalf("%s: the first folder walked is not the split show's primary location", step)
 	}
+	if n := batched.count(step, `SELECT observed_file_count FROM scanned_media_roots
+		WHERE media_folder_id = $1 AND root_path = $2`, filepath.Join(batched.root, "Beta")); n != 3 {
+		t.Fatalf("%s: Beta's root counts %d files, want 3", step, n)
+	}
 }
 
 // A rescan reads each batch's cataloged rows by path. A row it failed to find
@@ -287,9 +293,9 @@ func checkBatchedDeletedFolder(t *testing.T, pair batchedScanPair) {
 	if missing, present := batched.missingUnder(step, ""); missing != 3 || present != 5 {
 		t.Fatalf("%s: library has %d missing and %d present files, want 3 and 5", step, missing, present)
 	}
-	if n := batched.count(step, `SELECT count(*) FROM observed_media_locations
-		WHERE media_folder_id = $1 AND observed_root_path = $2`, filepath.Join(batched.root, "Beta")); n != 0 {
-		t.Fatalf("%s: the deleted folder's location was not pruned", step)
+	if n := batched.count(step, `SELECT count(*) FROM scanned_media_roots
+		WHERE media_folder_id = $1 AND root_path = $2`, filepath.Join(batched.root, "Beta")); n != 0 {
+		t.Fatalf("%s: the deleted folder's root snapshot was not pruned", step)
 	}
 }
 
@@ -376,151 +382,226 @@ func TestFullScanInBatchesFailedReadReconcilesNothingDB(t *testing.T) {
 	}
 }
 
-// matchRecorder stands in for the matcher that runs during a scan. When a film
-// is queued it reads what the match would: whether the folder's location says
-// that the folder holds that film alone, so that its artwork and NFO are the
-// film's.
-type matchRecorder struct {
-	pool  *pgxpool.Pool
-	mu    sync.Mutex
-	alone map[string]bool
-	err   error
-}
-
-func (r *matchRecorder) EnqueueMovieFile(ctx context.Context, fileID int) error {
-	var path string
-	var alone bool
-	err := r.pool.QueryRow(ctx, `SELECT mf.file_path, COALESCE(l.content_group_count <= 1 AND l.primary_content_group_key IN ('', mf.content_group_key), false)
-		FROM media_files mf
-		LEFT JOIN observed_media_locations l ON l.media_folder_id = mf.media_folder_id AND l.observed_root_path = mf.observed_root_path
-		WHERE mf.id = $1`, fileID).Scan(&path, &alone)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.err = errors.Join(r.err, err)
-	r.alone[filepath.Base(path)] = alone
-	return nil
-}
-
-func (r *matchRecorder) EnqueueSeriesRoot(context.Context, int, string) error { return nil }
-
-// TestScanSavesLocationsBeforeMatchingDB covers films matched while their scan
-// still runs. Without the folder's location a match ignores the artwork and NFO
-// in the folder and downloads provider artwork instead. With one that misses a
-// title, it gives one film the poster of a folder that several share.
-func TestScanSavesLocationsBeforeMatchingDB(t *testing.T) {
+// TestFullScanInBatchesFindsCatalogedExtrasDB covers the extras of a batched
+// scan, whose cataloged rows are read by path after the primary files. Once
+// the movie has an item its extras are cataloged; the scan after that must
+// find their rows instead of taking them for new files.
+func TestFullScanInBatchesFindsCatalogedExtrasDB(t *testing.T) {
 	pool := newScannerTestPool(t)
+	ctx := t.Context()
 	library := newBatchedScanLibrary(t, pool, "movies", []string{
-		"Alone (2001)/Alone (2001).mkv",
-		"Shared/First (2002).mkv",
-		"Shared/Second (2003).mkv",
-		"Shared/Third (2004).mkv",
-		"Loose (2005).mkv",
-	}, 2)
-	steps := []struct {
-		name string
-		// unreadable files are links whose target is gone.
-		unreadable, added []string
-		// left are folders whose location an interrupted scan saved for a film
-		// it never stored.
-		left    []string
-		subtree string
-		want    map[string]bool
-	}{
-		{
-			name: "first scan",
-			want: map[string]bool{"Alone (2001).mkv": true, "First (2002).mkv": false, "Second (2003).mkv": false, "Third (2004).mkv": false, "Loose (2005).mkv": true},
-		},
-		{
-			name:  "films added to a known library",
-			added: []string{"New (2006)/New (2006).mkv", "Alone (2001)/Alone (2001) - 4K.mkv", "Loose Too (2007).mkv", "Grown/Only (2017).mkv"},
-			want:  map[string]bool{"Only (2017).mkv": true, "New (2006).mkv": true, "Alone (2001) - 4K.mkv": true, "Loose Too (2007).mkv": false},
-		},
-		{
-			name:  "film added to a folder of one while that one is queued again",
-			added: []string{"Grown/Only (2017).mkv", "Grown/Second (2018).mkv"},
-			want:  map[string]bool{"Only (2017).mkv": false, "Second (2018).mkv": false},
-		},
-		{
-			name:       "film added beside films the walk cannot read",
-			unreadable: []string{"Shared/First (2002).mkv", "Shared/Second (2003).mkv", "Shared/Third (2004).mkv"},
-			added:      []string{"Shared/Fourth (2008).mkv"},
-			want:       map[string]bool{"Fourth (2008).mkv": false},
-		},
-		{
-			name:       "new folder the walk cannot read all of",
-			unreadable: []string{"Half/Gone (2012).mkv"},
-			added:      []string{"Half/Readable (2013).mkv"},
-			want:       map[string]bool{"Readable (2013).mkv": false},
-		},
-		{
-			name:  "after an interrupted scan",
-			left:  []string{"Joined", "Replaced"},
-			added: []string{"Joined/Never Stored (2014).mkv", "Joined/Newer (2015).mkv", "Replaced/Newest (2016).mkv"},
-			want:  map[string]bool{"Never Stored (2014).mkv": false, "Newer (2015).mkv": false, "Newest (2016).mkv": true},
-		},
-		{
-			name:       "after an interrupted scan, with a file the walk cannot read",
-			left:       []string{"Torn"},
-			unreadable: []string{"Torn/Gone (2019).mkv"},
-			added:      []string{"Torn/Never Stored (2014).mkv"},
-			want:       map[string]bool{"Never Stored (2014).mkv": false},
-		},
-		{
-			name:    "subtree scan",
-			added:   []string{"Box/Pair/One (2009).mkv", "Box/Pair/Two (2010).mkv", "Box/Single (2011)/Single (2011).mkv"},
-			subtree: "Box",
-			want:    map[string]bool{"One (2009).mkv": false, "Two (2010).mkv": false, "Single (2011).mkv": true},
-		},
+		"Film (2001)/Extras/Interview.mkv",
+		"Film (2001)/Extras/Making Of.mkv",
+		"Film (2001)/Film (2001).mkv",
+		"Keeper (2010)/Keeper (2010).mkv",
+	}, 1)
+
+	// The movie has no item yet, so its extras wait.
+	if result := library.scan("first scan"); result.New != 2 {
+		t.Fatalf("first scan: New = %d, want the 2 movies", result.New)
 	}
-	locations := NewObservedLocationRepository(pool)
-	// save stores the locations of files as a scan does before it stores them.
-	save := func(walkBegan time.Time, files ...string) {
-		t.Helper()
-		for i := range files {
-			files[i] = filepath.Join(library.root, files[i])
+	contentID := fmt.Sprintf("movie-batched-extras-%d", library.folder.ID)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.WithoutCancel(ctx), `DELETE FROM media_items WHERE content_id = $1`, contentID)
+	})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO media_items (content_id, type, title, status, genres)
+		VALUES ($1, 'movie', 'Film', 'matched', '{}'::text[])`, contentID); err != nil {
+		t.Fatalf("seed item: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE media_files SET content_id = $1 WHERE file_path = $2`,
+		contentID, filepath.Join(library.root, "Film (2001)", "Film (2001).mkv")); err != nil {
+		t.Fatalf("link file: %v", err)
+	}
+
+	if result := library.scan("scan with a parent"); result.New != 2 {
+		t.Fatalf("scan with a parent: New = %d, want the 2 extras", result.New)
+	}
+	idsBefore := library.fileIDs("scan with a parent")
+	if result := library.scan("rescan"); result.New != 0 {
+		t.Fatalf("rescan: New = %d, want 0: the extras' rows were not found", result.New)
+	}
+	if idsAfter := library.fileIDs("rescan"); len(idsAfter) != 4 || !maps.Equal(idsBefore, idsAfter) {
+		t.Fatalf("rescan: file rows changed: before %v, after %v", idsBefore, idsAfter)
+	}
+}
+
+// The match worker can convert a file after the scan that handed it off
+// already finished reconciling library memberships.
+func TestDeferredExtraConversionDB(t *testing.T) {
+	t.Run("worker", func(t *testing.T) { checkDeferredConversion(t, true) })
+	t.Run("immediate retry", func(t *testing.T) { checkDeferredConversion(t, false) })
+}
+
+func checkDeferredConversion(t *testing.T, independent bool) {
+	pool := newScannerTestPool(t)
+	ctx := t.Context()
+	l := newBatchedScanLibrary(t, pool, "movies", []string{"Film.mkv", "Film-trailer.mkv"}, 1)
+	id := l.folder.ID
+	if _, err := pool.Exec(ctx, `INSERT INTO media_folder_paths (media_folder_id, path) VALUES ($1, $2)`, id, l.root); err != nil {
+		t.Fatal(err)
+	}
+	movie := fmt.Sprintf("movie-conversion-%d", id)
+	old := movie + "-old"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.WithoutCancel(ctx), `DELETE FROM media_items WHERE content_id IN ($1, $2)`, movie, old)
+	})
+	for name, owner := range map[string]string{"Film.mkv": movie, "Film-trailer.mkv": old} {
+		if _, err := pool.Exec(ctx, `INSERT INTO media_items (content_id, type, title, status, genres)
+			VALUES ($1, 'movie', $2, 'matched', '{}'::text[])`, owner, name); err != nil {
+			t.Fatal(err)
 		}
-		found := inferGroupAssignments(files, library.folder.Type, library.folder.ID, newScanRootInference(library.folder.Type, library.root).add(files), nil)
-		if err := locations.SaveBeforeFiles(t.Context(), library.folder.ID, found.Locations, nil, walkBegan); err != nil {
+		if _, err := l.scanner.fileRepo.Upsert(ctx, models.MediaFile{
+			MediaFolderID: id, FilePath: filepath.Join(l.root, name), ContentID: owner, FileSize: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.scanner.libraryRepo.Upsert(ctx, owner, id, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	seed := byte(100)
-	for _, step := range steps {
-		for _, rel := range step.unreadable {
-			path := filepath.Join(library.root, rel)
-			if err := errors.Join(os.RemoveAll(path), os.MkdirAll(filepath.Dir(path), 0o755), os.Symlink(path+".gone", path)); err != nil {
-				t.Fatal(err)
-			}
+	store, err := blobstore.NewFilesystem(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.scanner.artworkStore = store
+	poster := "local/movies/" + old + "/poster.webp"
+	if err := store.Put(ctx, poster, []byte("old poster")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE media_items SET poster_path=$1, status='unmatched' WHERE content_id=$2", poster, old); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(l.root, "Film-trailer.mkv")
+	if _, err := pool.Exec(ctx, `INSERT INTO movie_match_queue (media_file_id, media_folder_id, state, parked_at)
+		SELECT id, media_folder_id, 'parked', now() FROM media_files WHERE content_id=$1`, old); err != nil {
+		t.Fatal(err)
+	}
+	var attachErr error
+	if independent {
+		batch := models.MovieExtraBatch{FolderID: id, Paths: []string{path}, LeaseToken: "conversion"}
+		if err := pool.QueryRow(ctx, `
+		INSERT INTO movie_match_queue (media_file_id, media_folder_id, lease_token, deferred_extra_paths)
+		SELECT id, media_folder_id, $2, $3 FROM media_files WHERE content_id=$1
+		RETURNING media_file_id`, movie, batch.LeaseToken, batch.Paths).Scan(&batch.FileID); err != nil {
+			t.Fatal(err)
 		}
-		for _, dir := range step.left {
-			save(time.Now(), filepath.Join(dir, "Never Stored (2014).mkv"))
-		}
-		for _, rel := range step.added {
-			seed++
-			writeRelinkTestMedia(t, filepath.Join(library.root, rel), seed)
-		}
-		matcher := &matchRecorder{pool: pool, alone: make(map[string]bool)}
-		library.scanner.SetMetadataQueueProducer(matcher)
-		if step.subtree == "" {
-			library.scan(step.name)
-		} else if _, err := library.scanner.ScanSubtree(t.Context(), library.folder, filepath.Join(library.root, step.subtree)); err != nil {
-			t.Fatalf("%s: %v", step.name, err)
-		}
-		if matcher.err != nil {
-			t.Fatalf("%s: read locations: %v", step.name, matcher.err)
-		}
-		if !maps.Equal(matcher.alone, step.want) {
-			t.Errorf("%s: alone in its folder when queued = %v, want %v", step.name, matcher.alone, step.want)
-		}
+		_, attachErr = l.scanner.AttachMovieExtras(ctx, batch)
+	} else {
+		// The scoped match finished after the membership sweep, leaving
+		// the scanner responsible for the retry.
+		result := &ScanResult{deferredExtras: []extraCandidate{{Path: path, Kind: models.ExtraKindTrailer}}}
+		attachErr = l.scanner.RetryDeferredExtras(ctx, l.folder, result)
+	}
+	if attachErr != nil {
+		t.Fatal(attachErr)
+	}
+	if file, err := l.scanner.fileRepo.GetByPath(ctx, path); err != nil || file.ExtraID == "" || file.ContentID != "" {
+		t.Fatalf("trailer not converted: %+v, %v", file, err)
+	}
+	if got := l.lines("after conversion", `SELECT content_id FROM media_item_libraries WHERE media_folder_id=$1`); !slices.Equal(got, []string{movie}) {
+		t.Fatalf("visible movies = %v, want only %s", got, movie)
+	}
+	if _, err := store.Stat(ctx, poster); !errors.Is(err, blobstore.ErrNotFound) {
+		t.Fatalf("former item's unreferenced poster remains: %v", err)
+	}
+	var want []string
+	if independent {
+		want = []string{"conversion"}
+	}
+	if got := l.lines("remaining claims", `SELECT lease_token FROM movie_match_queue WHERE media_folder_id=$1`); !slices.Equal(got, want) {
+		t.Fatalf("remaining movie claims = %q, want %q", got, want)
+	}
+	if independent {
+		t.Run("former owner deleted", func(t *testing.T) { l.checkDeletedOwner(t, path, movie) })
+		t.Run("competing claims", func(t *testing.T) { l.checkCompetingClaims(t, path, movie) })
+	}
+}
+
+func (l *batchedScanLibrary) checkDeletedOwner(t *testing.T, path, movie string) {
+	ctx := t.Context()
+	former := movie + "-provisional"
+	if _, err := l.pool.Exec(ctx, "INSERT INTO media_items (content_id,type,title,status) VALUES ($1,'movie','Former','unmatched')", former); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.pool.Exec(ctx, "UPDATE media_extras SET parent_id=$1 WHERE parent_id=$2", former, movie); err != nil {
+		t.Fatal(err)
+	}
+	extras := []extraCandidate{{Path: path, Kind: models.ExtraKindTrailer}}
+	state, err := l.scanner.loadExtraScanState(ctx, l.folder.ID, extras)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	state[path].ProbeUpdatedAt = &now
+	if _, err := l.pool.Exec(ctx, "DELETE FROM media_items WHERE content_id=$1", former); err != nil {
+		t.Fatal(err)
+	}
+	stats := l.scanner.processExtraFiles(ctx, l.folder, extras, state, nil, &deferredAttachment{})
+	if stats.Errors != 0 {
+		t.Fatalf("immediate attachment failed after former owner deletion: %+v", stats)
+	}
+	if file, err := l.scanner.fileRepo.GetByPath(ctx, path); err != nil || file.ExtraID == "" {
+		t.Fatalf("missing trailer link after owner deletion: %v", err)
+	}
+}
+
+func (l *batchedScanLibrary) checkCompetingClaims(t *testing.T, path, movie string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	next := movie + "-next"
+	t.Cleanup(func() {
+		_, _ = l.pool.Exec(context.Background(), "DELETE FROM media_items WHERE content_id=$1", next)
+	})
+	if _, err := l.pool.Exec(ctx, "INSERT INTO media_items (content_id,type,title,status) VALUES ($1,'movie','Next','matched')", next); err != nil {
+		t.Fatal(err)
+	}
+	first := models.MovieExtraBatch{FolderID: l.folder.ID, Paths: []string{path}, LeaseToken: "conversion"}
+	second := first
+	second.LeaseToken = "other"
+	version, err := l.scanner.fileRepo.Upsert(ctx, models.MediaFile{MediaFolderID: l.folder.ID, FilePath: filepath.Join(l.root, "Film.1080p.mkv"), ContentID: next, FileSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.FileID = version.ID
+	if _, err := l.pool.Exec(ctx, "INSERT INTO movie_match_queue (media_file_id,media_folder_id,lease_token,deferred_extra_paths) VALUES ($1,$2,$3,$4)", second.FileID, second.FolderID, second.LeaseToken, second.Paths); err != nil {
+		t.Fatal(err)
 	}
 
-	// Two scans overlap, and neither has stored a file yet. The one whose walk
-	// began first missed the second film.
-	walkBegan := time.Now()
-	save(walkBegan, "Overlap/First (2020).mkv", "Overlap/Second (2021).mkv")
-	save(walkBegan, "Overlap/First (2020).mkv")
-	location, err := locations.Get(t.Context(), library.folder.ID, filepath.Join(library.root, "Overlap"))
-	if err != nil || location == nil || location.ContentGroupCount != 2 {
-		t.Errorf("an older walk replaced what a newer one found: %+v, %v", location, err)
+	// Hold the first claim after the filename lookup, before its write.
+	tx, err := l.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := tx.QueryRow(ctx, "SELECT media_file_id FROM movie_match_queue WHERE media_folder_id=$1 AND lease_token=$2 FOR UPDATE", first.FolderID, first.LeaseToken).Scan(&first.FileID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := l.scanner.AttachMovieExtras(ctx, first); done <- err }()
+	for {
+		var blocked bool
+		if err := l.pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))", int(tx.Conn().PgConn().PID())).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+	}
+	if _, err := l.pool.Exec(ctx, "UPDATE media_files SET content_id=$1 WHERE id=$2", next, first.FileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.scanner.AttachMovieExtras(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Fatal("stale claim did not request a retry")
+	}
+	var owner string
+	if err := l.pool.QueryRow(ctx, "SELECT parent_id FROM media_extras WHERE content_id=(SELECT extra_id FROM media_files WHERE file_path=$1)", path).Scan(&owner); err != nil || owner != next {
+		t.Fatalf("owner after stale claim = %q, want %q: %v", owner, next, err)
 	}
 }
