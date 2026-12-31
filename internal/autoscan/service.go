@@ -22,10 +22,6 @@ const (
 	// downtime or provider recovery. Keep those windows bounded in the scan
 	// queue by falling back to one full-library scan per affected library.
 	maxAutoscanTargetsPerPoll = 1000
-
-	// outcomeWriteGrace is how long an outcome write may keep going once the
-	// work it records was canceled or reached its deadline.
-	outcomeWriteGrace = 5 * time.Second
 )
 
 // Store is the persistence surface the engine needs. The repository implements
@@ -312,18 +308,8 @@ const errorNotStoredMessage = "source changed during the poll; its error was not
 // whether it skipped the write because an admin edit reset the source while
 // the poll ran. Such an error belongs to the old upstream, so only the poll's
 // event keeps it.
-//
-// A canceled poll (an admin's cancel or a shutdown) also leaves the source as
-// it was: stamping last_run_at would make it wait out its interval before the
-// retry. A poll stopped at a deadline is recorded like any other failure, so the
-// next cycle polls the sources it kept waiting first (see ListEnabledSources).
 func (s *Service) recordPollError(ctx context.Context, failure PollFailure) (sourceChanged bool) {
-	if errors.Is(ctx.Err(), context.Canceled) {
-		return false
-	}
-	writeCtx, cancel := outcomeContext(ctx)
-	defer cancel()
-	recorded, err := s.store.RecordError(writeCtx, failure)
+	recorded, err := s.store.RecordError(ctx, failure)
 	if err != nil {
 		slog.WarnContext(ctx, "autoscan: record error failed", "component", "autoscan", "source_id", failure.Source.ID, "err", err)
 		return false
@@ -332,20 +318,6 @@ func (s *Service) recordPollError(ctx context.Context, failure PollFailure) (sou
 		slog.DebugContext(ctx, "autoscan: source changed during poll; not storing its error", "component", "autoscan", "source_id", failure.Source.ID)
 	}
 	return !recorded
-}
-
-// recordPollDeadline records err on the source when the poll reached its
-// deadline while queuing scans or storing its marker, and returns the message
-// for its event. Without the record the source would stay first in line and
-// could use up the next cycle too. Any other failure in those steps leaves the
-// source alone, so the next cycle retries it.
-func (s *Service) recordPollDeadline(ctx context.Context, src Source, opts consumeOptions, err error) string {
-	msg := err.Error()
-	if opts.AdvanceMarker && errors.Is(ctx.Err(), context.DeadlineExceeded) &&
-		s.recordPollError(ctx, PollFailure{Source: src, Connection: opts.Connection, Message: msg}) {
-		msg += "; " + errorNotStoredMessage
-	}
-	return msg
 }
 
 // sourceIdentity is the (plugin, capability) pair a source is created against.
@@ -435,7 +407,6 @@ func (s *Service) consumeSourceChanges(ctx context.Context, src Source, changes 
 		if eerr != nil {
 			failPending(records)
 			slog.WarnContext(ctx, "autoscan: enqueue failed", "component", "autoscan", "source_id", src.ID, "err", eerr)
-			msg := s.recordPollDeadline(ctx, src, opts, eerr)
 			result.Status = EventStatusError
 			finish(EventFinish{
 				Status:          EventStatusError,
@@ -443,7 +414,7 @@ func (s *Service) consumeSourceChanges(ctx context.Context, src Source, changes 
 				ChangesResolved: stats.ChangesResolved,
 				TargetsClaimed:  stats.TargetsClaimed,
 				ScansSuppressed: stats.Suppressed,
-				ErrorMessage:    msg,
+				ErrorMessage:    eerr.Error(),
 				MarkerAfter:     opts.Marker,
 			})
 			return result, eerr // do NOT advance marker
@@ -495,9 +466,7 @@ func (s *Service) consumeSourceChanges(ctx context.Context, src Source, changes 
 		if opts.AdvanceMarker {
 			msg += " — holding marker to retry"
 		}
-		// A failed webhook delivery is recorded on its endpoint instead, where
-		// a successful retry clears it.
-		if opts.AdvanceMarker && s.recordPollError(ctx, PollFailure{Source: src, Connection: opts.Connection, Message: msg}) {
+		if s.recordPollError(ctx, PollFailure{Source: src, Connection: opts.Connection, Message: msg}) {
 			msg += "; " + errorNotStoredMessage
 		}
 		result.Status = EventStatusError
@@ -538,7 +507,6 @@ func (s *Service) consumeSourceChanges(ctx context.Context, src Source, changes 
 		})
 		if aerr != nil {
 			slog.WarnContext(ctx, "autoscan: advance marker failed", "component", "autoscan", "source_id", src.ID, "err", aerr)
-			msg := s.recordPollDeadline(ctx, src, opts, aerr)
 			result.Status = EventStatusError
 			finish(EventFinish{
 				Status:          EventStatusError,
@@ -548,7 +516,7 @@ func (s *Service) consumeSourceChanges(ctx context.Context, src Source, changes 
 				ScansCreated:    result.Enqueue.Created,
 				ScansReused:     result.Enqueue.Reused,
 				ScansSuppressed: stats.Suppressed,
-				ErrorMessage:    msg,
+				ErrorMessage:    aerr.Error(),
 				MarkerAfter:     opts.Marker,
 			})
 			return result, aerr
@@ -938,24 +906,9 @@ func (s *Service) createEvent(ctx context.Context, src Source, marker string, st
 			return 0, false
 		}
 		slog.WarnContext(ctx, "autoscan: create event failed", "component", "autoscan", "source_id", src.ID, "err", err)
-		// Bookkeeping failures do not block a poll, but one whose context has
-		// ended cannot run and must not be recorded as if it had.
-		return 0, ctx.Err() == nil
+		return 0, true
 	}
 	return id, true
-}
-
-// outcomeContext returns a context for storing how a poll or delivery ended. A
-// canceled or timed-out poll must still finish its event: one left running makes
-// CreateEvent refuse every later poll of the source. The context outlives ctx by
-// outcomeWriteGrace, and is not limited while ctx is live.
-func outcomeContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	writeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(outcomeWriteGrace, cancel) })
-	return writeCtx, func() {
-		stop()
-		cancel()
-	}
 }
 
 func (s *Service) finishEvent(ctx context.Context, eventID int64, finish EventFinish) {
@@ -967,9 +920,7 @@ func (s *Service) finishEvent(ctx context.Context, eventID int64, finish EventFi
 	if finish.Status == "" {
 		finish.Status = EventStatusSuccess
 	}
-	writeCtx, cancel := outcomeContext(ctx)
-	defer cancel()
-	if err := s.store.FinishEvent(writeCtx, finish); err != nil {
+	if err := s.store.FinishEvent(ctx, finish); err != nil {
 		slog.WarnContext(ctx, "autoscan: finish event failed", "component", "autoscan", "event_id", eventID, "err", err)
 	}
 }

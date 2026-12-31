@@ -154,7 +154,7 @@ func (r *Reader) GetForYouMain(ctx context.Context, userID int, profileID string
 
 // forYouMain returns the page's first row trimmed to limit.
 func (r *Reader) forYouMain(ctx context.Context, userID int, profileID string, limit int, filter catalog.AccessFilter) (*ForYouRow, error) {
-	rows, err := r.newRowRead(userID, profileID, filter).forYouPageRows(ctx, forYouMainOnly)
+	rows, err := r.getForYouPageRows(ctx, userID, profileID, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -542,20 +542,13 @@ func (r *Reader) SectionTasteMatchRow(ctx context.Context, userID int, profileID
 // Discover and a row's see-all page then agree on each row's order and on
 // which rows are hidden.
 func (r *Reader) getForYouPageRows(ctx context.Context, userID int, profileID string, filter catalog.AccessFilter) ([]ForYouRow, error) {
-	return r.newRowRead(userID, profileID, filter).forYouPageRows(ctx, forYouPage)
+	return r.newRowRead(userID, profileID, filter).forYouPageRows(ctx, false)
 }
 
-type forYouView int
-
-const (
-	forYouPage forYouView = iota
-	forYouMainOnly
-	forYouDiscover
-)
-
-// Discover includes the live default rows in place of cached Recently Added.
-func (rr *rowRead) forYouPageRows(ctx context.Context, view forYouView) ([]ForYouRow, error) {
-	liveDefaults := view == forYouDiscover
+// forYouPageRows is getForYouPageRows for this read. With liveDefaults the
+// global rows are the cached Popular row and the live default rows (see
+// defaultRows) rather than the cached Recently Added row.
+func (rr *rowRead) forYouPageRows(ctx context.Context, liveDefaults bool) ([]ForYouRow, error) {
 	r, userID, profileID := rr.reader, rr.userID, rr.profileID
 	if r.personalOff {
 		globalRows, err := rr.globalRows(ctx, liveDefaults)
@@ -598,16 +591,7 @@ func (rr *rowRead) forYouPageRows(ctx context.Context, view forYouView) ([]ForYo
 	personalRows = append(personalRows, clusterRows...)
 
 	rows := mergePersonalizedAndColdStart(personalRows, globalRows, level)
-	// A leading main row rotates independently and cannot be hidden as
-	// a duplicate cluster. Check the other rows only if it filters out.
-	var fallback []ForYouRow
-	if view == forYouMainOnly && len(rows) > 1 && rows[0].personalKey == RecTypeForYouMain {
-		rows, fallback = rows[:1], rows[1:]
-	}
 	rows, err = rr.filter(ctx, rows)
-	if err == nil && len(rows) == 0 && len(fallback) > 0 {
-		rows, err = rr.filter(ctx, fallback)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -868,7 +852,7 @@ func renameClusterRow(row *ForYouRow, cluster TasteCluster, rows []ForYouRow, ke
 func (rr *rowRead) asServed(ctx context.Context, row *ForYouRow) error {
 	// The page rows as Discover reads them; the default rows it adds do not
 	// change a personal row.
-	rows, err := rr.forYouPageRows(ctx, forYouPage)
+	rows, err := rr.forYouPageRows(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -910,8 +894,9 @@ func (r *Reader) filterRows(ctx context.Context, userID int, profileID string, r
 	return r.newRowRead(userID, profileID, filter).filter(ctx, rows)
 }
 
-// rowRead filters the rows one request reads for a profile. When a live row
-// or separate user store needs the full exclusion set, later rows reuse it.
+// rowRead filters the rows one request reads for a profile. The profile's
+// exclusion set is loaded once, on first use, however many rows, anchors or
+// clusters the request goes through.
 type rowRead struct {
 	reader    *Reader
 	userID    int
@@ -973,6 +958,11 @@ func (rr *rowRead) filter(ctx context.Context, rows []ForYouRow) ([]ForYouRow, e
 	}
 	r := rr.reader
 
+	excluded, err := rr.exclusionSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	itemIDs := make([]string, 0)
 	for _, row := range rows {
 		for _, item := range row.Items {
@@ -980,29 +970,21 @@ func (rr *rowRead) filter(ctx context.Context, rows []ForYouRow) ([]ForYouRow, e
 		}
 	}
 
-	if len(itemIDs) == 0 {
-		return []ForYouRow{}, nil
-	}
-
-	// Discover's live rows already needed the full exclusion set. For
-	// cached rows alone, Postgres can check the candidates in one query.
-	// A separate user store remains authoritative for its own signals.
-	var excluded, rated map[string]struct{}
-	var err error
-	if repo, ok := r.repo.(*Repo); ok && rr.excluded == nil && !r.signalReader().storeIsSeparate() {
-		excluded, err = repo.cachedRowExclusions(ctx, rr.userID, rr.profileID, itemIDs, r.ratingsRepo != nil)
-	} else {
-		excluded, err = rr.exclusionSet(ctx)
-		if err == nil && r.ratingsRepo != nil {
-			rated, err = rr.ratedSet(ctx)
+	// Cached rows hold movies and series, and a rating since the build leaves
+	// its title out, a rated episode its series.
+	var rated map[string]struct{}
+	if len(itemIDs) > 0 && r.ratingsRepo != nil {
+		if rated, err = rr.ratedSet(ctx); err != nil {
+			return nil, err
 		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	accessible, err := r.repo.FilterRecommendableItemIDs(ctx, itemIDs, rr.access)
-	if err != nil {
-		return nil, err
+
+	accessible := map[string]struct{}{}
+	if len(itemIDs) > 0 {
+		accessible, err = r.repo.FilterRecommendableItemIDs(ctx, itemIDs, rr.access)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	filteredRows := make([]ForYouRow, 0, len(rows))
@@ -1039,7 +1021,7 @@ func (r *Reader) GetDiscoverRows(ctx context.Context, userID int, profileID stri
 	read := r.newRowRead(userID, profileID, filter)
 
 	// 1. For-you rows (personalized + cold-start blended, already filtered).
-	forYouRows, err := read.forYouPageRows(ctx, forYouDiscover)
+	forYouRows, err := read.forYouPageRows(ctx, true)
 	if err != nil {
 		return nil, err
 	}

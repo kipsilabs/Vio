@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
-	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/imageutil"
 	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/netguard"
@@ -43,10 +42,8 @@ type ContentMatcher interface {
 // ArtworkRevisionTracker persists the object manifest for an immutable
 // revision. The cacher first records an empty, image-type-backed manifest so
 // partial uploads remain collectible, then replaces it with the exact keys
-// only after every upload succeeds. created is false for a revision already on
-// record, whose objects may be in the store.
+// only after every upload succeeds.
 type ArtworkRevisionTracker interface {
-	StartArtworkRevision(ctx context.Context, originalPath, imageType string) (created bool, err error)
 	TrackArtworkRevision(ctx context.Context, originalPath, imageType string, objectKeys []string) error
 }
 
@@ -336,12 +333,11 @@ func (c *Cacher) storeEncoded(ctx context.Context, req CacheRequest, result *ima
 	revision := result.Revision()
 	variantPaths := buildVariantPaths(basePath, revision, result)
 	originalPath := variantPaths[artworkkey.OriginalVariant]
-	created, err := c.startRevision(ctx, req.ImageType, originalPath)
-	if err != nil {
+	if err := c.trackRevision(ctx, req.ImageType, originalPath, nil); err != nil {
 		return nil, err
 	}
 
-	uploadStats, err := c.uploadVariants(ctx, result, variantPaths, created)
+	uploadStats, err := c.uploadVariants(ctx, result, variantPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -450,14 +446,7 @@ type uploadVariantStats struct {
 	existing int
 }
 
-// uploadVariants stores the variants the store does not already hold. For a new
-// revision it does not ask: nothing was uploaded for it before, so each lookup
-// would cost a storage request to learn that. Writing an object that is there
-// after all, from before revisions were tracked, only repeats its bytes: the
-// key contains their hash.
-func (c *Cacher) uploadVariants(ctx context.Context, result *imageutil.VariantResult, variantPaths map[string]string, newRevision bool) (uploadVariantStats, error) {
-	matcher, compare := c.s3.(ContentMatcher)
-	compare = compare && !newRevision
+func (c *Cacher) uploadVariants(ctx context.Context, result *imageutil.VariantResult, variantPaths map[string]string) (uploadVariantStats, error) {
 	var wg sync.WaitGroup
 	uploadErrs := make([]error, len(result.Variants))
 	stats := make([]uploadVariantStats, len(result.Variants))
@@ -466,7 +455,7 @@ func (c *Cacher) uploadVariants(ctx context.Context, result *imageutil.VariantRe
 		go func(idx int, variant imageutil.Variant) {
 			defer wg.Done()
 			key := variantPaths[variant.Key]
-			if compare {
+			if matcher, ok := c.s3.(ContentMatcher); ok {
 				matches, err := matcher.Matches(ctx, key, variant.Data)
 				if err != nil {
 					uploadErrs[idx] = fmt.Errorf("imagecache: compare %s: %w", key, err)
@@ -506,19 +495,6 @@ func buildVariantPaths(basePath, revision string, result *imageutil.VariantResul
 	return paths
 }
 
-// startRevision records the revision before its upload. created is false
-// without a tracker, which could not tell.
-func (c *Cacher) startRevision(ctx context.Context, imageType metadata.ImageType, originalPath string) (created bool, err error) {
-	if c == nil || c.revisionTracker == nil {
-		return false, nil
-	}
-	created, err = c.revisionTracker.StartArtworkRevision(ctx, originalPath, metadata.ImageTypeToString(imageType))
-	if err != nil {
-		return false, fmt.Errorf("imagecache: track artwork revision: %w", err)
-	}
-	return created, nil
-}
-
 func (c *Cacher) trackRevision(ctx context.Context, imageType metadata.ImageType, originalPath string, variantPaths map[string]string) error {
 	if c == nil || c.revisionTracker == nil {
 		return nil
@@ -541,9 +517,9 @@ func putObjectWithRetry(ctx context.Context, putter ObjectPutter, key string, da
 		err := putter.Put(ctx, key, data)
 		if err != nil {
 			lastErr = err
-			// A full disk does not clear in a second, nor does a storage
-			// change that needs a restart; the job queue waits instead.
-			if attempt == maxAttempts-1 || errors.Is(err, syscall.ENOSPC) || blobstore.NeedsRestart(err) {
+			// A full disk does not clear in a second; the job queue waits
+			// for space instead.
+			if attempt == maxAttempts-1 || errors.Is(err, syscall.ENOSPC) {
 				break
 			}
 			timer := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
