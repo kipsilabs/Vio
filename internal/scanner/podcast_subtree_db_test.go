@@ -878,10 +878,15 @@ func TestStalePodcastScanLeavesNewerCatalogStateAlone(t *testing.T) {
 			f.scanFolder(t)
 
 			// The stale scan stops on the last episode it lists, after
-			// probing the others.
+			// probing the others. Touch that file so the unchanged-show
+			// fast path reads the show instead of skipping it.
 			last := e2
 			if tc.removed {
 				last = e3
+			}
+			touched := time.Now().Add(2 * time.Second)
+			if err := os.Chtimes(last, touched, touched); err != nil {
+				t.Fatalf("touch episode: %v", err)
 			}
 			gate.arm(t, last)
 			staleDone := make(chan error, 1)
