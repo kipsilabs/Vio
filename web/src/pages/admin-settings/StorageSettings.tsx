@@ -39,7 +39,6 @@ import {
 import { useAdminTaskJobs } from "@/hooks/queries/admin/taskJobs";
 import { useRestartKeys, type RestartKeyMatcher } from "@/hooks/useRestartKeys";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
-import { useT } from "@/i18n";
 import { toast } from "sonner";
 import { SaveBar } from "@/components/SaveBar";
 
@@ -285,7 +284,6 @@ function S3Group({
   publicBackendChangePending?: boolean;
   locationFieldsDisabled?: boolean;
 }) {
-  const t = useT();
   const keys = scope === "public" ? PUBLIC_S3_KEYS : PRIVATE_S3_KEYS;
   // A result shows only beside the values it checked, so Discard, or a reload
   // after a refused save, can't leave it beside others.
