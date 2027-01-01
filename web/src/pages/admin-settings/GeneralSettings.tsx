@@ -10,7 +10,7 @@ import { SettingField } from "./SettingField";
 import { SaveBar } from "@/components/SaveBar";
 import { FieldGroup } from "./FieldGroup";
 import { RedisGroup, type RedisUrlEditors } from "./RedisGroup";
-import { REDIS_KEYS } from "./redisDraft";
+import { REDIS_KEYS, type StagedRedisDb } from "./redisDraft";
 
 // Identity (server name, login subtitle) used to live on the Branding tab; it is
 // a plain server-wide value an admin looks for under General, so it saves with
