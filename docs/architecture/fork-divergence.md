@@ -457,3 +457,7 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `dc76146b19` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork scanner/playback shape.
 - Adopted #7550 in fork shape: procmem native-trim/quiet-hook registration and dynamic release hooks, idle database pool reset, workpoll/pglock node admission tweaks, scanner burst accounting, and metadata image-cache/local-artwork-copy queue changes with their tests. Kept the fork startup sequence in `cmd/silo/main.go` (registered the native trim and quiet hook before startup; omitted upstream's standalone transcode/proxy early branches absent from this fork) and kept the fork image-cache enable check because the fork's `ImageCacheProcessor` lacks the upstream outage tracker.
 - Deferred #7519 people search accent/typo forgiveness to a dedicated catalog search slice: it adds a `normalize_person_name` migration, rewrites `PersonRepository` search around new person search SQL, and needs a catalog DB contract entry outside the fork's unified DB contract list. Kept the fork catalog files and docs and recorded the named follow-up instead of silently dropping the feature.
+
+## 2027-01-01 upstream merge 9d10e1ac08
+
+- Merged upstream `Silo-Server/silo-server` main `9d10e1ac08` into `edge` with a real merge commit. Adopted #6955's blobstore local-artwork open fast path (`openregular` helpers, filesystem wiring, tests and blob-storage docs) cleanly with the fork tree.
