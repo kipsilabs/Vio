@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/cache"
+	"github.com/Silo-Server/silo-server/internal/database"
 	"github.com/Silo-Server/silo-server/internal/librarykind"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/notifications"
@@ -206,6 +207,11 @@ func (e *Executor) ingest(ctx context.Context, folder *models.MediaFolder, mode 
 		return nil, fmt.Errorf("library ingest executor is not fully configured")
 	}
 
+	if mode == scopeModeLibrary {
+		// Every folder of the library gets its own match workers. Together they
+		// must not take the connections that pages and small imports need.
+		ctx = database.WithBackgroundShare(ctx)
+	}
 	// Wrap the caller's context so we can cancel from CancelLibrary.
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
