@@ -461,3 +461,9 @@ deferrals). Git history preserves the earlier text.
 ## 2027-01-01 upstream merge 9d10e1ac08
 
 - Merged upstream `Silo-Server/silo-server` main `9d10e1ac08` into `edge` with a real merge commit. Adopted #6955's blobstore local-artwork open fast path (`openregular` helpers, filesystem wiring, tests and blob-storage docs) cleanly with the fork tree.
+
+## 2027-01-01 upstream merge e10fc10dc0
+
+- Merged upstream `Silo-Server/silo-server` main `e10fc10dc0` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork scanner/catalog shapes.
+- Adopted #7340 in fork shape: podcast rescans skip unchanged shows by their stored fingerprint, admin refresh paths carry `WithPodcastReread`, and the fork docs and unified DB contract list record the new tests (kept the split `db-contracts/internal/scanner.txt` entry folded into the fork's unified list).
+- Adopted #6966 episode filter-list reads per show (`episodeShowValuesSource` and browse call sites) with its DB pin test, and #7414's `catalog_item_change_queue` plan-stability migration with its two DB pin tests. Kept the fork's existing item-change outbox test alongside the new plan tests.
