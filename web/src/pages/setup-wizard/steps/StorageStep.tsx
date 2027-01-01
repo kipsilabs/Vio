@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
 import {
@@ -14,7 +14,13 @@ import { settingsRestartPending } from "@/hooks/admin/useSettingsHealth";
 import { useMounted } from "@/hooks/useMounted";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
 import { useT, type MessageKey, type Translate } from "@/i18n";
-import { REDIS_KEYS, keepSavedRedisUrl, stageRedisUrl } from "@/pages/admin-settings/redisDraft";
+import {
+  REDIS_KEYS,
+  keepSavedRedisUrl,
+  stageRedisDb,
+  stageRedisUrl,
+  type StagedRedisDb,
+} from "@/pages/admin-settings/redisDraft";
 import {
   SettingField,
   SettingFieldRow,
@@ -432,6 +438,7 @@ export function StorageStep() {
     private: false,
   });
   const redisCheck = useConnectionCheck("redis", form, REDIS_KEYS);
+  const stagedRedisDb = useRef<StagedRedisDb["current"]>(null);
   const publicCheck = useConnectionCheck("s3_public", form, PUBLIC_S3_KEYS);
   const privateCheck = useConnectionCheck("s3_private", form, PRIVATE_S3_KEYS);
 
@@ -599,8 +606,8 @@ export function StorageStep() {
               hint="redis://localhost:6379"
               value={form.getValue("redis.url")}
               configured={redisSaved}
-              onChange={(v) => stageRedisUrl(form, v)}
-              onKeep={() => keepSavedRedisUrl(form)}
+              onChange={(v) => stageRedisUrl(form, v, stagedRedisDb)}
+              onKeep={() => keepSavedRedisUrl(form, stagedRedisDb)}
               managedByEnv={form.envVar("redis.url")}
             />
             <SettingField
@@ -608,7 +615,7 @@ export function StorageStep() {
               type="number"
               description={t("web.setup.storage.redisDbDescription")}
               value={form.getValue("redis.db")}
-              onChange={(v) => form.setValue("redis.db", v)}
+              onChange={(v) => stageRedisDb(form, v, stagedRedisDb)}
               managedByEnv={form.envVar("redis.db")}
             />
             <ConnectionCheckAction
