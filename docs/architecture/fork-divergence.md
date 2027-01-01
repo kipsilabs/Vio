@@ -491,3 +491,8 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `b059e6c217` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork playback shape.
 - Adopted #4684 admin settings save recovery in fork shape: `useSettingsForm` reload handling, connection checks tied to checked values, staged Redis db ownership and updated admin settings surfaces/tests.
 - Deferred #4622 detached-stop watch-time accounting and #4625 admin-stop termination recording to an E4 playback port: both depend on upstream playback end-claim/planstore/protocol shapes and a new playback attempt migration absent from this fork, and need full matrix gating. Kept the fork playback files and docs and recorded both named follow-ups instead of silently dropping them.
+
+## 2027-01-02 upstream merge 1f43696fd2
+
+- Merged upstream `Silo-Server/silo-server` main `1f43696fd2` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork mediaprobe shape.
+- Adopted #7601 in fork shape: Dolby Atmos and HE-AAC detection now reads the audio frames in the container probe fastpath (`container_aac.go`, AC-3/E-AC-3 frame parsing, Matroska/MP4 wiring) instead of falling back to FFprobe, with the upstream mediaprobe and scanner parity tests.
