@@ -85,6 +85,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/historyimport"
 	"github.com/Silo-Server/silo-server/internal/idgen"
 	"github.com/Silo-Server/silo-server/internal/imagecache"
+	"github.com/Silo-Server/silo-server/internal/imageutil"
 	"github.com/Silo-Server/silo-server/internal/intromarkers"
 	"github.com/Silo-Server/silo-server/internal/jellycompat"
 	"github.com/Silo-Server/silo-server/internal/keptsub"
@@ -929,6 +930,10 @@ func main() {
 		"etag", contractETag)
 
 	serving := !*migrateOnly && !*migrateStatus && *migrateDownTo < 0
+	// Let procmem release native allocator pages and idle database pools when
+	// the process is quiet; .env is loaded below before Configure runs.
+	procmem.RegisterNativeTrim(imageutil.TrimNativeMemory)
+	procmem.RegisterQuietHook(database.ResetOpenPools)
 	startupDone := procmem.BeginStartup()
 
 	// Step 1: Bootstrap from .env
@@ -4916,6 +4921,7 @@ func main() {
 				}()
 			}
 			slog.Info("deferred startup init completed", "steps", len(backgroundInit), "duration", time.Since(start))
+			procmem.ReleaseNow()
 		}()
 	}
 
