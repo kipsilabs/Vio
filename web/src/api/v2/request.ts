@@ -604,7 +604,7 @@ export async function withV2Deadline<T>(
 ): Promise<T> {
   const deadline = startRequestDeadline(
     timeoutMs,
-    () => new V2TimeoutError(v2Operations[key], timeoutMs),
+    () => new V2TimeoutError(key, timeoutMs),
     callerSignal,
   );
   try {
@@ -671,7 +671,7 @@ export async function decodeV2Response<K extends V2OperationKey>(
   key: K,
   res: Response,
 ): Promise<V2Result<K>> {
-  const operationId: string = v2Operations[key];
+  const operationId: string = key;
   if (res.ok) {
     const decoded = await readBody(res, operationId);
     return brand(decoded as SuccessOf<OperationOf<K>>);
