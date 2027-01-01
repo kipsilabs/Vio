@@ -11,7 +11,7 @@ import (
 // ProcessMovieClaimForTest runs a claimed job on the test goroutine so
 // callbacks can use fixture helpers that call testing.T.Fatal.
 func (w *MatchWorker) ProcessMovieClaimForTest(ctx context.Context, job models.MovieMatchJob) bool {
-	defer w.releaseMovieLeases([]models.MovieMatchJob{job})
+	defer w.releaseMovieLeases(ctx, []models.MovieMatchJob{job})
 	return w.processQueuedMovieFile(ctx, job, &sync.Map{})
 }
 

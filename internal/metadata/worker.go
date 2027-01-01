@@ -825,7 +825,7 @@ func (w *MatchWorker) processQueuedMovieFiles(ctx context.Context, jobs []models
 	if len(jobs) == 0 {
 		return 0
 	}
-	defer w.releaseMovieLeases(jobs)
+	defer w.releaseMovieLeases(ctx, jobs)
 
 	jobChan := make(chan models.MovieMatchJob, len(jobs))
 	for _, job := range jobs {
@@ -855,7 +855,7 @@ func (w *MatchWorker) processQueuedMovieFiles(ctx context.Context, jobs []models
 	return int(processed.Load())
 }
 
-func (w *MatchWorker) releaseMovieLeases(jobs []models.MovieMatchJob) {
+func (w *MatchWorker) releaseMovieLeases(ctx context.Context, jobs []models.MovieMatchJob) {
 	if w == nil || w.movieClaimer == nil {
 		return
 	}
@@ -866,7 +866,7 @@ func (w *MatchWorker) releaseMovieLeases(jobs []models.MovieMatchJob) {
 		}
 	}
 	for token := range tokens {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_, err := w.movieClaimer.ReleaseLease(releaseCtx, token)
 		cancel()
 		if err != nil {
@@ -1295,7 +1295,7 @@ func (w *MatchWorker) processSeriesRoots(ctx context.Context, jobs []models.Seri
 	if len(jobs) == 0 {
 		return 0, nil
 	}
-	defer w.releaseSeriesLeases(jobs)
+	defer w.releaseSeriesLeases(ctx, jobs)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1338,7 +1338,7 @@ func (w *MatchWorker) processSeriesRoots(ctx context.Context, jobs []models.Seri
 	return int(processed.Load()), firstErr
 }
 
-func (w *MatchWorker) releaseSeriesLeases(jobs []models.SeriesRootMatchJob) {
+func (w *MatchWorker) releaseSeriesLeases(ctx context.Context, jobs []models.SeriesRootMatchJob) {
 	if w == nil || w.seriesClaimer == nil {
 		return
 	}
@@ -1349,7 +1349,7 @@ func (w *MatchWorker) releaseSeriesLeases(jobs []models.SeriesRootMatchJob) {
 		}
 	}
 	for token := range tokens {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_, err := w.seriesClaimer.ReleaseLease(releaseCtx, token)
 		cancel()
 		if err != nil {
