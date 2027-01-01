@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,13 +32,14 @@ const OTHER_KEY = "server.public_url";
 
 function Harness() {
   const form = useSettingsForm({ keys: [...REDIS_KEYS, OTHER_KEY] });
+  const stagedDb = useRef<string | null>(null);
   return (
     <>
       <RedisGroup
         form={form}
         restartKeys={{ has: () => false }}
         secrets={{ keepSaved: form.resetValue, setSecret: form.setValue, disabled: false }}
-        savesAndDiscards={0}
+        stagedDb={stagedDb}
       />
       {/* Another setting on the same page, so an edit can stay staged. */}
       <input

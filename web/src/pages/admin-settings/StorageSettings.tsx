@@ -39,6 +39,7 @@ import {
 import { useAdminTaskJobs } from "@/hooks/queries/admin/taskJobs";
 import { useRestartKeys, type RestartKeyMatcher } from "@/hooks/useRestartKeys";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
+import { useT } from "@/i18n";
 import { toast } from "sonner";
 import { SaveBar } from "@/components/SaveBar";
 
