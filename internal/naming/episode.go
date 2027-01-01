@@ -732,7 +732,9 @@ func nextEpisodeInRange(name string, offset int, season int, allowX bool, maxMar
 		marker = name[position]
 		position++
 		start = position
-		position = digitRunEnd(name, position)
+		for position < len(name) && name[position] >= '0' && name[position] <= '9' {
+			position++
+		}
 		number = parseMarkedEpisodeNumber(marker, name[start:position], maxMarkedDigits)
 	}
 	if (!marked && (!separator || spaced || separatorByte == '_')) || number == 0 || !episodeNumberBoundary(name, position) {
