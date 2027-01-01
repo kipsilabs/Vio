@@ -34,6 +34,9 @@ type mkvProbeTrack struct {
 	tags         map[string]string
 	start, end   float64
 	first        byteSpan
+	ac3          Stream // of the first block
+	ac3Blocks    int    // compared so far
+	ac3Changes   bool   // so FFprobe has to describe the track
 	hasTail      bool
 }
 
