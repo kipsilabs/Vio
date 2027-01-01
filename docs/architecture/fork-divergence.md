@@ -485,3 +485,9 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `67a8785c8b` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork naming/playback/userstore shapes.
 - Adopted #7589 YouTube date-built episode numbers in fork shape: labeled episode codes up to nine digits, date-built range bounds, notification ordinal exclusion, section/watchtogether/web notification updates, docs and combined naming tests.
 - Deferred #7574 playback AdminDefaults progress-threshold caching to an E4 playback port (it changes playback/jellycompat handler wiring and needs full matrix gating), and #7123 webhook-sync mark-unplayed history-lock coordination to a dedicated userstore/webhook-sync batch (fork progress/watchstate shapes differ and its new DB contract tests use split list files). Kept the fork files across both surfaces and recorded named follow-ups rather than silently dropping them.
+
+## 2027-01-01 upstream merge b059e6c217
+
+- Merged upstream `Silo-Server/silo-server` main `b059e6c217` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork playback shape.
+- Adopted #4684 admin settings save recovery in fork shape: `useSettingsForm` reload handling, connection checks tied to checked values, staged Redis db ownership and updated admin settings surfaces/tests.
+- Deferred #4622 detached-stop watch-time accounting and #4625 admin-stop termination recording to an E4 playback port: both depend on upstream playback end-claim/planstore/protocol shapes and a new playback attempt migration absent from this fork, and need full matrix gating. Kept the fork playback files and docs and recorded both named follow-ups instead of silently dropping them.
