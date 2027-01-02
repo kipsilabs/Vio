@@ -143,12 +143,14 @@ func renderPlaylist(segs []segment, targetSeconds int, start time.Duration) []by
 			fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", splice)
 		}
 	}
-	for i, s := range segs {
+	var prevRun *runDir
+	for _, s := range segs {
 		writeSplices(&b, splice, s.splice)
 		splice = s.splice
-		if s.mp4() && (i == 0 || s.run != segs[i-1].run) {
+		if s.mp4() && s.run != prevRun {
 			fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initName(s.run.number))
 		}
+		prevRun = s.run
 		fmt.Fprintf(&b, "#EXTINF:%.*f,\n%s\n", decimals, s.duration, s.name)
 	}
 	return b.Bytes()
