@@ -85,7 +85,7 @@ func TestCollectionSyncPausesScheduleThatNeverRunsDB(t *testing.T) {
 	}
 	poll := func() {
 		t.Helper()
-		if _, err := scheduler.RunOnce(ctx); err != nil {
+		if _, err := scheduler.RunOnce(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -117,11 +117,7 @@ export function VotingStage({
           emptyText={t("web.watchTogether.voting.empty")}
         />
       </section>
-      <InviteBar
-        room={room}
-        isHost={isHost}
-        onSetPolicy={onSetPolicy}
-      />
+      <InviteBar room={room} isHost={isHost} onSetPolicy={onSetPolicy} />
     </div>
   );
 }

@@ -5,9 +5,9 @@ import { describe, expect, it } from "vitest";
 import type { AccountIdentity } from "@/hooks/queries/account";
 import type { AuthProviderOption } from "@/hooks/useAuth";
 
+import { isLoopbackURL } from "@/lib/loopbackUrl";
 import {
   buildJellyfinUsername,
-  isLoopbackURL,
   jellyfinUsernameIssue,
   resolveSiloSignIn,
 } from "./connectApps";

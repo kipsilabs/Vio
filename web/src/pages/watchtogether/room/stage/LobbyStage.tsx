@@ -131,11 +131,7 @@ export function LobbyStagedStage({
         )}
       </StagedHero>
       <ReadyCheckRow room={room} />
-      <InviteBar
-        room={room}
-        isHost={isHost}
-        onSetPolicy={onSetPolicy}
-      />
+      <InviteBar room={room} isHost={isHost} onSetPolicy={onSetPolicy} />
     </div>
   );
 }
