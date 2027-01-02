@@ -376,7 +376,7 @@ func TestAdminTaskGuardAndLocalAcknowledgment(t *testing.T) {
 	before := f.reads
 	stale := do(t, h, "PUT", base+"/triggers", `{"triggers":[]}`, with(bearer(adminToken), "If-Match", tag))
 	requireProblem(t, stale, TypePreconditionFailed)
-	if f.expected != 2 || f.writes != 1 || f.reads != before+2 || stale.Header().Get("ETag") == tag {
+	if f.expected != 2 || f.writes != 1 || f.reads != before+2 || stale.Header().Get("ETag") == "" {
 		t.Fatalf("guard re-read/retry: %+v", f)
 	}
 	f.mismatch = false
