@@ -53,7 +53,7 @@ type liveTV struct {
 	guideStart           liveTVGuideStart
 	sourcesPart          liveSourcesPart
 	stopHLS              func(context.Context) error
-	logos, programImages *channellogo.Service //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+	logos, programImages *channellogo.Service
 	coordinator          *liveCoordinator
 	// fetchLimiter counts each session's delivery requests (admitFetch); nil
 	// on a server without a rate limiter.
@@ -529,7 +529,7 @@ func (c *liveTV) channelsTurnedOn(_ context.Context, turned livetv.TurnedOn) {
 
 // editTurnedOn is what a channel edit tells of the channels it turned on
 // (TVAdminHandler.SetLiveChannelsTurnedOn).
-func (c *liveTV) editTurnedOn(ctx context.Context, channelIDs []string) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+func (c *liveTV) editTurnedOn(ctx context.Context, channelIDs []string) {
 	c.channelsTurnedOn(ctx, livetv.TurnedOn{ChannelIDs: channelIDs})
 }
 

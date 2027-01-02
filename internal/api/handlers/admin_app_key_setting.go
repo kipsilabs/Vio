@@ -139,37 +139,3 @@ func (h *AdminHandler) checkPublicURLSetting(ctx context.Context, tx pgx.Tx, bef
 	}
 	return breakGlassError(auth.CheckPublicURLChange(ctx, tx, signInSettingsOf(before), signInSettingsOf(after)))
 }
-
-// touchesAppKeySwitch reports whether a write of keys could turn the app key
-// switch off: it names auth.app_key_sign_in or demo.enabled.
-func touchesAppKeySwitch(keys ...string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	for _, key := range keys {
-		if key == config.AuthAppKeySignInSettingKey || key == demomode.SettingKey {
-			return true
-		}
-	}
-	return false
-}
-
-// inSwitchWriteTx runs write in a transaction that takes, when locking is
-// set, the ownership lock (shared) and then every plugin installation row
-// (share) before anything else (auth.LockSwitchWrite), so the settings lock
-// the write takes next, the Owner check under it (auth.CheckSwitchOffActor)
-// and the sweep come after them. The orders are ownership then settings
-// (this write), ownership then account rows (an ownership transfer), account
-// row then settings (key and password sign-in), and installation row then
-// settings (this write, a plugin write, a provider-bound key's sign-in):
-// nothing holds the settings lock while it waits for the ownership lock or
-// an installation row. Otherwise, or with no database, write runs with no
-// transaction of its own (nil), as before.
-func (h *AdminHandler) inSwitchWriteTx(ctx context.Context, locking bool, write func(tx pgx.Tx) error) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if !locking || h.pool == nil {
-		return write(nil)
-	}
-	return pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
-		if err := auth.LockSwitchWrite(ctx, tx); err != nil {
-			return err
-		}
-		return write(tx)
-	})
-}

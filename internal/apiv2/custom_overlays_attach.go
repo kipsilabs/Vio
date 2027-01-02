@@ -6,35 +6,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
-	"github.com/Silo-Server/silo-server/internal/overlays"
 )
-
-// customOverlayDefinitionsFor lists active server-defined custom overlays for
-// getOverlayConfig, omitting broken collection overlays and image refs that
-// have been deleted from the overlay image library.
-func (reg *Registry) customOverlayDefinitionsFor(ctx context.Context, images []OverlayImage) []CustomOverlayDefinition { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	out := []CustomOverlayDefinition{}
-	if reg.deps.CustomOverlays == nil {
-		return out
-	}
-	defs, err := reg.deps.CustomOverlays.ListDefinitions(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "listing custom overlay definitions failed", "component", "api", "error", err)
-		return out
-	}
-	liveImageRefs := make(map[string]struct{}, len(images))
-	for _, img := range images {
-		liveImageRefs[img.Ref] = struct{}{}
-	}
-	out = make([]CustomOverlayDefinition, 0, len(defs))
-	for _, d := range defs {
-		if d.Source == overlays.SourceCollection && (d.CollectionID == nil || *d.CollectionID == "") {
-			continue
-		}
-		out = append(out, customOverlayDefinitionOf(d, liveImageRefs))
-	}
-	return out
-}
 
 // attachCustomOverlays enriches a slice of CatalogItem pointers in one batched
 // indexed query. Failures degrade cleanly rather than failing card listings.
@@ -90,34 +62,4 @@ func (reg *Registry) attachCustomOverlaysFromContext(ctx context.Context, cards 
 		filter = handlers.AccessFilterFromContext(ctx, "")
 	}
 	reg.attachCustomOverlays(ctx, filter, cards...)
-}
-
-func attachCustomOverlaysToGroups[T any](reg *Registry, ctx context.Context, groups []T, itemsOf func(*T) []CatalogItem) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if reg.deps.CustomOverlays == nil || len(groups) == 0 {
-		return
-	}
-	var ptrs []*CatalogItem
-	for i := range groups {
-		items := itemsOf(&groups[i])
-		for j := range items {
-			ptrs = append(ptrs, &items[j])
-		}
-	}
-	reg.attachCustomOverlaysFromContext(ctx, ptrs...)
-}
-
-func (reg *Registry) attachCustomOverlaysToSections(ctx context.Context, sections []Section) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	attachCustomOverlaysToGroups(reg, ctx, sections, func(s *Section) []CatalogItem { return s.Items })
-}
-
-func (reg *Registry) attachCustomOverlaysToRecommendationRows(ctx context.Context, rows []RecommendationRow) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	attachCustomOverlaysToGroups(reg, ctx, rows, func(r *RecommendationRow) []CatalogItem { return r.Items })
-}
-
-func catalogItemPtrs(items []CatalogItem) []*CatalogItem { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	ptrs := make([]*CatalogItem, len(items))
-	for i := range items {
-		ptrs[i] = &items[i]
-	}
-	return ptrs
 }

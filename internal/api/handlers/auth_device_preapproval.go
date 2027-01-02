@@ -8,7 +8,6 @@ import (
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/ratelimit"
 )
 
 // PreapproveDeviceLogin approves a sign-in in advance, as the caller's own
@@ -115,20 +114,4 @@ func devicePreapprovalError(err error) error {
 	}
 	out.cause = err
 	return out
-}
-
-// devicePollError maps the poll failures a pre-approved request adds.
-func devicePollError(err error) *APIError { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	var attempts *auth.DevicePreapprovalAttemptsError
-	switch {
-	case errors.As(err, &attempts):
-		e := apiError(http.StatusTooManyRequests, "rate_limited", "Too many wrong binding secrets for this sign-in. Try again later.")
-		e.RetryAfter = ratelimit.RetryAfterSeconds(attempts.RetryAfter)
-		return e
-	case errors.Is(err, auth.ErrProviderUnavailable):
-		e := apiError(http.StatusServiceUnavailable, "provider_unavailable", "The sign-in provider this device was approved through is unavailable; try again later")
-		e.RetryAfter = 60
-		return e
-	}
-	return nil
 }

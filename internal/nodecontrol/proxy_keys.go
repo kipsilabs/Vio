@@ -1,9 +1,6 @@
 package nodecontrol
 
 import (
-	"encoding/json"
-	"fmt"
-
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
@@ -43,20 +40,6 @@ func (StreamTokenKeys) Schema(huma.Registry) *huma.Schema {
 		Required:             []string{"keys"},
 		Properties:           map[string]*huma.Schema{"keys": {Type: huma.TypeArray, Items: key}},
 	}
-}
-
-// proxyStreamTokenKeys is the key set a proxy's document carries for keys, or
-// nil for none. It encodes the set once to check it: the document's revision
-// is a hash of its JSON, and a set that does not encode would leave the hash
-// of nothing.
-func proxyStreamTokenKeys(keys streamtoken.KeySet) (*StreamTokenKeys, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	if _, err := json.Marshal(keys); err != nil {
-		return nil, fmt.Errorf("stream token keys for a proxy document: %w", err)
-	}
-	return &StreamTokenKeys{KeySet: keys}, nil
 }
 
 // TokenKeys is the public stream token key set of the document, nil when it

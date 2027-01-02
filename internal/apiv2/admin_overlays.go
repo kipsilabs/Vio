@@ -617,41 +617,6 @@ func adminCustomOverlayOf(ov overlays.CustomOverlay) AdminCustomOverlay {
 	return out
 }
 
-func customOverlayDefinitionOf(ov overlays.CustomOverlay, liveImageRefs map[string]struct{}) CustomOverlayDefinition { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	out := CustomOverlayDefinition{
-		ID:              overlays.CustomOverlayID(ov.Slug),
-		Slug:            ov.Slug,
-		Name:            ov.Name,
-		Description:     ov.Description,
-		Label:           ov.Label,
-		Source:          ov.Source,
-		LabelMode:       ov.LabelMode,
-		DefaultEnabled:  ov.DefaultEnabled,
-		DefaultPosition: ov.DefaultPosition,
-		SortOrder:       ov.SortOrder,
-	}
-	if ov.DefaultAccent != nil {
-		out.DefaultAccent = *ov.DefaultAccent
-	}
-	if ov.Image != nil {
-		if _, ok := liveImageRefs[*ov.Image]; ok {
-			out.Image = *ov.Image
-		}
-	}
-	if len(ov.ValueImages) > 0 {
-		filtered := make(map[string]string, len(ov.ValueImages))
-		for k, ref := range ov.ValueImages {
-			if _, ok := liveImageRefs[ref]; ok {
-				filtered[k] = ref
-			}
-		}
-		if len(filtered) > 0 {
-			out.ValueImages = filtered
-		}
-	}
-	return out
-}
-
 func overlayInputFromPut(slug string, b AdminCustomOverlayPut) overlays.CustomOverlayInput {
 	enabled := true
 	if b.DefaultEnabled != nil {

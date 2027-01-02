@@ -5,8 +5,6 @@ import (
 	"log/slog"
 	"slices"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/httpstream"
 )
 
 const (
@@ -81,7 +79,6 @@ type savedProgress struct {
 // while another server holds the session, or the client's reports.
 type unheldProgress struct {
 	savedProgress
-	segments httpstream.RecentSegments //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 	position positionProgress
 	seen     time.Time
 }

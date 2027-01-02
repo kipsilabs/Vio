@@ -627,48 +627,6 @@ func tvTargetKeysSQL(where string) string {
 			FROM tv_access_allowances a WHERE ` + where
 }
 
-// A selective restore compares targets without copying their names into
-// the account document. Escaped group names could exceed both the string
-// and account limits. Hash the same target key on both sides of the restore.
-func tvRestoreTargetsSQL(where string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return `SELECT CASE WHEN ` + tvRestrictedSQL + ` THEN ARRAY(
-			SELECT DISTINCT CASE WHEN k = '` + tvReachAll + `' THEN k
-				ELSE encode(sha256(convert_to(k, 'UTF8')), 'hex') END
-			FROM (` + tvTargetKeysSQL(where) + `) targets ORDER BY 1)
-		ELSE ` + tvReachAllSQL + ` END`
-}
-
-// Project the targets in the account read itself. The default mode and
-// administrator accounts need no allowance lookup.
-func tvAccountTargetsSQL(allowances bool) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if !allowances {
-		return tvReachAllSQL
-	}
-	return `CASE WHEN u.role = 'admin' THEN ` + tvReachAllSQL + ` ELSE (` +
-		tvRestoreTargetsSQL(`a.access_group_id = u.access_group_id OR (a.user_id = u.id AND a.profile_id IS NULL)`) +
-		`) END`
-}
-
-// tvGroupTargets is what an account in group (nil for none) would reach of
-// Live here through it, as target keys: its allowances in restricted
-// mode, tvReachAll in everyone mode, for an administrator, or in a
-// database from before allowances.
-func tvGroupTargets(ctx context.Context, q queryer, group *int64, role string) ([]string, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	tables, err := readTVTables(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	if !tables.allowances || role == models.RoleAdmin {
-		return []string{tvReachAll}, nil
-	}
-	reach := []string{}
-	err = q.QueryRow(ctx, tvRestoreTargetsSQL(`a.access_group_id = $1::bigint`), group).Scan(&reach)
-	if err != nil {
-		return nil, fmt.Errorf("reading the Live targets of an access group: %w", err)
-	}
-	return reach, nil
-}
-
 // tvInviteeReach is the Live reach an account created now as user would
 // have in q's database: its access group's allowances in restricted mode
 // (a new account holds none of its own), everything in everyone mode, for
