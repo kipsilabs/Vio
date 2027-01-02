@@ -2176,3 +2176,10 @@
 ./internal/scanqueue TestScanProgressIsStoredByTheClockDB
 ./internal/audiobooks TestABSRefusedSignInLeavesNoLoginSessionDB
 ./internal/audiobooks TestJWTSecretIsSharedByServersOnANewDatabaseDB
+./internal/jellycompat TestResumeSharedEpisodeSourcesDB
+./internal/jellycompat TestEpisodeNamesItsOwnSeasonDB
+./internal/jellycompat TestLibraryImageReadFailuresDB
+./internal/jellycompat TestLookupRenewsOnlyTheExpiryDB
+./internal/jellycompat TestPlayedPagesSkipOnlyVisibleTitlesDB
+./internal/jellycompat TestResumeMovieAfterNewerEpisodeDB
+./internal/jellycompat TestShorterSessionLimitReachesStoredSessionsDB
