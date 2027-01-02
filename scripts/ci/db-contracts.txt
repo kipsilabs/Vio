@@ -2174,3 +2174,5 @@
 
 # Reporting a phase of a scan does not write it to the database at once.
 ./internal/scanqueue TestScanProgressIsStoredByTheClockDB
+./internal/audiobooks TestABSRefusedSignInLeavesNoLoginSessionDB
+./internal/audiobooks TestJWTSecretIsSharedByServersOnANewDatabaseDB

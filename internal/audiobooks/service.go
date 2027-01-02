@@ -12,7 +12,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/recommendations"
 	"github.com/Silo-Server/silo-server/internal/scanner"
-	"github.com/Silo-Server/silo-server/internal/serversettings"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,7 +46,7 @@ type ABSHandlerDeps struct {
 	Pool     *pgxpool.Pool
 	Items    *catalog.ItemRepository
 	Files    *scanner.FileRepository
-	Settings serversettings.SettingsStore // encrypting decorator in production
+	Settings ABSSettingsStore // encrypting decorator in production
 	// DemoSettings reads demo.enabled for sign-out (the shared
 	// demomode.Setting in production); nil reads Settings directly.
 	DemoSettings abs.DemoSettingsReader
