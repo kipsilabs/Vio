@@ -6,11 +6,7 @@ import type { AccountIdentity } from "@/hooks/queries/account";
 import type { AuthProviderOption } from "@/hooks/useAuth";
 
 import { isLoopbackURL } from "@/lib/loopbackUrl";
-import {
-  buildJellyfinUsername,
-  jellyfinUsernameIssue,
-  resolveSiloSignIn,
-} from "./connectApps";
+import { buildJellyfinUsername, jellyfinUsernameIssue, resolveSiloSignIn } from "./connectApps";
 
 describe("buildJellyfinUsername", () => {
   it("joins the account and profile with the separator the resolver expects", () => {
