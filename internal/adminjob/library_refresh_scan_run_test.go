@@ -141,6 +141,11 @@ func (oneMovieLister) ListLibraryItems(context.Context, int, LibraryRefreshMode)
 // cancelingRefresher commits its item just as the job is canceled.
 type cancelingRefresher struct{ cancel context.CancelFunc }
 
+func (r cancelingRefresher) RefreshItem(context.Context, string) error {
+	r.cancel()
+	return nil
+}
+
 func (r cancelingRefresher) RefreshItemForLibrary(context.Context, string, int) error {
 	r.cancel()
 	return nil
