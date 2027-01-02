@@ -88,7 +88,7 @@ func TestSeriesSeasonAvailabilityParkedRowsPlanDB(t *testing.T) {
 			unlisted boolean NOT NULL DEFAULT false, metadata_source text NOT NULL DEFAULT 'provider');
 		CREATE INDEX ON episodes (series_id, season_number, episode_number);
 		CREATE INDEX ON episodes (series_id, (COALESCE(file_season_number, season_number)), (COALESCE(file_episode_number, episode_number)));
-		CREATE TEMP TABLE media_files (id integer PRIMARY KEY, episode_id text, media_folder_id integer, resolution text,
+		CREATE TEMP TABLE media_files (id integer PRIMARY KEY, episode_id text, media_folder_id integer, shared_library_ids integer[] NOT NULL DEFAULT '{}', resolution text,
 			missing_since timestamptz, multi_episode_start integer, multi_episode_end integer);
 		CREATE INDEX ON media_files (episode_id);
 		CREATE TEMP TABLE episode_libraries (episode_id text, media_folder_id integer, PRIMARY KEY (episode_id, media_folder_id));

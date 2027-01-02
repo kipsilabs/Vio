@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -601,6 +603,22 @@ func (r *LibraryItemRepository) ReconcileBookCleanupTx(ctx context.Context, tx p
 }
 
 func (r *LibraryItemRepository) reconcileMembershipsTx(ctx context.Context, tx pgx.Tx, folderID int, contentIDs, protectedPathPrefixes []string, onlyFileless bool, scope *BookCleanupScope) (int, int, []string, error) {
+	if scope != nil && len(scope.SeenPaths) > 0 {
+		if _, err := tx.Exec(ctx, `CREATE TEMP TABLE book_scan_seen_paths (path text COLLATE "C" PRIMARY KEY) ON COMMIT DROP`); err != nil {
+			return 0, 0, nil, fmt.Errorf("creating book scan observations: %w", err)
+		}
+		next, stop := iter.Pull(maps.Keys(scope.SeenPaths))
+		defer stop()
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "book_scan_seen_paths"}, []string{"path"}, pgx.CopyFromFunc(func() ([]any, error) {
+			path, ok := next()
+			if !ok {
+				return nil, nil
+			}
+			return []any{path}, nil
+		})); err != nil {
+			return 0, 0, nil, fmt.Errorf("writing book scan observations: %w", err)
+		}
+	}
 	mode := reconcileMissingFiles
 	if onlyFileless {
 		mode = reconcileRelinks
