@@ -66,7 +66,8 @@ func registerTVCapabilities(reg *Registry) {
 				return nil, serviceProblem(err)
 			}
 			homeRows := false
-			if capability.Enabled && profile.Allowed && reg.deps.TVHomeRows != nil {
+			// A remote-playback handoff may not read the rows themselves.
+			if capability.Enabled && profile.Allowed && reg.deps.TVHomeRows != nil && !claimsFrom(ctx).IsRemotePlayback() {
 				if homeRows, err = reg.deps.TVHomeRows.HasHomeRows(ctx, scope.UserID, scope.ProfileID); err != nil {
 					return nil, serviceProblem(err)
 				}

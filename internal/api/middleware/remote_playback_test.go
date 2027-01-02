@@ -58,6 +58,8 @@ func TestRequireAuthBindsRemotePlaybackSession(t *testing.T) {
 		{"read the account", http.MethodGet, "/api/v2/account/me", handoffProfile, true},
 		{"sign out", http.MethodPost, "/api/v2/auth/logout", handoffProfile, true},
 		{"play as another profile", http.MethodPost, "/api/v2/playback/start", "parent", false},
+		{"start a channel without a profile header", http.MethodPost, "/api/v2/tv/channels/ch-5/session", "", true},
+		{"start a channel as another profile", http.MethodPost, "/api/v2/tv/channels/ch-5/session", "parent", false},
 		{"list accounts as an admin", http.MethodGet, "/api/v2/admin/users", "", false},
 		{"approve a device login", http.MethodPost, "/api/v2/auth/device/approve", "", false},
 		{"approve a handoff", http.MethodPost, "/api/v2/auth/device/approve-handoff", handoffProfile, false},
@@ -214,6 +216,14 @@ func TestRemotePlaybackRoutesAgainstContract(t *testing.T) {
 		"getOverlayConfig": false, "listSubtitleSync": false, "getSubtitleSync": false, "startSubtitleSync": false,
 		"setSubtitleTiming": false, "getStoredSubtitleSync": false, "syncStoredSubtitle": false,
 		"setStoredSubtitleTiming": false, "getViewerSubtitleMetadata": false,
+		// The HLS URL a token-carrying plan publishes, and its segments.
+		"getPlaybackManifestByReference": false, "headPlaybackManifestByReference": false,
+		"getPlaybackSegmentByReference": false,
+		// A TV channel sent to the device, and its guide.
+		"getTVCapabilities": false, "listTVChannels": false, "getTVChannel": false, "listTVGroups": false,
+		"listTVCollections": false, "getTVGuide": false, "getTVOnNow": false, "getTVProgram": false,
+		"tuneTVChannel": false, "startTVLiveSession": false, "getTVLiveSession": false,
+		"heartbeatTVLiveSession": false, "stopTVLiveSession": false,
 	}
 	seen := map[string]bool{}
 	for p, ops := range contract.Paths {
@@ -233,6 +243,11 @@ func TestRemotePlaybackRoutesAgainstContract(t *testing.T) {
 			}
 			if allowed && (op.Class == "acting_admin" || op.Class == "permission_gated" || strings.HasPrefix(p, "/api/v2/admin") || refused[op.OperationID]) {
 				t.Errorf("handoff admits %s %s (%s, %s)", method, p, op.OperationID, op.Class)
+			}
+			// Live TV is closed beyond the operations above: a new one is
+			// decided on, not admitted by a pattern.
+			if _, listed := clientOps[op.OperationID]; allowed && !listed && strings.HasPrefix(p, "/api/v2/tv/") {
+				t.Errorf("handoff admits %s %s (%s)", method, p, op.OperationID)
 			}
 		}
 	}
