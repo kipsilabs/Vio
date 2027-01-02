@@ -119,7 +119,7 @@ func (r *ReleaseRepository) RecordAvailabilityForPaths(ctx context.Context, libr
 		WITH scoped AS MATERIALIZED (
 			SELECT mf.id, mf.episode_id, mf.multi_episode_end > mf.multi_episode_start AS spans
 			FROM media_files mf
-			WHERE mf.media_folder_id = $1
+			WHERE ` + catalog.FileInLibrariesSQL("mf", "ARRAY[$1]::int[]") + `
 			  AND mf.missing_since IS NULL
 			  AND mf.episode_id IS NOT NULL
 			  AND (` + strings.Join(scopeConds, " OR ") + `)
@@ -290,10 +290,10 @@ func (r *ReleaseRepository) RecordItemAvailabilityForPaths(ctx context.Context, 
 	}
 	query := `
 		INSERT INTO ` + k.AvailabilityTable + ` ` + insertCols + `
-		SELECT DISTINCT mf.media_folder_id, mi.content_id` + selectExtra + `
+		SELECT DISTINCT $1::int, mi.content_id` + selectExtra + `
 		FROM media_files mf
 		JOIN media_items mi ON mi.content_id = mf.content_id AND mi.type = $2
-		WHERE mf.media_folder_id = $1
+		WHERE ` + catalog.FileInLibrariesSQL("mf", "ARRAY[$1]::int[]") + `
 		  AND mf.missing_since IS NULL
 		  AND mf.episode_id IS NULL
 		  AND mf.content_id IS NOT NULL
@@ -545,11 +545,12 @@ func episodesAddedBeforeWindow(ctx context.Context, tx pgx.Tx, libraryID int, ep
 // time. An item without a present file is treated as new.
 func itemsAddedBeforeWindow(ctx context.Context, tx pgx.Tx, libraryID int, itemIDs []string) (map[string]struct{}, error) {
 	return collectIDSet(ctx, tx, `
-		SELECT content_id FROM media_files
-		WHERE media_folder_id = $1 AND content_id = ANY($2)
-		  AND episode_id IS NULL AND missing_since IS NULL
-		GROUP BY content_id
-		HAVING min(created_at) < now() - ($3 * interval '1 second')`,
+		SELECT mf.content_id FROM media_files mf
+		WHERE `+catalog.FileInLibrariesSQL("mf", "ARRAY[$1]::int[]")+` AND mf.content_id = ANY($2)
+		  AND mf.episode_id IS NULL
+		GROUP BY mf.content_id
+		HAVING COALESCE(min(mf.created_at) FILTER (WHERE mf.missing_since IS NULL), min(mf.created_at))
+			< now() - ($3 * interval '1 second')`,
 		libraryID, itemIDs, newReleaseWindow.Seconds())
 }
 

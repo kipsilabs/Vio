@@ -531,3 +531,14 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `94e0a08149` into `edge` with a real merge commit, preserving fork playback/remote shapes and contracts.
 - Adopted #7565 in fork shape: remote-playback handoff credentials may read the profile's Live TV guide/channels and tune/watch/stop TV live sessions, with the `home_rows` capability check disabled for handoffs and middleware tests updated; kept fork OpenAPI/schema doc strings unchanged.
 - Deferred #7566 cross-device TV channel move/share/control and #7568 room-wide channel changes to a dedicated remote-playback E4/E8 port because they add new remote playback channel/tune protocol and sync-owned OpenAPI/fixtures/web schema. Kept fork files across those surfaces and recorded both named follow-ups.
+
+## 2027-01-02 deferred-window adoption: overlapping library folders (#7268)
+
+- Adopted #7268 in fork shape: `media_files.shared_library_ids` with the two new
+  migrations, shared-file access/query helpers, library scan handoff and
+  exclusion cleanup, shared-library library/notification/player/audiobook reads,
+  episode and item membership repair for sharing libraries, and the upstream DB
+  contract tests folded into the unified list. Kept fork shapes for the book
+  cleanup, scanner presence, file upsert, and detail-file reads.
+- This supersedes the earlier #7268 deferral note. Every upstream change is
+  adopted fork-shaped; no part of #7268 is deferred.

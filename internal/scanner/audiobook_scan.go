@@ -1046,8 +1046,9 @@ func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *mo
 		if err != nil {
 			return fmt.Errorf("listing existing audiobook files for %q: %w", root, err)
 		}
+		held := s.handOffUnseenFiles(ctx, folder.ID, existing, seenPaths, protectedPaths, &inventoryAt)
 		for _, mf := range existing {
-			if seenPaths[mf.FilePath] {
+			if seenPaths[mf.FilePath] || held[mf.ID] {
 				continue
 			}
 			if pathWithinAnyRoot(mf.FilePath, protectedPaths) {

@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // resolveDefaultLibrary returns the first audiobook library the caller's
@@ -22,6 +23,43 @@ func (h *Handler) resolveDefaultLibrary(ctx context.Context, access catalog.Acce
 		return libs[0]
 	}
 	return virtualAudiobookLibrary()
+}
+
+// libraryForFiles returns the library, among those access allows, that holds
+// a book's files, so the item names its own library and folder; the default
+// library when none matches.
+func (h *Handler) libraryForFiles(ctx context.Context, access catalog.AccessFilter, files []*models.MediaFile) AudiobookLibrary {
+	libs, err := h.deps.MediaStore.ListAudiobookLibraries(ctx, access)
+	if err != nil {
+		return virtualAudiobookLibrary()
+	}
+	return pickLibrary(libs, files)
+}
+
+// pickLibrary is the library in libs that holds files, else one that shares
+// them, else the first, else the virtual library.
+func pickLibrary(libs []AudiobookLibrary, files []*models.MediaFile) AudiobookLibrary {
+	if len(libs) == 0 {
+		return virtualAudiobookLibrary()
+	}
+	for _, f := range files {
+		if f == nil {
+			continue
+		}
+		for _, lib := range libs {
+			if lib.ID == int64(f.MediaFolderID) {
+				return lib
+			}
+		}
+	}
+	for _, f := range files {
+		for _, lib := range libs {
+			if catalog.FileInLibraries(f, []int{int(lib.ID)}) {
+				return lib
+			}
+		}
+	}
+	return libs[0]
 }
 
 // virtualAudiobookLibrary is the stand-in library for responses when the
@@ -67,7 +105,7 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lib := h.resolveDefaultLibrary(r.Context(), access)
+	lib := h.libraryForFiles(r.Context(), access, files)
 	baseURL := h.absBaseURL(r)
 	result := siloItemToLibraryItemDetail(item, files, lib, baseURL)
 	if !includeHas(r.URL.Query().Get("include"), "progress") {

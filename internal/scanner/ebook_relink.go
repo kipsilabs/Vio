@@ -158,7 +158,7 @@ func (r *FileRepository) moveEbookFile(ctx context.Context, old ebookMoveCandida
 			// ID anchors reader progress, and keeping the content and library
 			// links lets the membership insert restore a held added date.
 			tag, err := tx.Exec(ctx, `
-				UPDATE media_files SET file_path = $2
+				UPDATE media_files SET file_path = $2, `+sharedAfterMoveTo("$2::text")+`
 				WHERE id = $1 AND file_path = $3 AND updated_at = $4`,
 				old.id, file.FilePath, old.path, old.updatedAt)
 			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {

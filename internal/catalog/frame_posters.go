@@ -26,17 +26,18 @@ type PendingFramePoster struct {
 // artwork reconciler cleared keeps its frame source, so it is listed again. A
 // movie waits while it is pending its first match, while its images are
 // locked, and while none of its files in an enabled library qualifies. A
-// movie with live main files in more than one library is never listed,
-// whatever state those files are in: its poster is shown in every library
-// the movie is in, and a frame from one library's file would show a viewer
-// of another library a file they may not see. A failure blocks a file while the file is unchanged: for good when it cannot
+// movie whose live main files are not all in the same libraries is never
+// listed, whatever state those files are in: its poster is shown in every
+// library the movie is in, and a frame from one library's file would show a
+// viewer of another library a file they may not see. A failure blocks a file while the file is unchanged: for good when it cannot
 // be decoded, otherwise until its retry time, whichever server recorded it.
 //
 // The empty poster_path is an equality probe on idx_media_items_poster_path_gc,
-// so the scan reads only the items with no poster, and each of them joins its
-// files through the content_id index and their artifacts through the primary
-// key. The other-library check probes idx_media_files_active_content_folder
-// (spansLibrariesSQL).
+// so the scan reads only the items with no poster. For each item, a single
+// LATERAL pass over its live main files checks that all of them belong to the
+// same libraries (MIN = MAX over fileLibrarySetSQL) and picks the
+// lowest-id eligible, unblocked file, avoiding a self-join on media_files and
+// letting ORDER BY mi.content_id LIMIT stop once the batch is filled.
 func (r *ItemRepository) ListPendingFramePosters(ctx context.Context, failures mediaartifact.Key, limit int) ([]PendingFramePoster, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT DISTINCT ON (mi.content_id)
@@ -87,8 +88,8 @@ func (r *ItemRepository) ListPendingFramePosters(ctx context.Context, failures m
 
 // SetFramePosterIfSource records a poster taken from the item's video. It
 // applies only while the poster slot is still empty with expectedSource as
-// its source, the images are unlocked, and the item's live main files are
-// still in one library, so a sidecar, provider image, upload or admin pick
+// its source, the poster is unlocked, and the item's live main files are
+// still in the same libraries, so a sidecar, provider image, upload or admin pick
 // that landed meanwhile is never overwritten, and a movie that gained a file
 // in another library meanwhile gets no frame; the frame is then left to the
 // artwork revision GC. It reports whether it wrote.
@@ -112,12 +113,12 @@ func (r *ItemRepository) SetFramePosterIfSource(ctx context.Context, contentID, 
 // frame, or waits to take one again, when the frame may no longer be shown:
 // the file it was taken from is no longer a live main file of the item
 // (missing, deleted, moved to another item, or a source that names no file),
-// or the item's live main files are now in more than one library. The poster
+// or the item's live main files are no longer in the same libraries. The poster
 // is shown in every library the item is in, and the frame came from one
 // library's file. That access rule outranks the images lock: a frame was
 // never anyone's choice. It returns how many it cleared. The cleared slot has
 // no source, so the pending list takes the item again, with a file it has
-// now, while it is in one library. The stored frame is left to the artwork
+// now, while they are all in the same libraries. The stored frame is left to the artwork
 // revision GC.
 //
 // The prefix test is the predicate of the partial index
@@ -156,17 +157,18 @@ const frameFileGoneSQL = `NOT EXISTS (
 // use the index. Change the three together.
 const frameSourcePatternSQL = `'frame:%'`
 
+// fileLibrarySetSQL is every library the media_files row mf belongs to, in ID
+// order: who owns the file and how the others are listed depend on scan order.
+const fileLibrarySetSQL = `ARRAY(SELECT lib FROM unnest(mf.media_folder_id || mf.shared_library_ids) lib ORDER BY lib)`
+
 // spansLibrariesSQL holds when the item whose content_id is contentID has
-// live main files in more than one library, enabled or not, whatever state
-// the files are in. Both sides probe idx_media_files_active_content_folder
-// (content_id, media_folder_id WHERE missing_since IS NULL).
+// live main files that are not all in the same libraries, enabled or not,
+// whatever state the files are in. It probes idx_media_files_active_content_folder once per
+// item (avoiding a correlated self-join that can plan quadratically before
+// ANALYZE).
 func spansLibrariesSQL(contentID string) string {
-	return `EXISTS (
-				SELECT 1 FROM media_files a
-				JOIN media_files b ON b.content_id = a.content_id
-					AND b.media_folder_id <> a.media_folder_id
-					AND b.missing_since IS NULL AND b.episode_id IS NULL AND b.extra_id IS NULL
-				WHERE a.content_id = ` + contentID + `
-					AND a.missing_since IS NULL AND a.episode_id IS NULL AND a.extra_id IS NULL
-			)`
+	return `(SELECT COUNT(DISTINCT ` + fileLibrarySetSQL + `) > 1
+				FROM media_files mf
+				WHERE mf.content_id = ` + contentID + `
+					AND mf.missing_since IS NULL AND mf.episode_id IS NULL AND mf.extra_id IS NULL)`
 }

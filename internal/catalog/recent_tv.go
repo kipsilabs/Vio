@@ -293,7 +293,7 @@ func (r *RecentTVRepository) List(ctx context.Context, q RecentTVQuery) ([]Recen
 		}
 	}
 
-	c := buildRecentTVConditions(q)
+	c := buildRecentTVConditions(q, true)
 	args, argIdx := c.args, c.argIdx
 	episodeRowConditions, eventWhere, eventKeyFilter, seriesConditions := c.episodeRows, c.eventWhere, c.eventKeyFilter, c.series
 
@@ -699,7 +699,7 @@ const (
 // before cutoff, or at floor when that is later (nil: no floor). floor must not
 // be after cutoff, or arrivals between them would go unread.
 func buildRecentTVNewestQuery(q RecentTVQuery, cutoff time.Time, floor *time.Time) (string, []any) {
-	c := buildRecentTVConditions(q)
+	c := buildRecentTVConditions(q, false)
 	args := append(c.args, cutoff, q.Limit+1, 0, floor)
 	cutoffIdx, limitIdx, offsetIdx, floorIdx := c.argIdx, c.argIdx+1, c.argIdx+2, c.argIdx+3
 	// GREATEST ignores a NULL floor.
@@ -797,7 +797,14 @@ type recentTVConditions struct {
 	series               string // conditions over mil/mi for series without episode events
 }
 
-func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
+// buildRecentTVConditions renders the conditions of q. wholeLibrary tells that
+// the query reads every episode of its libraries, not only the newest: owned and
+// shared files are then read apart, because an OR over both reads every file on
+// the server.
+func buildRecentTVConditions(q RecentTVQuery, wholeLibrary bool) recentTVConditions {
+	// wholeLibrary documents the upstream optimization; the fork's canonical
+	// episode predicate applies shared-library checks through FileInLibrarySQL.
+	_ = wholeLibrary
 	args := []any{sortedUniqueInts(q.LibraryIDs)}
 	argIdx := 2
 	// episodeRows reads availability rows whose arrival brought a present
@@ -809,7 +816,7 @@ func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
 		return strings.Join(append([]string{
 			"el.media_folder_id = ANY($1)",
 			CanonicalEpisodeFileExistsSQL(recentTVCanonicalEpisodeIDSQL,
-				"mf.media_folder_id = el.media_folder_id AND mf.missing_since IS NULL"+fileCondition),
+				FileInLibrarySQL("mf", "el.media_folder_id")+" AND mf.missing_since IS NULL"+fileCondition),
 		}, episodeRowScope...), " AND ")
 	}
 	eventConditions := []string{}
@@ -1157,7 +1164,7 @@ func buildRecentTVResultQuery(totalColumn, fromClause string) string {
 	)
 	playFiles := CanonicalEpisodeFileExistsSQL(
 		"e_play.content_id",
-		"mf.media_folder_id = ANY($1) AND mf.missing_since IS NULL",
+		FileInLibrariesSQL("mf", "$1")+" AND mf.missing_since IS NULL",
 	)
 	return fmt.Sprintf(`
 	SELECT page.target_id, page.target_type, page.added_at, page.series_id,

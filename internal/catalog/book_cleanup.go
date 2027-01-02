@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -57,17 +58,28 @@ func (scope *BookCleanupScope) keepFilesSQL(firstArg int) (string, []any) {
 
 const anyMediaFilePredicate = "TRUE"
 
-func deleteStaleFolderMemberships(ctx context.Context, tx pgx.Tx, folderID int, contentIDs []string, scope *BookCleanupScope, keepAnyFile bool) ([]string, error) {
+func deleteStaleFolderMemberships(ctx context.Context, tx pgx.Tx, folderID int, contentIDs []string, scope *BookCleanupScope, mode membershipReconcileMode) ([]string, error) {
 	args := []any{folderID}
+	folders := "= $1"
+	if mode != reconcileMissingFiles {
+		// A match lists its title in every library that shares the files, so
+		// undoing it has to cover those libraries too.
+		folders = "IN (" + overlappingLibrariesSQL + ")"
+	}
 	itemPredicate := ""
 	if contentIDs != nil {
 		args = append(args, contentIDs)
 		itemPredicate = " AND mil.content_id = ANY($2::text[])"
 	}
-	keepFile := playableFileExists
-	sameFolder := " AND mf.media_folder_id = mil.media_folder_id"
-	if keepAnyFile {
-		sameFolder = ""
+	keepFile := "(mf.missing_since IS NULL OR mf.container = 'virtual')"
+	// Files the folder owns and files it shares are looked up apart. One OR over
+	// both would read every file on the server for each scan of any library.
+	sameFolder := []string{
+		" AND mf.media_folder_id = mil.media_folder_id",
+		" AND mf.shared_library_ids <> '{}' AND mil.media_folder_id = ANY(mf.shared_library_ids)",
+	}
+	if mode == reconcileFilelessRelinks {
+		sameFolder = []string{""}
 		keepFile = anyMediaFilePredicate
 	}
 	if scope != nil {
@@ -93,19 +105,24 @@ func deleteStaleFolderMemberships(ctx context.Context, tx pgx.Tx, folderID int, 
 		}
 	}
 
+	noKeptFile := ""
+	for _, inFolder := range sameFolder {
+		noKeptFile += `
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM media_files mf
+			WHERE mf.content_id = mil.content_id` + inFolder + `
+			  AND (` + keepFile + `)
+		  )`
+	}
+
 	// Manga series items (type='manga') are virtual parents with no media_file of
 	// their own — their membership is keyed to having chapters, not files. Exclude
 	// them here so file-presence reconciliation never sweeps a live series; orphan
 	// series (no remaining chapters) are cleaned up separately by the manga scan.
 	rows, err := tx.Query(ctx, `
 		DELETE FROM media_item_libraries mil
-		WHERE mil.media_folder_id = $1`+itemPredicate+`
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM media_files mf
-			WHERE mf.content_id = mil.content_id`+sameFolder+`
-			  AND (`+keepFile+`)
-		  )
+		WHERE mil.media_folder_id `+folders+itemPredicate+noKeptFile+`
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM media_items mi
@@ -121,5 +138,7 @@ func deleteStaleFolderMemberships(ctx context.Context, tx pgx.Tx, folderID int, 
 	if err != nil {
 		return nil, fmt.Errorf("reading removed folder memberships: %w", err)
 	}
-	return removed, nil
+	// An item can leave several overlapping libraries at once.
+	slices.Sort(removed)
+	return slices.Compact(removed), nil
 }
