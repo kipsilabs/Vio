@@ -596,6 +596,7 @@ func scanMediaFiles(rows pgx.Rows) ([]*models.MediaFile, error) {
 			&seasonNumber,
 			&episodeNumber,
 			&f.MediaFolderID,
+			&f.SharedLibraryIDs,
 			&canonicalRootPath,
 			&observedRootPath,
 			&contentGroupKey,
