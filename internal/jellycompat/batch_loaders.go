@@ -225,6 +225,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			si.backdrop_path,
 			COALESCE(si.backdrop_thumbhash, ''),
 			si.logo_path,
+			COALESCE(si.thumb_path, ''),
 			si.status,
 			si.updated_at,
 			`+catalog.EpisodeHasServingFileSQL+`
@@ -270,6 +271,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			seriesBackdrop   string
 			seriesBackdropTH string
 			seriesLogoPath   string
+			seriesThumbPath  string
 			status           string
 			seriesUpdatedAt  time.Time
 			hasMediaFiles    bool
@@ -304,6 +306,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 			&seriesBackdrop,
 			&seriesBackdropTH,
 			&seriesLogoPath,
+			&seriesThumbPath,
 			&status,
 			&seriesUpdatedAt,
 			&hasMediaFiles,
@@ -351,6 +354,7 @@ func (h *ItemsHandler) fetchCompatEpisodeTargetsByContentIDs(ctx context.Context
 				BackdropPath:      seriesBackdrop,
 				BackdropThumbhash: seriesBackdropTH,
 				LogoPath:          seriesLogoPath,
+				ThumbPath:         seriesThumbPath,
 				UpdatedAt:         seriesUpdatedAt,
 			},
 			SeasonID:   seasonID,

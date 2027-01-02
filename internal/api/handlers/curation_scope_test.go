@@ -25,6 +25,12 @@ func (s *curationFollowUp) Process(ctx context.Context, _ metadata.ProcessReques
 	return nil, err
 }
 
+func (s *curationFollowUp) PrepareSeriesMatch(context.Context, *models.MediaItem, int, []int, map[string]string) (*metadata.SeriesMatchTarget, error) {
+	return nil, nil
+}
+
+func (s *curationFollowUp) RequestMatchRefresh(context.Context, string, int) {}
+
 func TestCurationScopeDetachedSplitRetainsAuthority(t *testing.T) {
 	origin, cancel := context.WithCancel(access.WithMetadataCurationAuthorizer(t.Context(), func(context.Context, []int) error { return access.ErrMetadataCurationScope }))
 	cancel()

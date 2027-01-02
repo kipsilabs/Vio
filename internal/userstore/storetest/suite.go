@@ -2751,7 +2751,7 @@ func testSectionOverrides(t *testing.T, newStore func(t *testing.T) userstore.Us
 	ctx := context.Background()
 	store := newStore(t)
 
-	if err := store.SaveSectionOverrides(ctx, "profile-1", "home", "", []userstore.SectionOverride{
+	if err := store.SaveSectionOverrides(ctx, "profile-1", "home", "", nil, []userstore.SectionOverride{
 		{
 			SectionID: "section-1",
 			Removed:   true,
@@ -2775,7 +2775,7 @@ func testSectionOverrides(t *testing.T, newStore func(t *testing.T) userstore.Us
 		t.Fatalf("SectionID = %q, want %q", got[0].SectionID, "section-1")
 	}
 
-	if err := store.SaveSectionOverrides(ctx, "profile-2", "home", "", []userstore.SectionOverride{
+	if err := store.SaveSectionOverrides(ctx, "profile-2", "home", "", nil, []userstore.SectionOverride{
 		{
 			SectionID: "section-2",
 			Hidden:    true,
@@ -2785,7 +2785,7 @@ func testSectionOverrides(t *testing.T, newStore func(t *testing.T) userstore.Us
 		t.Fatalf("SaveSectionOverrides(profile-2): %v", err)
 	}
 
-	if err := store.SaveSectionOverrides(ctx, "profile-1", "home", "", []userstore.SectionOverride{
+	if err := store.SaveSectionOverrides(ctx, "profile-1", "home", "", nil, []userstore.SectionOverride{
 		{
 			SectionID: "section-3",
 			Removed:   true,
@@ -2853,7 +2853,7 @@ func testSectionOverridesUserAddedFields(t *testing.T, newStore func(t *testing.
 		UserTitle:       "Hidden Gems",
 	}
 
-	if err := store.SaveSectionOverrides(ctx, "profile-ua", "home", "", []userstore.SectionOverride{input}); err != nil {
+	if err := store.SaveSectionOverrides(ctx, "profile-ua", "home", "", nil, []userstore.SectionOverride{input}); err != nil {
 		t.Fatalf("SaveSectionOverrides: %v", err)
 	}
 

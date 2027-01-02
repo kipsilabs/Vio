@@ -89,6 +89,27 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 	if err != nil || store == nil {
 		return store, err
 	}
+	return p.track(store, userID), nil
+}
+
+// BindSession forwards the wrapped provider's session binding and gives the
+// bound store the same tracking ForUser gives its stores, so every hook still
+// runs. It reports false when the wrapped provider cannot bind.
+func (p *interestTrackingProvider) BindSession(pool *pgxpool.Pool, conn *pgx.Conn, userID int) (userstore.UserStore, bool) {
+	binder, ok := p.inner.(userstore.SessionBinder)
+	if !ok {
+		return nil, false
+	}
+	store, ok := binder.BindSession(pool, conn, userID)
+	if !ok || store == nil {
+		return nil, false
+	}
+	return p.track(store, userID), true
+}
+
+// track wraps one of the provider's stores with the interest hooks and the
+// capabilities the backing store has.
+func (p *interestTrackingProvider) track(store userstore.UserStore, userID int) userstore.UserStore {
 	tracked := &interestTrackingStore{UserStore: store, userID: userID, system: p.system, updater: p.system.Interest}
 	// Preserve the interface upgrades callers probe for. These are conditional
 	// on the backing store: advertising a capability it does not have would
@@ -128,7 +149,7 @@ func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (use
 			SeriesEpisodeRollupStore: rollup,
 		}
 	}
-	return preserveDeviceSettings(wrapped, store), nil
+	return preserveDeviceSettings(wrapped, store)
 }
 
 func (p *interestTrackingProvider) Close() error {
@@ -768,12 +789,12 @@ func (p *interestTrackingProvider) StoresAccountsIn(pool *pgxpool.Pool) bool {
 	return ok && provider.StoresAccountsIn(pool)
 }
 
-func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
+func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, filter userstore.AdminSettingValueFilter, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
 	pager, ok := s.UserStore.(userstore.AdminSettingValuePager)
 	if !ok {
 		return nil, false, fmt.Errorf("administrator setting pagination is unsupported")
 	}
-	return pager.ListAdminSettingValuesPage(ctx, after, limit)
+	return pager.ListAdminSettingValuesPage(ctx, filter, after, limit)
 }
 
 // ApplyJellycompatProgress preserves the atomic leaf edit through the production

@@ -471,7 +471,7 @@ func (s *Scanner) reconcileEbookScan(ctx context.Context, folder *models.MediaFo
 		return s.setPartialWalkWarning(ctx, folder.ID, walkFailures, true)
 	}
 
-	if err := s.reconcileMissingEbookFiles(ctx, folder, reconcileRoots, inventoryAt, seenPaths, protectedRoots, confirmedCleanup, result); err != nil {
+	if err := s.reconcileMissingEbookFiles(ctx, folder, reconcileRoots, inventoryAt, seenPaths, protectedRoots, confirmedCleanup, fullScan, result); err != nil {
 		return err
 	}
 	if walkFailures > 0 {
@@ -495,7 +495,7 @@ func (s *Scanner) reconcileEbookScan(ctx context.Context, folder *models.MediaFo
 // converge on the newly indexed path instead of leaving a stale duplicate item).
 // It adds the files it newly marked missing and the rows its sweep removed to
 // result.
-func (s *Scanner) reconcileMissingEbookFiles(ctx context.Context, folder *models.MediaFolder, roots []string, inventoryAt time.Time, seenPaths map[string]bool, protectedRoots []string, confirmedCleanup bool, result *ScanResult) error {
+func (s *Scanner) reconcileMissingEbookFiles(ctx context.Context, folder *models.MediaFolder, roots []string, inventoryAt time.Time, seenPaths map[string]bool, protectedRoots []string, confirmedCleanup bool, fullScan bool, result *ScanResult) error {
 	if s.fileRepo == nil || s.libraryRepo == nil || len(roots) == 0 {
 		return nil
 	}
@@ -503,6 +503,7 @@ func (s *Scanner) reconcileMissingEbookFiles(ctx context.Context, folder *models
 	// Protect unreachable and suspect-empty configured roots before marking,
 	// as the audiobook and movie/series pipelines do, so a lost mount cannot
 	// remove its books through membership reconciliation.
+	walkFailureRoots := protectedRoots
 	protectedRoots, err := s.sweepProtectedRoots(ctx, folder, confirmedCleanup, protectedRoots)
 	if err != nil {
 		return err
@@ -520,7 +521,7 @@ func (s *Scanner) reconcileMissingEbookFiles(ctx context.Context, folder *models
 				continue
 			}
 			if mf.MissingSince == nil {
-				err := s.fileRepo.MarkMissingWrittenBefore(ctx, mf.ID, mf.FilePath, now, inventoryAt)
+				err := s.fileRepo.MarkMissingWrittenBefore(ctx, folder.ID, mf.ID, mf.FilePath, now, inventoryAt)
 				if errors.Is(err, ErrFileNotFound) {
 					// Another scan wrote, relinked, or deleted the row since it
 					// was listed. It is no longer this scan's to mark.
@@ -542,7 +543,11 @@ func (s *Scanner) reconcileMissingEbookFiles(ctx context.Context, folder *models
 
 	// The folder-wide sweep must retain the same protection as the marking
 	// pass, including rows already marked missing before this failed walk.
-	trashed, removedMemberships, deletedItems, err := s.sweepMissingWithProtectedRoots(ctx, folder, protectedRoots)
+	scope := &catalog.BookCleanupScope{
+		Full: fullScan, Roots: roots, SeenPaths: seenPaths, ProtectedRoots: protectedRoots,
+		WalkFailureRoots: walkFailureRoots,
+	}
+	trashed, removedMemberships, deletedItems, err := s.sweepMissingBooks(ctx, folder, scope)
 	result.FilesDeleted += trashed
 	result.MembershipsRemoved += removedMemberships
 	result.ItemsDeleted += deletedItems

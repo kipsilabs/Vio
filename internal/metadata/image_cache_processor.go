@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +22,8 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/imageutil"
+	"github.com/Silo-Server/silo-server/internal/procgroup"
+	"github.com/Silo-Server/silo-server/internal/procmem"
 
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -337,7 +338,7 @@ func (p *ImageCacheProcessor) RunOnce(ctx context.Context, workerID string, clai
 	if p == nil {
 		return ImageCacheRunStats{}, nil
 	}
-	pipe := p.startImageCachePipeline(ctx, concurrency)
+	pipe := p.startImageCachePipeline(ctx, concurrency, false)
 	defer pipe.close()
 	return p.runPage(ctx, workerID, claimLimit, pipe, nil)
 }
@@ -506,7 +507,7 @@ func (p *ImageCacheProcessor) processClaimedJobs(ctx context.Context, workerID s
 // runClaimedJobs is processClaimedJobs for a manual refresh when interactive
 // is set: its jobs wait for budget slots ahead of background work.
 func (p *ImageCacheProcessor) runClaimedJobs(ctx context.Context, workerID string, jobs []*models.MetadataImageCacheJob, concurrency int, claimStarted time.Time, interactive bool) ImageCacheRunStats {
-	pipe := p.startImageCachePipeline(ctx, concurrency)
+	pipe := p.startImageCachePipeline(ctx, concurrency, interactive)
 	defer pipe.close()
 	return p.runClaimedPage(ctx, workerID, jobs, pipe, claimStarted, interactive, nil)
 }
@@ -600,9 +601,10 @@ type imageCacheStoreItem struct {
 // artwork store and the database, so there are two store workers per
 // encoder, and as many encoded images may wait for one, which bounds the
 // encoded bytes held in memory. Sizing them by the encoders keeps the
-// uploads in flight proportional to the configured worker count. The caller
-// closes the pipeline.
-func (p *ImageCacheProcessor) startImageCachePipeline(ctx context.Context, concurrency int) *imageCachePipeline {
+// uploads in flight proportional to the configured worker count. Unless the
+// run is interactive, its encoders step back for everything else that wants the
+// CPU (imageEncodeNice). The caller closes the pipeline.
+func (p *ImageCacheProcessor) startImageCachePipeline(ctx context.Context, concurrency int, interactive bool) *imageCachePipeline {
 	if concurrency <= 0 {
 		concurrency = 4
 	}
@@ -625,16 +627,39 @@ func (p *ImageCacheProcessor) startImageCachePipeline(ctx context.Context, concu
 	}
 	for range concurrency {
 		pipe.encoders.Go(func() {
-			// Locked only for this goroutine's life, which is the run's; the
-			// thread goes back to the runtime when it returns.
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			for item := range pipe.ready {
-				p.encodeFetched(ctx, item, encoder, pipe.stores)
-			}
+			// One thread for the run, which ends with it.
+			procgroup.OnDiscardedThread(func() {
+				lowered := !interactive && p.lowerEncoder(ctx)
+				for item := range pipe.ready {
+					item.src.req.Background = lowered
+					p.encodeFetched(ctx, item, encoder, pipe.stores)
+				}
+			})
 		})
 	}
 	return pipe
+}
+
+// imageEncodeNice is the nice value of background encoders. They are most of
+// the CPU a first scan uses, and on a small machine they compete with the scan,
+// PostgreSQL and playback. An encoder still gets about a tenth of a core that
+// one other thread wants, which keeps a job within ImageCacheJobTimeout; at the
+// lowest priority it would get a seventieth.
+const imageEncodeNice = 10
+
+var encoderPriorityWarning sync.Once
+
+// lowerEncoder lowers the calling thread to imageEncodeNice, and reports whether
+// that changed its priority. Where it doesn't, as outside Linux, encodes may go
+// on using idle cores as well.
+func (p *ImageCacheProcessor) lowerEncoder(ctx context.Context) bool {
+	lowered, err := procgroup.LowerThread(imageEncodeNice)
+	if err != nil {
+		encoderPriorityWarning.Do(func() {
+			p.logger.WarnContext(ctx, "metadata image cache: could not lower the priority of background encoders", "error", err)
+		})
+	}
+	return lowered
 }
 
 // close stops the pipeline once every page using it has returned.
@@ -916,12 +941,13 @@ func (p *ImageCacheProcessor) DrainUntilIdle(ctx context.Context, workerID strin
 	return p.runUntilIdle(ctx, workerID, claimLimit, concurrency, maxRuntime, false, reportProgress)
 }
 
-// imageCacheSucceededRetention is how long a drain keeps finished jobs.
+// imageCacheSucceededRetention is how long a drain waits before checking
+// whether a finished job still identifies the source of a stored image.
 const imageCacheSucceededRetention = 30 * 24 * time.Hour
 
 // HasDrainWork reports whether DrainUntilIdle has anything to do: the refused
 // artwork replay or, while caching is on, a due job, a lease to recover or
-// finished jobs to delete.
+// finished jobs to check.
 func (p *ImageCacheProcessor) HasDrainWork(ctx context.Context) (bool, error) {
 	if _, ok := p.jobs.(localArtworkReplayer); ok && !p.localReplayDone.Load() {
 		return true, nil
@@ -1078,7 +1104,12 @@ func (p *ImageCacheProcessor) runUntilIdle(ctx context.Context, workerID string,
 		return total, ctx.Err()
 	case <-p.runGate:
 	}
-	defer func() { p.runGate <- struct{}{} }()
+	defer func() {
+		p.runGate <- struct{}{}
+		if total.Succeeded >= 8 {
+			procmem.NoteBurst()
+		}
+	}()
 	if p.jobs == nil || p.cacher == nil {
 		return total, nil
 	}
@@ -1087,7 +1118,7 @@ func (p *ImageCacheProcessor) runUntilIdle(ctx context.Context, workerID string,
 	if discover && !p.enabled.Load() {
 		return total, ErrImageCachingDisabled
 	}
-	// The backlog counts every queued job; with caching off this run touches
+	// The backlog counts due and running jobs; with caching off this run touches
 	// none of them, so it reports no denominator.
 	if p.enabled.Load() {
 		total.Backlog = p.sampleBacklog(ctx)
@@ -1113,7 +1144,7 @@ func (p *ImageCacheProcessor) runUntilIdle(ctx context.Context, workerID string,
 	// concurrency jobs and fetches a bounded number at once. next is the page
 	// claimed ahead; every return waits for it, so no job of this run is still
 	// in flight once it returns, and the pipeline closes after that.
-	pipe := p.startImageCachePipeline(ctx, concurrency)
+	pipe := p.startImageCachePipeline(ctx, concurrency, false)
 	defer pipe.close()
 	var next *imageCachePage
 	collect := func(page *imageCachePage) error {

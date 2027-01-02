@@ -49,7 +49,7 @@ function LibraryEditor({
       <h2 className="setup-section-title">{library ? `Edit ${library.name}` : "New library"}</h2>
       <GeneralFields form={form} />
       <div className="space-y-2">
-        <p className="text-[13px] font-medium">Folders</p>
+        <p className="text-[0.8125rem] font-medium">Folders</p>
         <FolderFields form={form} />
       </div>
       <div className="flex flex-wrap items-center gap-3 pt-1">

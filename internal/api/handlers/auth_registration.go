@@ -72,6 +72,9 @@ type RefreshedTokensView struct {
 	AccessToken  string
 	RefreshToken string
 	ExpiresIn    int
+	// AccountCreatedAt is when the account was made; zero for a session
+	// another app's key opened, whose answer leaves it out.
+	AccountCreatedAt time.Time
 }
 
 // Refresh exchanges a refresh token for a new pair. v1 POST /auth/refresh and
@@ -109,7 +112,11 @@ func (h *AuthHandler) Refresh(ctx context.Context, refreshToken string) (Refresh
 		}
 		return RefreshedTokensView{}, invalid
 	}
-	return RefreshedTokensView{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken, ExpiresIn: pair.ExpiresIn}, nil
+	view := RefreshedTokensView{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken, ExpiresIn: pair.ExpiresIn}
+	if pair.User != nil && !pair.GrantedApp {
+		view.AccountCreatedAt = pair.User.CreatedAt
+	}
+	return view, nil
 }
 
 // ListSessions lists every retained login session of the caller, active,
@@ -127,6 +134,19 @@ func (h *AuthHandler) ListSessions(ctx context.Context, userID int) ([]*models.A
 // (created_at DESC, id DESC) and strictly after the key; the bool reports
 // whether at least one more follows. The repository applies every filter
 // before the limit, so has_more is decided on rows the page could emit.
+// ListSessionsPageByID is ListSessionsPage in ascending id order, strictly
+// after afterID: the listing a session limited to itself is served.
+func (h *AuthHandler) ListSessionsPageByID(ctx context.Context, userID int, afterID string, limit int) ([]*models.AuthSession, bool, error) {
+	sessions, err := h.service.GetSessionsPageByID(ctx, userID, afterID, limit+1)
+	if err != nil {
+		return nil, false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
+	}
+	if len(sessions) > limit {
+		return sessions[:limit], true, nil
+	}
+	return sessions, false, nil
+}
+
 func (h *AuthHandler) ListSessionsPage(ctx context.Context, userID int, after *auth.SessionKey, limit int) ([]*models.AuthSession, bool, error) {
 	sessions, err := h.service.GetSessionsPage(ctx, userID, after, limit+1)
 	if err != nil {
@@ -152,18 +172,45 @@ func (h *AuthHandler) CurrentLoginSession(ctx context.Context, userID int, sessi
 	return session, nil
 }
 
-// RevokeSession revokes one of the caller's sessions. v1 DELETE
-// /auth/sessions/{id} and v2 deleteSession both call it.
+// SessionLimitedToItself reports whether the caller's login session may see
+// and end only itself (auth.LimitedToItself); false for an API-key caller.
+func (h *AuthHandler) SessionLimitedToItself(ctx context.Context, sessionID string) (bool, error) {
+	limited, err := h.service.SessionLimitedToItself(ctx, sessionID)
+	if err != nil {
+		return false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
+	}
+	return limited, nil
+}
+
+// RevokeSession revokes one of the caller's sessions for v2 deleteSession,
+// from the login session the request authenticated with (none for an API
+// key): a session limited to itself may end only itself.
 func (h *AuthHandler) RevokeSession(ctx context.Context, sessionID string, userID int) error {
+	return h.RevokeSessionChecked(ctx, sessionID, userID, nil)
+}
+
+// RevokeSessionChecked is RevokeSession with auth.Service's further check on
+// the caller's own session; v2 deleteSession calls it. The check's error is
+// answered as an internal error here, so a caller that refuses through it
+// keeps its own answer.
+func (h *AuthHandler) RevokeSessionChecked(ctx context.Context, sessionID string, userID int, check func(*models.AuthSession) error) error {
 	if sessionID == "" {
 		return apiError(http.StatusBadRequest, "bad_request", "Session ID is required")
 	}
-	if err := h.service.RevokeSession(ctx, sessionID, userID); err != nil {
+	callerSessionID := ""
+	if claims := apimw.GetClaims(ctx); claims != nil {
+		callerSessionID = claims.SessionID
+	}
+	if err := h.service.RevokeSessionChecked(ctx, callerSessionID, sessionID, userID, check); err != nil {
 		if auth.IsSessionNotFound(err) {
 			return apiError(http.StatusNotFound, "not_found", "Session not found")
 		}
+		if errors.Is(err, auth.ErrSessionOutOfReach) {
+			return apiError(http.StatusForbidden, "permission_denied", "A sign-in made with a device code, by another app or through demo sign-in can end only its own session.")
+		}
 		return apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
+	h.sessionEnded(ctx, userID, sessionID)
 	return nil
 }
 
@@ -212,6 +259,30 @@ func (h *AuthHandler) SignupEnabled(ctx context.Context) (bool, error) {
 		return false, apiError(http.StatusInternalServerError, "internal_error", "An unexpected error occurred")
 	}
 	return enabled, nil
+}
+
+// PasswordPolicy reads the server's password policy; a handler without an
+// auth service applies the default one. v2 getPasswordPolicy calls it.
+// passwordPolicyError is the API error for a password the policy refused,
+// reported at field, or nil when err is not such a refusal.
+func passwordPolicyError(err error, field string) *APIError {
+	message, ok := auth.PasswordRuleMessage(err)
+	if !ok {
+		return nil
+	}
+	message = strings.TrimSuffix(message, ".")
+	code := codeWeakPassword
+	if errors.Is(err, auth.ErrPasswordTooLong) {
+		code = codePasswordTooLong
+	}
+	return (&APIError{Status: http.StatusBadRequest, Code: code, Message: message, Field: field}).WithCause(err)
+}
+
+func (h *AuthHandler) PasswordPolicy(ctx context.Context) (auth.PasswordPolicy, error) {
+	if h.service == nil {
+		return auth.DefaultPasswordPolicy(), nil
+	}
+	return h.service.PasswordPolicy(ctx)
 }
 
 // Signup creates an account from an invite code and opens its session. v1

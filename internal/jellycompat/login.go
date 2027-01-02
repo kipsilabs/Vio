@@ -175,7 +175,38 @@ func (r *LoginResolver) Resolve(ctx context.Context, combinedUsername, password,
 	if err := r.sessions.Put(session); err != nil {
 		return nil, err
 	}
+	if err := r.keepIfProfileExists(ctx, store, session); err != nil {
+		return nil, err
+	}
 	return &session, nil
+}
+
+// keepIfProfileExists re-reads the profile of a session the sign-in has just
+// written. A profile deleted while the sign-in ran has already had its
+// sessions purged, so the session is dropped and the sign-in refused.
+func (r *LoginResolver) keepIfProfileExists(ctx context.Context, store userstore.UserStore, session Session) error {
+	current, err := store.GetProfile(ctx, session.ProfileID)
+	if err != nil {
+		return errors.Join(fmt.Errorf("re-reading profile: %w", err), r.dropSession(ctx, session.Token))
+	}
+	if current == nil {
+		// A failed delete may leave the session behind, so it is not reported
+		// as a plain refusal, and its storage error stays off the response.
+		if err := r.dropSession(ctx, session.Token); err != nil {
+			return fmt.Errorf("dropping the session of a deleted profile: %w", err)
+		}
+		return ErrProfileNotFound
+	}
+	return nil
+}
+
+// dropSession deletes a session the sign-in has just written. The delete
+// outlives a canceled request but is bounded, so a busy store cannot hold the
+// sign-in up.
+func (r *LoginResolver) dropSession(ctx context.Context, token string) error {
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), signedOutDeleteTimeout)
+	defer cancel()
+	return r.sessions.delete(deleteCtx, token)
 }
 
 // ResolveQuickConnect exchanges an approved Quick Connect secret for a compat
@@ -216,6 +247,15 @@ func (r *LoginResolver) ResolveQuickConnect(ctx context.Context, secret string) 
 		return nil, mapAuthError(err)
 	}
 	if session != nil {
+		// Collection read the profile before the session committed, so a
+		// delete in between may have purged the profile's sessions already.
+		store, err := r.storeProvider.ForUser(ctx, session.StreamAppUserID)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("opening user store: %w", err), r.dropSession(ctx, session.Token))
+		}
+		if err := r.keepIfProfileExists(ctx, store, *session); err != nil {
+			return nil, err
+		}
 		return session, nil
 	}
 	if result.Status != auth.DeviceLoginStatusConsumed {
@@ -227,7 +267,28 @@ func (r *LoginResolver) ResolveQuickConnect(ctx context.Context, secret string) 
 		// The app signed out since.
 		return nil, ErrQuickConnectNotAuthorized
 	}
-	return existing, err
+	if err != nil {
+		return nil, err
+	}
+	// The first collection may have stopped before its own profile check.
+	// Its token is derived from the app's secret, so a session it left for a
+	// since-deleted profile would otherwise be handed out again here. A
+	// failed read keeps the session, which may still be valid.
+	store, err := r.storeProvider.ForUser(ctx, existing.StreamAppUserID)
+	if err != nil {
+		return nil, fmt.Errorf("opening user store: %w", err)
+	}
+	profile, err := store.GetProfile(ctx, existing.ProfileID)
+	if err != nil {
+		return nil, fmt.Errorf("re-reading profile: %w", err)
+	}
+	if profile == nil {
+		if err := r.dropSession(ctx, existing.Token); err != nil {
+			return nil, fmt.Errorf("dropping the session of a deleted profile: %w", err)
+		}
+		return nil, ErrProfileNotFound
+	}
+	return existing, nil
 }
 
 // quickConnectSessionToken is the compat token of the session a Quick
@@ -420,10 +481,13 @@ func selectNamedProfile(profileName string, profiles []upstreamProfile) (upstrea
 }
 
 // Jellyfin's answer to a refused sign-in: the error code, and the message
-// of a plain credentials failure.
+// of a plain credentials failure. The message is the same for a name with no
+// account, a wrong password and an account with no password, so it does not
+// tell a stranger which names exist or have a password; it names Quick
+// Connect for the last.
 const (
 	loginErrorCode            = "InvalidUsernameOrPassword"
-	invalidCredentialsMessage = "Invalid username or password"
+	invalidCredentialsMessage = "Invalid username or password. Accounts without a password sign in with Quick Connect."
 )
 
 func mapLoginError(err error) (int, string, string) {
@@ -484,4 +548,24 @@ func mapAuthError(err error) error {
 		return &HTTPError{StatusCode: http.StatusUnauthorized, Message: invalidCredentialsMessage}
 	}
 	return err
+}
+
+// SignInProfile is what bare-name sign-in reads of a profile.
+type SignInProfile struct {
+	Name   string
+	HasPIN bool
+}
+
+// BareNameSelectsProfile reports whether signing in with the bare account
+// name, no #profile suffix, selects one of these profiles: the one profile
+// named like the account; failing that, the one profile with no PIN.
+// Otherwise the person must sign in as account#Name. It is selectProfile's
+// own rule, so the two can't drift.
+func BareNameSelectsProfile(accountUsername string, profiles []SignInProfile) bool {
+	candidates := make([]upstreamProfile, len(profiles))
+	for i, p := range profiles {
+		candidates[i] = upstreamProfile{Name: p.Name, HasPIN: p.HasPIN}
+	}
+	_, err := selectProfile(accountUsername, "", false, candidates)
+	return err == nil
 }

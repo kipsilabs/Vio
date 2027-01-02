@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Silo-Server/silo-server/internal/access"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // Who may request, and on what terms, resolves in layers: the account's own
@@ -200,6 +201,7 @@ func normalizeGroupLimit(in GroupLimit) (GroupLimit, error) {
 type requestAccess struct {
 	allowed bool
 	group   *GroupLimit
+	admin   bool
 }
 
 // viewerRequestAccess resolves an account's requests switch and its access
@@ -221,7 +223,7 @@ func (s *Service) viewerRequestAccess(ctx context.Context, userID int) (requestA
 	if err != nil {
 		return requestAccess{}, err
 	}
-	out := requestAccess{allowed: effective.RequestsAllowed}
+	out := requestAccess{allowed: effective.RequestsAllowed, admin: user.Role == models.RoleAdmin}
 	if access.GroupApplies(user) {
 		if store, ok := s.store.(GroupLimitStore); ok {
 			if out.group, err = store.GetGroupLimit(ctx, *user.AccessGroupID); err != nil {

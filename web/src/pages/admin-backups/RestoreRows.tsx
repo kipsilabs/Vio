@@ -6,6 +6,7 @@ import type {
   RestoreSectionId,
   RestoreSetting,
 } from "@/api/v2/adminBackupRestore";
+import { BreakableKey } from "@/components/BreakableKey";
 import { PathList } from "@/components/PathList";
 import { RestartBadge } from "@/components/settings/RestartBadge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -56,7 +57,7 @@ export function StateTag({ state }: { state: ItemState }) {
   return (
     <span
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 text-[11px] font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 text-[0.6875rem] font-medium whitespace-nowrap",
         tag.className,
       )}
     >
@@ -108,27 +109,6 @@ function settingValues(t: Translate, setting: RestoreSetting): { now: string; ba
     return { now: set, backup: t("web.admin.backups.restore.setting.differentEncrypted") };
   }
   return { now: current, backup };
-}
-
-/**
- * A setting key or dotted name that may break after its dots and underscores,
- * so a narrow column wraps "playback.watched_threshold" or "silo.tmdb 1.2.3"
- * between words, not inside one. A dot before a digit, another dot or a space
- * stays, keeping a version number and an ellipsis whole, and so does a dot or
- * underscore before "*", so a prefix like "s3.*" keeps its "*".
- */
-export function BreakableKey({ value }: { value: string }) {
-  const parts = value.replace(/(_(?!\*)|\.(?=[^\d.\s*]))/g, "$1\u0000").split("\u0000");
-  return (
-    <>
-      {parts.map((part, position) => (
-        <Fragment key={position}>
-          {part}
-          {position < parts.length - 1 ? <wbr /> : null}
-        </Fragment>
-      ))}
-    </>
-  );
 }
 
 const PATH_SEPARATOR = ", ";
@@ -486,7 +466,7 @@ export const ItemRow = memo(function ItemRow({
           ) : null}
         </div>
         {item.kind === "template_collection" ? (
-          <span className="text-muted-foreground hidden shrink-0 text-[11px] sm:inline">
+          <span className="text-muted-foreground hidden shrink-0 text-[0.6875rem] sm:inline">
             {t("web.admin.backups.restore.rows.starterPack")}
           </span>
         ) : null}
@@ -535,7 +515,7 @@ export const SameRow = memo(function SameRow({
   const label = displayLabel(item);
   const [nameRef, nameOverflows] = useOverflowsInline<HTMLSpanElement>(label);
   return (
-    <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1 text-[13px]">
+    <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1 text-[0.8125rem]">
       {/* The name reads in its own direction, so a part that can't wrap is clipped
           at the name's end rather than its start; its lines line up with the page's. */}
       <span

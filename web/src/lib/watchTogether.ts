@@ -41,6 +41,21 @@ export interface WatchTogetherRoomMember {
   lobby_ready?: boolean;
 }
 
+export interface PartyTransition {
+  transition_id: string;
+  starts_at: string;
+  ready_count: number;
+  participant_count: number;
+}
+
+export interface PartyActivity {
+  event_id: string;
+  action: "joined" | "left" | "play" | "pause" | "seek" | "skip_intro" | "skip_recap";
+  actor_name: string;
+  position_seconds?: number;
+  receivedAt: number;
+}
+
 export interface WatchTogetherRoomSnapshot {
   room_id: string;
   phase: WatchTogetherRoomPhase;
@@ -62,6 +77,12 @@ export interface WatchTogetherRoomSnapshot {
   self_can_control_transport: boolean;
   self_can_manage_room: boolean;
   self_ignore_wait: boolean;
+  self_can_seek?: boolean;
+  guests_can_seek?: boolean;
+  resume_position_seconds?: number;
+  preparation_pending?: boolean;
+  auto_advance?: boolean;
+  up_next?: PartyTransition;
   attached_session_id?: string;
   invite_path?: string;
   /** Optional additive field; absent on older servers. Host is listed first. */

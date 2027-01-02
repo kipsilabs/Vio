@@ -80,14 +80,14 @@ func TestPersonalCollectionRenameRetitlesItsRows(t *testing.T) {
 				return userstore.SectionOverride{ID: id, IsUserAdded: true, UserSectionType: "collection", UserTitle: title,
 					UserConfig: `{"user_collection_id":"` + collectionID + `"}`}
 			}
-			if err := store.SaveSectionOverrides(t.Context(), "owner", "home", "", []userstore.SectionOverride{
+			if err := store.SaveSectionOverrides(t.Context(), "owner", "home", "", nil, []userstore.SectionOverride{
 				row("follows", created.ID, "Rainy days"),
 				row("typed", created.ID, "Wet weekend"),
 				row("other", "another-collection", "Rainy days"),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.SaveSectionOverrides(t.Context(), "kid", "home", "", []userstore.SectionOverride{
+			if err := store.SaveSectionOverrides(t.Context(), "kid", "home", "", nil, []userstore.SectionOverride{
 				row("kid-follows", created.ID, "Rainy days"),
 			}); err != nil {
 				t.Fatal(err)

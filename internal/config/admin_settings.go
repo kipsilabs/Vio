@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,11 +23,12 @@ import (
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/settingscontract"
 	"github.com/Silo-Server/silo-server/internal/userstore"
-	"github.com/Silo-Server/silo-server/internal/virtuallibrary/quality"
 	redisv9 "github.com/redis/go-redis/v9"
 )
 
-// Direct connection settings control the hidden self-check, not a running engine.
+// Direct connection settings control the readiness self-check and the API host's
+// direct engine: the toggle starts and stops the engine, and port mapping and the
+// STUN list are the engine's own configuration.
 const (
 	DirectConnectionsEnabledSettingKey     = "direct_connections.enabled"
 	DirectConnectionsPortMappingSettingKey = "direct_connections.port_mapping"
@@ -41,6 +43,19 @@ const (
 	playbackSegmentRetentionSettingKey = "playback.segment_retention_seconds"
 )
 
+// UnderstoryEnabledSettingKey is the server switch of Understory: the
+// Watch Companion in the player and Catch me up on title pages.
+const UnderstoryEnabledSettingKey = "understory.enabled"
+
+// Understory's own text model, asked at the shared text provider. An
+// empty model uses the shared model with its effort and tier, and leaves the
+// Understory effort and tier unread.
+const (
+	UnderstoryChatModelSettingKey       = "understory.chat_model"
+	UnderstoryReasoningEffortSettingKey = "understory.reasoning_effort"
+	UnderstoryServiceTierSettingKey     = "understory.service_tier"
+)
+
 // ChapterThumbnailSoftwareToneMapSettingKey lets chapter thumbnail extraction
 // tone-map HDR frames on the CPU when no hardware tone mapper is available.
 const ChapterThumbnailSoftwareToneMapSettingKey = "playback.chapter_thumbnail_software_tone_map_enabled"
@@ -52,12 +67,8 @@ const ChapterThumbnailSoftwareToneMapSettingKey = "playback.chapter_thumbnail_so
 // deployment may execute.
 const (
 	PlaybackTranscodeHardwareToneMapSettingKey = "playback.transcode_hardware_tone_map_enabled"
+	PlaybackTranscodeVPPToneMapSettingKey      = "playback.transcode_vpp_tone_map_enabled"
 	PlaybackTranscodeSoftwareToneMapSettingKey = "playback.transcode_software_tone_map_enabled"
-	// PlaybackTranscodeVPPToneMapSettingKey selects Intel's media-engine (VPP)
-	// HDR-to-SDR converter for QSV transcodes instead of the default OpenCL
-	// recipe. It is opt-in because VPP tone mapping is cheaper but not
-	// quality-identical.
-	PlaybackTranscodeVPPToneMapSettingKey = "playback.transcode_vpp_tone_map_enabled"
 )
 
 // SetupCompletedSettingKey records that the first-run setup wizard reached its
@@ -83,6 +94,12 @@ const (
 // the files stored in that library. Off, the default, keeps every accessible
 // version of an item visible no matter which library it was opened from.
 const CatalogScopeVersionsToLibrarySettingKey = "catalog.scope_versions_to_library"
+
+// CatalogShowUnavailableEpisodesSettingKey turns the missing and upcoming
+// episodes and seasons on title pages on or off server-wide. On, the default,
+// the unavailable-episodes capability reports them available; off, it reports
+// them disabled and their lists answer nothing.
+const CatalogShowUnavailableEpisodesSettingKey = "catalog.show_unavailable_episodes"
 
 // VirtualLibraryPlaybackProbeCacheMinutesSettingKey sizes the playback-time
 // virtual-source ffprobe evidence cache: how long a completed remote probe's
@@ -193,13 +210,11 @@ const (
 	AccessUnratedContentAllow = "allow"
 )
 
-// PlaybackKeyframePlaylistSettingKey serves copy-remux HLS as one complete
-// VOD playlist planned from the source's keyframes, instead of FFmpeg's
-// growing one (#1466). A complete playlist makes seeking native: the client
-// asks for the target segment, and a session that has not produced it yet
-// restarts its copy process at that segment's planned boundary without
-// rebuilding the transport. It is on by default; disabling it falls back to
-// FFmpeg's growing playlist and server-side seek reanchors.
+// PlaybackKeyframePlaylistSettingKey serves copy-remux HLS packaged as fMP4 as
+// one complete playlist planned from the source's keyframes, instead of
+// FFmpeg's growing one (#1466). It is off by default until it has been tried
+// across players. A native MPEG-TS copy, which only Roku players ask for, is
+// always planned (PlaybackConfig.KeyframePlaylistFor).
 const PlaybackKeyframePlaylistSettingKey = "playback.copy_keyframe_playlist"
 
 // The connection speed test's schedule, delivered to clients with the probe
@@ -258,13 +273,42 @@ const (
 	Allow4KTranscodeSettingKey                    = "allow_4k_transcode"
 	PlaybackAllowHEVCEncodingSettingKey           = "playback.allow_hevc_encoding"
 	PlaybackPreferLowerVersionTranscodeSettingKey = "playback.prefer_lower_version_transcode"
+	PlaybackTranscodePresetSettingKey             = "playback.transcode_preset"
+	DefaultPlaybackTranscodePreset                = playback.TranscodePresetBalanced
 	DownloadLocalTranscodeFallbackSettingKey      = "download.local_transcode_fallback"
 )
+
+// PlaybackTranscodePreset returns the normalized playback.transcode_preset
+// value, defaulting empty or unrecognized stored strings to
+// DefaultPlaybackTranscodePreset.
+func PlaybackTranscodePreset(raw string) string {
+	return playback.NormalizeTranscodePreset(raw)
+}
+
+// JellyfinCompatAddressStreamGrantSettingKey turns on the Jellyfin API's
+// address-only stream grant: a static video or subtitle stream without a credential
+// is served as the owner of a live PlaybackInfo negotiation made from the same
+// client address. Anyone sharing that address (household or carrier NAT, a VPN
+// exit, a proxy that collapses clients to one address) who knows the item and
+// source IDs can then stream the file or read its subtitles. The Jellyfin API reads it live on each
+// request that reaches that grant.
+const JellyfinCompatAddressStreamGrantSettingKey = "jellyfin_compat.address_stream_grant_enabled"
+
+// DefaultJellyfinCompatAddressStreamGrantEnabled is the address-only stream
+// grant's value while the setting is unset. Every default of that setting
+// derives from this constant.
+const DefaultJellyfinCompatAddressStreamGrantEnabled = false
 
 // ArtworkStorageReconcileCheckpointKey is machine-managed task state. It is
 // stored alongside server settings for durability but must not be exposed or
 // edited through the administrator settings API.
 const ArtworkStorageReconcileCheckpointKey = "s3.public_storage_reconcile_checkpoint"
+
+// StreamSigningKeysSettingKey holds the core's Ed25519 stream token keys,
+// private halves included (internal/auth). It is machine-managed and
+// encrypted, and no configuration reader loads it: only the API servers'
+// token service reads it, by name.
+const StreamSigningKeysSettingKey = "auth.stream_signing_keys"
 
 // StorageTransitionTargetKey holds the machine-managed staged transition and
 // its post-restart recovery status.
@@ -304,6 +348,15 @@ const (
 	MetadataFallbackOriginal           = "original"
 )
 
+// MetadataSavedLanguagesSettingKey is the languages a refresh saves the
+// providers' titles and descriptions in, beyond those of the item's libraries,
+// for profiles that read another language: empty for none, MetadataSavedLanguagesAll,
+// or language tags separated by commas.
+const (
+	MetadataSavedLanguagesSettingKey = "metadata.saved_languages"
+	MetadataSavedLanguagesAll        = "all"
+)
+
 // PreviewImageWidthSettingKey is the width of the preview images the server
 // makes from video: chapter thumbnails and the thumbnails of seek-preview
 // sheets. Changing it makes both again.
@@ -335,24 +388,10 @@ const MarkersDetectionWorkersSettingKey = "markers.detection_workers"
 // (DNS-SD service _silo._tcp, internal/landiscovery) so clients can find it
 // without an address. The responder starts with the API listener, so a change
 // takes effect on restart.
-// JellyfinCompatAddressStreamGrantSettingKey turns on the Jellyfin API's
-// address-only stream grant: a static video stream that carries no credential
-// is served as the owner of a live PlaybackInfo negotiation made from the same
-// client address. Anyone sharing that address (household or carrier NAT, a VPN
-// exit, a proxy that collapses clients to one address) who knows the item and
-// source IDs can then stream the file. The Jellyfin API reads it live on each
-// request that reaches that grant.
-const JellyfinCompatAddressStreamGrantSettingKey = "jellyfin_compat.address_stream_grant_enabled"
-
-// DefaultJellyfinCompatAddressStreamGrantEnabled is the address-only stream
-// grant's value while the setting is unset. Every default of that setting
-// derives from this constant.
-const DefaultJellyfinCompatAddressStreamGrantEnabled = false
+const ServerLANDiscoverySettingKey = "server.lan_discovery"
 
 // serverLogFormatSettingKey selects text or JSON console logs.
 const serverLogFormatSettingKey = "server.log_format"
-
-const ServerLANDiscoverySettingKey = "server.lan_discovery"
 
 // Backup settings (docs/architecture/backups.md). internal/backup reads them
 // live at each run, so none needs a restart.
@@ -425,8 +464,10 @@ const ServerLocalURLSettingKey = "server.local_url"
 
 // WebMediaURLSettingKey is an optional https origin that serves the same API
 // over HTTP/1.1 only, for a deployment whose main address speaks HTTP/2. The
-// web player can stripe direct-play range reads across it when the API serves
-// the file; the URL's st authorizes each range. Empty names no media origin.
+// web player stripes direct-play range reads across it (parallel_range_url in
+// the playback plan) when the API serves the file; the URL's st authorizes each
+// range. Empty names no media origin: the player then stripes on the page's own
+// origin when the page loaded over HTTP/1.1, and on a proxy node's own URL.
 // Read per request, so a change applies without restart.
 const WebMediaURLSettingKey = "server.web_media_url"
 
@@ -448,6 +489,10 @@ const (
 	// local password; turning it off requires at least one of them. The
 	// "silo auth local-login enable" command turns it back on.
 	AuthLocalPasswordLoginSettingKey = "auth.local_password_login"
+	// AuthAppKeySignInSettingKey turns app key sign-in on or off server-wide
+	// (docs/architecture/app-keys.md). On by default. Off, the app key
+	// capability reports disabled.
+	AuthAppKeySignInSettingKey = "auth.app_key_sign_in"
 	// AuthEmailAutoMatchSettingKey links a first external sign-in to the
 	// unlinked account holding the same email, but only when the provider
 	// says the email is verified. Off by default: an email match lets whoever
@@ -464,6 +509,8 @@ const (
 	AuthUserAPIKeysSettingKey = "auth.user_api_keys" //nolint:gosec // A setting name, not a credential.
 	// AuthPasswordMinLengthSettingKey is the fewest characters a new local
 	// password may have, from PasswordMinLengthFloor to PasswordMinLengthCeiling.
+	// The password policy settings apply when a password is chosen or
+	// replaced; passwords already stored keep working.
 	AuthPasswordMinLengthSettingKey = "auth.password_min_length"
 	// AuthPasswordRequireUppercaseSettingKey asks a new local password for a
 	// capital letter.
@@ -541,6 +588,9 @@ const ServerSettingsMutationLock = "silo:server_settings:mutation"
 //
 //nolint:goconst
 var adminSettingDefaults = map[string]string{
+	DirectConnectionsEnabledSettingKey:                "true",
+	DirectConnectionsPortMappingSettingKey:            "true",
+	DirectConnectionsSTUNServersSettingKey:            "stun.cloudflare.com:3478,stun.l.google.com:19302",
 	"auth.access_token_expiry":                        "8h",
 	"auth.refresh_token_expiry":                       "30d",
 	"server.log_level":                                "info",
@@ -579,9 +629,6 @@ var adminSettingDefaults = map[string]string{
 	"branding.login_subtitle":                         "Sign in with an existing account.",
 	"clientip.trusted_proxies":                        "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128",
 	"theme.catalog_url":                               DefaultThemeCatalogURL,
-	DirectConnectionsEnabledSettingKey:                "true",
-	DirectConnectionsPortMappingSettingKey:            "true",
-	DirectConnectionsSTUNServersSettingKey:            "stun.cloudflare.com:3478,stun.l.google.com:19302",
 
 	DirectConnectionsAnnouncedEndpointsSettingKey: "",
 
@@ -589,6 +636,7 @@ var adminSettingDefaults = map[string]string{
 	ServerLocalURLSettingKey:                  "",
 	WebMediaURLSettingKey:                     "",
 	AuthLocalPasswordLoginSettingKey:          "true",
+	AuthAppKeySignInSettingKey:                "true",
 	AuthEmailAutoMatchSettingKey:              "false",
 	AuthUserAPIKeysSettingKey:                 "false",
 	AuthPasswordMinLengthSettingKey:           strconv.Itoa(PasswordMinLengthFloor),
@@ -622,7 +670,7 @@ var adminSettingDefaults = map[string]string{
 	"matcher.enable_tv_series_group_queue": "false",
 	"metadata.cache_images":                "true",
 	"artwork.storage_backend":              "auto",
-	"artwork.local_path":                   DefaultArtworkLocalPath,
+	"artwork.local_path":                   "/var/lib/silo/artwork",
 	"markers.mode":                         "both",
 	"markers.lazy_playback":                "true",
 	MarkersDetectionWorkersSettingKey:      "1",
@@ -636,13 +684,14 @@ var adminSettingDefaults = map[string]string{
 	// Background person metadata lookups per API node per minute.
 	MetadataPersonRefreshPerMinuteSettingKey: "120",
 	MetadataFallbackLanguageSettingKey:       "en",
+	MetadataSavedLanguagesSettingKey:         "",
 
 	"playback.ffmpeg_path":                           "",
 	playbackTranscodeDirSettingKey:                   DefaultTranscodeDir,
 	playbackSegmentRetentionSettingKey:               "600",
 	"playback.hw_accel":                              "auto",
-	"playback.software_fallback":                     "allow",
 	"playback.transcode_enabled":                     "true",
+	PlaybackTranscodePresetSettingKey:                DefaultPlaybackTranscodePreset,
 	PlaybackAllowHEVCEncodingSettingKey:              "false",
 	PlaybackPreferLowerVersionTranscodeSettingKey:    "true",
 	PlaybackRoutingDirectPlayEgressSettingKey:        string(PlaybackEgressPreferProxy),
@@ -658,34 +707,36 @@ var adminSettingDefaults = map[string]string{
 	"playback.trickplay_interval_seconds":            "10",
 	"playback.trickplay_workers":                     "1",
 	"playback.trickplay_node_capacity":               "1",
+	settingscontract.NewProfileSubtitlesKey:          "{}",
 	"playback.trickplay_execution":                   "local",
 	ChapterThumbnailSoftwareToneMapSettingKey:        "true",
 	PlaybackTranscodeHardwareToneMapSettingKey:       "true",
-	PlaybackTranscodeSoftwareToneMapSettingKey:       "true",
 	PlaybackTranscodeVPPToneMapSettingKey:            "false",
+	PlaybackTranscodeSoftwareToneMapSettingKey:       "true",
 	CatalogScopeVersionsToLibrarySettingKey:          "false",
+	CatalogShowUnavailableEpisodesSettingKey:         "true",
 	AccessUnratedContentSettingKey:                   AccessUnratedContentHide,
 	CatalogExtraRatingSourcesSettingKey:              "",
 	userstore.WatchedThresholdSettingKey:             "90",
 	userstore.MinResumeThresholdSettingKey:           "5",
 	userstore.MinResumeUnitSettingKey:                userstore.MinResumeUnitPercent,
 	userstore.MinResumeMinutesSettingKey:             strconv.Itoa(userstore.DefaultMinResumeMinutes),
-	"playback.max_virtual_failover_attempts":         "5",
 	Allow4KTranscodeSettingKey:                       "true",
 	playback.TranscodeThrottleEnabledSettingKey:      strconv.FormatBool(playback.DefaultTranscodeThrottleEnabled),
 	playback.TranscodeThrottleSecondsSettingKey:      strconv.Itoa(playback.DefaultTranscodeThrottleSeconds),
+	playback.PausedSessionTimeoutSettingKey:          strconv.Itoa(playback.DefaultPausedSessionTimeoutMinutes),
 
 	"audiobookshelf_compat.enabled":            "true",
 	"jellyfin_compat.enabled":                  "true",
 	"jellyfin_compat.public_url":               "http://127.0.0.1:8096",
 	"jellyfin_compat.emulated_server_version":  DefaultJellyfinCompatEmulatedServerVersion,
-	"jellyfin_compat.server_name":              "Vio",
+	"jellyfin_compat.server_name":              "Silo",
 	"jellyfin_compat.web_enabled":              "true",
 	"jellyfin_compat.web_version":              DefaultJellyfinWebVersion,
 	"jellyfin_compat.web_install_dir":          DefaultJellyfinWebInstallDir,
 	"jellyfin_compat.session_ttl":              "87600h",
-	JellyfinCompatAddressStreamGrantSettingKey: strconv.FormatBool(DefaultJellyfinCompatAddressStreamGrantEnabled),
 	"jellyfin_compat.playback_session_ttl":     defaultJellyfinCompatPlaybackSessionTTL,
+	JellyfinCompatAddressStreamGrantSettingKey: strconv.FormatBool(DefaultJellyfinCompatAddressStreamGrantEnabled),
 
 	"recommendations.enabled":                    "false",
 	"recommendations.embeddings_job_timeout":     "24h",
@@ -715,6 +766,10 @@ var adminSettingDefaults = map[string]string{
 	"subtitles.sync_node_capacity":        "1",
 	"metadata_ai.enabled":                 "false",
 	"metadata_ai.on_view":                 "off",
+	UnderstoryEnabledSettingKey:           "false",
+	UnderstoryChatModelSettingKey:         "",
+	UnderstoryReasoningEffortSettingKey:   "",
+	UnderstoryServiceTierSettingKey:       "",
 
 	"download.enabled":                       "false",
 	"download.server_bandwidth_mbps":         "0",
@@ -738,15 +793,9 @@ var adminSettingDefaults = map[string]string{
 	"email.enabled":       "false",
 	"email.smtp_port":     "587",
 	"email.smtp_security": "starttls",
-	"email.from_name":     "Vio",
+	"email.from_name":     "Silo",
 
 	"notifications.ui_enabled":                                 "true",
-	"notifications.fanout.settle_seconds":                      "30",
-	"notifications.fanout.max_series_burst":                    "3",
-	"notifications.fanout.max_event_age_hours":                 "72",
-	"notifications.retention.read_days":                        "90",
-	"notifications.retention.unread_days":                      "180",
-	"notifications.retention.event_days":                       "30",
 	"notifications.webhooks_enabled":                           "false",
 	"notifications.webhooks.max_per_profile":                   "10",
 	"notifications.webhooks.allow_private_destinations":        "false",
@@ -788,18 +837,18 @@ var adminSettingDefaults = map[string]string{
 	"password_reset.self_service_enabled": "false",
 
 	"catalog.search.provider":                             "postgres",
-	"catalog.search.meilisearch.index":                    "vio_media_items",
+	"catalog.search.meilisearch.index":                    "silo_media_items",
 	"catalog.search.meilisearch.timeout_ms":               "800",
 	"catalog.search.meilisearch.matching_strategy":        "last",
 	"catalog.search.meilisearch.sync_batch_size":          "500",
 	"catalog.search.meilisearch.rebuild_batch_size":       "5000",
-	"catalog.search.meilisearch.rebuild_task_queue_depth": "4",
+	"catalog.search.meilisearch.rebuild_task_queue_depth": "16",
 	"catalog.search.meilisearch.semantic_enabled":         "false",
 	"catalog.search.meilisearch.semantic_ratio":           "0.5",
-	"catalog.search.meilisearch.embedder":                 "vio_recommendations",
+	"catalog.search.meilisearch.embedder":                 "silo_recommendations",
 	"catalog.search.meilisearch.binary_quantized":         "false",
 
-	PlaybackKeyframePlaylistSettingKey: "true",
+	PlaybackKeyframePlaylistSettingKey: "false",
 
 	PlaybackBandwidthProbeAutomaticSettingKey:  "true",
 	PlaybackBandwidthProbeMaxAgeDaysSettingKey: strconv.Itoa(DefaultBandwidthProbeMaxAgeDays),
@@ -870,6 +919,9 @@ func EffectiveAdminSettings(stored map[string]string) map[string]string {
 				continue
 			}
 		}
+		if key == PlaybackTranscodePresetSettingKey {
+			value = PlaybackTranscodePreset(value)
+		}
 		effective[key] = value
 	}
 	// Preserve the canonical-then-legacy precedence used by LoadFromDB. Apply
@@ -889,14 +941,6 @@ func EffectiveAdminSettings(stored map[string]string) map[string]string {
 		"ai.max_concurrent_jobs",
 		"subtitle_ai.max_concurrent_jobs",
 	)
-	// An installation that recorded a storage identity keeps the artwork root
-	// it has been serving, even though a new installation defaults to
-	// DefaultArtworkLocalPath. Show the root runtime actually opens so an
-	// untouched form submits the value it was loaded with instead of opening a
-	// transition for a move the operator never made.
-	if strings.TrimSpace(stored["artwork.local_path"]) == "" {
-		effective["artwork.local_path"] = artworkLocalPath(stored)
-	}
 	return effective
 }
 
@@ -909,6 +953,26 @@ func AdminSettingEnabled(key, stored string) bool {
 		value = adminSettingDefaults[key]
 	}
 	return strings.EqualFold(value, "true")
+}
+
+// normalizeSavedLanguages sorts the languages and drops repeats.
+func normalizeSavedLanguages(key, value string) (string, error) {
+	if strings.EqualFold(value, MetadataSavedLanguagesAll) {
+		return MetadataSavedLanguagesAll, nil
+	}
+	var languages []string
+	for part := range strings.SplitSeq(value, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		tag, ok := settingscontract.NormalizeLanguageTag(part)
+		if !ok || strings.HasPrefix(tag, "x-") {
+			return "", fmt.Errorf("%s must be empty, %q, or language tags such as es,ar,pt-BR", key, MetadataSavedLanguagesAll)
+		}
+		languages = append(languages, tag)
+	}
+	slices.Sort(languages)
+	return strings.Join(slices.Compact(languages), ","), nil
 }
 
 func applyLegacyAdminSettingFallback(effective, stored map[string]string, canonical, legacy string) {
@@ -949,14 +1013,20 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 
 	switch key {
+	case settingscontract.NewProfileSubtitlesKey:
+		values, err := settingscontract.NewProfileSubtitles(value)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", key, err)
+		}
+		encoded, err := json.Marshal(values)
+		return string(encoded), err
 	case DirectConnectionsEnabledSettingKey, DirectConnectionsPortMappingSettingKey, "metadata.cache_images", "playback.transcode_enabled", PlaybackAllowHEVCEncodingSettingKey, PlaybackPreferLowerVersionTranscodeSettingKey,
 		PlaybackKeyframePlaylistSettingKey, PlaybackBandwidthProbeAutomaticSettingKey,
 		ChapterThumbnailSoftwareToneMapSettingKey, PlaybackTranscodeHardwareToneMapSettingKey,
-		PlaybackTranscodeSoftwareToneMapSettingKey, PlaybackTranscodeVPPToneMapSettingKey,
-		CatalogScopeVersionsToLibrarySettingKey,
+		PlaybackTranscodeVPPToneMapSettingKey, PlaybackTranscodeSoftwareToneMapSettingKey, CatalogScopeVersionsToLibrarySettingKey, CatalogShowUnavailableEpisodesSettingKey,
 		Allow4KTranscodeSettingKey, playback.TranscodeThrottleEnabledSettingKey, "audiobookshelf_compat.enabled",
-		"jellyfin_compat.enabled", "jellyfin_compat.web_enabled", "recommendations.enabled",
-		"subtitle_ai.enabled", "subtitle_ai.transcribe_enabled", "metadata_ai.enabled", "subtitles.auto_sync",
+		"jellyfin_compat.enabled", "jellyfin_compat.web_enabled", JellyfinCompatAddressStreamGrantSettingKey, "recommendations.enabled",
+		"subtitle_ai.enabled", "subtitle_ai.transcribe_enabled", "metadata_ai.enabled", UnderstoryEnabledSettingKey, "subtitles.auto_sync",
 		"download.enabled", "download.transcode_enabled", DownloadLocalTranscodeFallbackSettingKey,
 		"email.enabled", "signup.enabled", "password_reset.self_service_enabled", SetupCompletedSettingKey,
 		"scanner.empty_trash_after_scan", "scanner.realtime_monitoring", "matcher.enable_tv_series_root_queue",
@@ -976,21 +1046,24 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		"virtual_library.enable_quality_profiles",
 		"virtual_library.single_stream_with_failover",
 		"virtual_library.fallback_to_any_stream",
-		AuthLocalPasswordLoginSettingKey, AuthEmailAutoMatchSettingKey, ServerLANDiscoverySettingKey,
+		AuthLocalPasswordLoginSettingKey, AuthAppKeySignInSettingKey, AuthEmailAutoMatchSettingKey, AuthUserAPIKeysSettingKey, ServerLANDiscoverySettingKey,
+		AuthPasswordRequireUppercaseSettingKey, AuthPasswordRequireSpecialSettingKey,
 		BackupEnabledSettingKey, BackupBeforeUpgradeSettingKey, BackupIncludeIntroFingerprintsSettingKey, BackupIncludeSubtitlesSettingKey,
 		BackupS3PathStyleSettingKey:
 		return normalizeAdminBool(key, value)
 
+	case MetadataSavedLanguagesSettingKey:
+		return normalizeSavedLanguages(key, value)
 	case BackupTimeSettingKey:
 		hour, minute, ok := ParseBackupTime(value)
 		if !ok {
 			return "", fmt.Errorf("%s must be a 24-hour time such as 04:00", key)
 		}
 		return fmt.Sprintf("%02d:%02d", hour, minute), nil
-	case AuthPasswordMinLengthSettingKey:
-		return normalizeAdminInt(key, value, PasswordMinLengthFloor, PasswordMinLengthCeiling)
 	case BackupKeepSettingKey:
 		return normalizeAdminInt(key, value, MinBackupKeep, MaxBackupKeep)
+	case AuthPasswordMinLengthSettingKey:
+		return normalizeAdminInt(key, value, PasswordMinLengthFloor, PasswordMinLengthCeiling)
 	case BackupDestinationSettingKey:
 		return normalizeAdminEnum(key, value, BackupDestinationDefault, BackupDestinationS3)
 	case BackupS3EndpointSettingKey:
@@ -1069,72 +1142,11 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return normalizeAdminEnum(key, value, userstore.MinResumeUnitPercent, userstore.MinResumeUnitMinutes)
 	case userstore.MinResumeMinutesSettingKey:
 		return normalizeAdminInt(key, value, 1, 60)
-	case "playback.max_virtual_failover_attempts":
-		return normalizeAdminInt(key, value, 1, 50)
-	case "virtual_library.movie_library_id", "virtual_library.series_library_id":
-		return normalizeAdminInt(key, value, 1, 1000000)
-	case "virtual_library.cache_ttl_minutes", "virtual_library.indexer_rss_check_minutes", "virtual_library.altmount_check_minutes":
-		return normalizeAdminInt(key, value, 1, 10080)
-	case VirtualLibraryPlaybackProbeCacheMinutesSettingKey:
-		return normalizeAdminInt(key, value, MinVirtualLibraryPlaybackProbeCacheMinutes, MaxVirtualLibraryPlaybackProbeCacheMinutes)
-	case VirtualLibraryCatalogDiscoveryBudgetMsSettingKey:
-		return normalizeAdminInt(key, value, MinVirtualLibraryCatalogDiscoveryBudgetMs, MaxVirtualLibraryCatalogDiscoveryBudgetMs)
-	case VirtualIdentityRepairModeSettingKey:
-		if value == "" {
-			return VirtualIdentityRepairOff, nil
-		}
-		return normalizeAdminEnum(key, value, VirtualIdentityRepairOff, VirtualIdentityRepairOnDemand, VirtualIdentityRepairBulk)
-	case "virtual_library.indexer_search_timeout_seconds":
-		return normalizeAdminInt(key, value, 5, 900)
-	case "virtual_library.candidate_store_hours":
-		// 0 disables the trust window and keeps the pre-window behavior.
-		return normalizeAdminInt(key, value, 0, 8760)
-	case "virtual_library.schedule_refresh_minutes":
-		return normalizeAdminInt(key, value, 30, 10080)
-	case "virtual_library.manifest_url", "virtual_library.tmdb_api_key",
-		"virtual_library.monitor_file",
-		"virtual_library.indexer_api_key", "virtual_library.altmount_url",
-		"virtual_library.altmount_api_key":
-		if len(value) > 4096 {
-			return "", fmt.Errorf("%s exceeds 4096 bytes", key)
-		}
-		return value, nil
-	case "virtual_library.indexer_rss_url":
-		return normalizeProwlarrBaseURL(value)
-	case "virtual_library.quality_preset", "virtual_library.custom_format_preset":
-		if value == "" {
-			return "custom", nil
-		}
-		if len(value) > 64 {
-			return "", fmt.Errorf("%s exceeds 64 bytes", key)
-		}
-		return value, nil
-	case "virtual_library.quality_profiles":
-		if len(value) > 65536 {
-			return "", fmt.Errorf("%s exceeds 65536 bytes", key)
-		}
-		return value, nil
-	case "virtual_library.custom_formats":
-		if len(value) > 65536 {
-			return "", fmt.Errorf("%s exceeds 65536 bytes", key)
-		}
-		// Reject uncompilable patterns at save time with a field error, so
-		// the operator fixes the regex before persisting it instead of
-		// discovering a dormant virtual library after the next restart.
-		// Boot activation stays lenient (skips bad formats) for rows
-		// written by other means; Validate here is deliberately strict.
-		if strings.TrimSpace(value) != "" {
-			var formats []quality.CustomFormat
-			if err := json.Unmarshal([]byte(value), &formats); err != nil {
-				return "", fmt.Errorf("%s is not valid JSON: %w", key, err)
-			}
-			if err := (&quality.QualityConfig{CustomFormats: formats}).Validate(); err != nil {
-				return "", fmt.Errorf("%s invalid: %w", key, err)
-			}
-		}
-		return value, nil
 	case playback.TranscodeThrottleSecondsSettingKey:
 		return normalizeAdminInt(key, value, 60, 86400)
+	case playback.PausedSessionTimeoutSettingKey:
+		// Zero turns the timeout off.
+		return normalizeAdminInt(key, value, 0, playback.MaxPausedSessionTimeoutMinutes)
 	case playbackSegmentRetentionSettingKey:
 		normalized, err := normalizeAdminInt(key, value, 0, 86400)
 		if err != nil {
@@ -1174,15 +1186,6 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return normalizeAdminInt(key, value, 1, 60000)
 	case "email.smtp_port":
 		return normalizeAdminInt(key, value, 1, 65535)
-	case "notifications.fanout.settle_seconds":
-		return normalizeAdminInt(key, value, 0, 3600)
-	case "notifications.fanout.max_series_burst":
-		return normalizeAdminInt(key, value, 1, 1000)
-	case "notifications.fanout.max_event_age_hours":
-		return normalizeAdminInt(key, value, 1, 24*365)
-	case "notifications.retention.read_days", "notifications.retention.unread_days",
-		"notifications.retention.event_days":
-		return normalizeAdminInt(key, value, 1, 3650)
 	case "notifications.webhooks.max_per_profile":
 		return normalizeAdminInt(key, value, 1, 100)
 	case "notifications.webhooks.deliveries_per_minute_per_profile":
@@ -1231,6 +1234,12 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 
 	case "server.log_level":
 		return normalizeAdminEnum(key, value, "debug", "info", "warn", "error")
+	case serverLogFormatSettingKey:
+		// Empty keeps the text default, as an unset row does.
+		if value == "" {
+			return "", nil
+		}
+		return normalizeAdminEnum(key, value, "text", "json")
 	case "opslog.capture_level":
 		// "warning" is accepted because the startup reader in cmd/silo treats
 		// it as an alias for "warn".
@@ -1239,8 +1248,8 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return normalizeAdminEnum(key, value, "postgres", "sqlite")
 	case "playback.hw_accel":
 		return normalizeAdminEnum(key, value, "auto", "qsv", "vaapi", "nvenc", "videotoolbox", "none")
-	case "playback.software_fallback":
-		return normalizeAdminEnum(key, value, "allow", "gpu_only")
+	case PlaybackTranscodePresetSettingKey:
+		return normalizeAdminEnum(key, value, playback.TranscodePresetSpeed, playback.TranscodePresetBalanced, playback.TranscodePresetQuality)
 	case PlaybackRoutingRemuxExecutionSettingKey, PlaybackRoutingVideoTranscodeExecutionSettingKey:
 		return normalizeAdminEnum(key, value,
 			string(PlaybackExecutionPreferWorker), string(PlaybackExecutionPreferTranscode),
@@ -1265,9 +1274,9 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 		return "", fmt.Errorf("%s must be a two-letter ISO 639-1 code or %q", key, MetadataFallbackOriginal)
 	case "ai.auth_mode":
 		return normalizeAdminEnum(key, value, "api_key", aiAuthModeChatGPT)
-	case "ai.reasoning_effort":
+	case "ai.reasoning_effort", UnderstoryReasoningEffortSettingKey:
 		return normalizeAdminEnum(key, value, "", "none", "minimal", "low", "medium", "high", "xhigh", "max")
-	case AIServiceTierSettingKey:
+	case AIServiceTierSettingKey, UnderstoryServiceTierSettingKey:
 		return normalizeAdminEnum(key, value, "", "priority", "ultrafast")
 	case "subtitle_ai.transcribe_quota_period":
 		return normalizeAdminEnum(key, value, "day", "week", "month")
@@ -1297,7 +1306,7 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 	case legacyEmbeddingURLSetting, legacyEmbeddingTokenSetting, legacyOpenAIEmbeddingModel,
 		legacyOpenAIEmbeddingToken, legacyEmbeddingProviderSetting:
 		return "", fmt.Errorf("%s was replaced by AI providers; choose the embedding provider on Recommendations", key)
-	case AITextProviderSettingKey, AISpeechProviderSettingKey, EmbeddingProviderSettingKey:
+	case AITextProviderSettingKey, AISpeechProviderSettingKey, EmbeddingProviderSettingKey, UnderstoryChatModelSettingKey:
 		return value, nil
 
 	case "server.public_url", "jellyfin_compat.public_url",
@@ -1417,6 +1426,11 @@ func ValidateAdminSettingsWithCapabilities(values map[string]string, capabilitie
 	if err := reasoning.Validate(effective["ai.chat_model"], effective["ai.reasoning_effort"]); err != nil {
 		return err
 	}
+	if model := effective[UnderstoryChatModelSettingKey]; model != "" {
+		if err := reasoning.Validate(model, effective[UnderstoryReasoningEffortSettingKey]); err != nil {
+			return fmt.Errorf("understory: %w", err)
+		}
+	}
 	if err := ValidateAIProviderBindings(effective); err != nil {
 		return err
 	}
@@ -1492,31 +1506,6 @@ func NormalizeRedisURL(raw string) (string, error) {
 	}
 	if _, _, err := ParseRedisURL(value); err != nil {
 		return "", fmt.Errorf("redis.url must be a valid redis://, rediss://, or unix:// URL: %w", err)
-	}
-	return value, nil
-}
-
-// normalizeProwlarrBaseURL canonicalizes virtual_library.indexer_rss_url. A
-// scheme-less value like "one.vio" is prepended with http:// so it becomes a
-// usable base URL instead of a value that fails every staleness refresh with
-// "expected the server base URL with a scheme". The runtime Prowlarr client
-// applies the stricter path/query shape check (see prowlarr.NormalizeBaseURL)
-// and leaves Prowlarr unconfigured, with a warning, when a value is still
-// unusable; this only guarantees a scheme and a host at save time.
-func normalizeProwlarrBaseURL(value string) (string, error) {
-	if value == "" {
-		return "", nil
-	}
-	if len(value) > 4096 {
-		return "", errors.New("virtual_library.indexer_rss_url exceeds 4096 bytes")
-	}
-	if !strings.Contains(value, "://") {
-		value = "http://" + value
-	}
-	value = strings.TrimRight(value, "/")
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "", errors.New("virtual_library.indexer_rss_url must be a valid http(s) base URL, for example http://prowlarr:9696")
 	}
 	return value, nil
 }
@@ -1721,11 +1710,19 @@ func redisURLError(err error) error {
 }
 
 func normalizeAdminBool(key, value string) (string, error) {
-	parsed, err := strconv.ParseBool(strings.ToLower(value))
+	parsed, err := parseSettingBool(key, value)
 	if err != nil {
-		return "", fmt.Errorf("%s must be true or false", key)
+		return "", err
 	}
 	return strconv.FormatBool(parsed), nil
+}
+
+func parseSettingBool(key, value string) (bool, error) {
+	parsed, err := strconv.ParseBool(strings.ToLower(value))
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", key)
+	}
+	return parsed, nil
 }
 
 func normalizeAdminInt(key, value string, minValue, maxValue int) (string, error) {
@@ -1854,21 +1851,10 @@ func normalizeAdminEnum(key, value string, allowed ...string) (string, error) {
 	return "", fmt.Errorf("%s must be one of: %s", key, strings.Join(allowed, ", "))
 }
 
-// normalizeOriginURL keeps only a URL's scheme, host and optional port, the
-// shape an origin must have.
-func normalizeOriginURL(key, value string) (string, error) {
-	normalized, err := normalizeAdminURL(key, value)
-	if err != nil || normalized == "" {
-		return normalized, err
-	}
-	parsed, err := url.Parse(normalized)
-	if err != nil {
-		return "", fmt.Errorf("%s must include a URL scheme and host", key)
-	}
-	if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
-		return "", fmt.Errorf("%s must be a scheme, host and optional port, such as https://media.example.com or http://192.168.1.20:8080", key)
-	}
-	return parsed.Scheme + "://" + parsed.Host, nil
+// normalizeLocalURL accepts an http(s) origin: clients reach the API at its
+// root, and the connections document publishes origins only.
+func normalizeLocalURL(value string) (string, error) {
+	return normalizeOriginURL(ServerLocalURLSettingKey, value)
 }
 
 // normalizeWebMediaURL accepts an https origin: an HTTPS page cannot fetch
@@ -1881,6 +1867,9 @@ func normalizeWebMediaURL(value string) (string, error) {
 	if !strings.HasPrefix(normalized, "https://") {
 		return "", fmt.Errorf("%s must use https", WebMediaURLSettingKey)
 	}
+	// url.Parse accepts an empty hostname and any digits as a port. A browser
+	// accepts neither, and the web player parses this origin before it plays
+	// anything.
 	if host, port, err := net.SplitHostPort(strings.TrimPrefix(normalized, "https://")); err == nil {
 		if host == "" {
 			return "", fmt.Errorf("%s must include a hostname", WebMediaURLSettingKey)
@@ -1889,6 +1878,10 @@ func normalizeWebMediaURL(value string) (string, error) {
 			return "", fmt.Errorf("%s must use a port from 1 to 65535", WebMediaURLSettingKey)
 		}
 	}
+	// url.Parse also accepts a hostname with a character a browser refuses, such
+	// as "a<b.example". Refuse the forbidden domain code points of the WHATWG URL
+	// host parser (https://url.spec.whatwg.org/#forbidden-domain-code-point). An
+	// IP literal is exempt: its colons are valid, and url.Parse checks its form.
 	host := strings.TrimPrefix(normalized, "https://")
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -1906,21 +1899,22 @@ func isForbiddenDomainCodePoint(r rune) bool {
 	return r <= 0x20 || r == 0x7f || strings.ContainsRune(`#%/:<>?@[\]^|`, r)
 }
 
-// normalizeLocalURL accepts an http(s) origin: clients reach the API at its
-// root, and the connections document publishes origins only.
-func normalizeLocalURL(value string) (string, error) {
-	normalized, err := normalizeAdminURL(ServerLocalURLSettingKey, value)
+// normalizeOriginURL accepts an http(s) origin and returns it as scheme://host,
+// so a stray "?" or "#" with nothing after it never reaches a URL built from it.
+// Empty is accepted as off.
+func normalizeOriginURL(key, value string) (string, error) {
+	normalized, err := normalizeAdminURL(key, value)
 	if err != nil || normalized == "" {
 		return normalized, err
 	}
 	parsed, err := url.Parse(normalized)
 	if err != nil {
-		return "", fmt.Errorf("%s must include a URL scheme and host", ServerLocalURLSettingKey)
+		return "", fmt.Errorf("%s must include a URL scheme and host", key)
 	}
 	if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
-		return "", fmt.Errorf("%s must be a scheme, host and optional port, such as http://192.168.1.20:8080", ServerLocalURLSettingKey)
+		return "", fmt.Errorf("%s must be a scheme, host and optional port, such as https://media.example.com or http://192.168.1.20:8080", key)
 	}
-	return normalized, nil
+	return parsed.Scheme + "://" + parsed.Host, nil
 }
 
 func normalizeAdminURL(key, value string) (string, error) {

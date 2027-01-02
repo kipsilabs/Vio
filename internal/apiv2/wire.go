@@ -230,6 +230,16 @@ func Paginated[T any](items []T, next string) Collection[T] {
 }
 
 // NonNil returns a non-nil slice for a response field.
+// negateBool inverts an optional flag: nil stays nil (leave untouched),
+// a set value flips.
+func negateBool(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	negated := !*v
+	return &negated
+}
+
 func NonNil[T any](s []T) []T {
 	if s == nil {
 		return []T{}

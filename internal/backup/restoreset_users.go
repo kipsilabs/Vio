@@ -49,6 +49,10 @@ type AccountEntry struct {
 	Enabled                   bool     `json:"enabled"`
 	Role                      string   `json:"role"`
 	Permissions               []string `json:"permissions"`
+	// ReservedLiveStreams is the account's own; a backup made before it has none.
+	ReservedLiveStreams int `json:"reserved_live_streams,omitempty"`
+	// LiveStreamPriority is the account's own; a backup made before it has none.
+	LiveStreamPriority *int `json:"live_stream_priority,omitempty"`
 	// Policy holds the account's overrides; a null field inherits.
 	Policy AccountPolicy `json:"policy"`
 	// Group is the account's access group in the backup, nil when it had
@@ -62,18 +66,22 @@ type AccountEntry struct {
 // AccountPolicy is an account's policy overrides. LibraryIDs null inherits
 // and an empty list grants no library.
 type AccountPolicy struct {
-	LibraryIDs                 []int   `json:"library_ids"`
-	MaxPlaybackQuality         *string `json:"max_playback_quality"`
-	MaxStreams                 *int    `json:"max_streams"`
-	MaxTranscodes              *int    `json:"max_transcodes"`
-	MaxRemoteStreamBitrateKbps *int    `json:"max_remote_stream_bitrate_kbps"`
-	MaxLocalStreamBitrateKbps  *int    `json:"max_local_stream_bitrate_kbps"`
-	TranscodeAllowed           *bool   `json:"transcode_allowed"`
-	AudioTranscodeAllowed      *bool   `json:"audio_transcode_allowed"`
-	MaxProfiles                *int    `json:"max_profiles"`
-	DownloadAllowed            *bool   `json:"download_allowed"`
-	DownloadTranscodeAllowed   *bool   `json:"download_transcode_allowed"`
-	RequestsAllowed            *bool   `json:"requests_allowed"`
+	LibraryIDs             []int   `json:"library_ids"`
+	MaxPlaybackQuality     *string `json:"max_playback_quality"`
+	MaxStreams             *int    `json:"max_streams"`
+	ConditionalLiveStreams *int    `json:"conditional_live_streams,omitempty"`
+	// OldMaxLiveStreams is the one limit a backup made before the two counts
+	// has, 0 being unlimited. It is read and never written.
+	OldMaxLiveStreams          *int  `json:"max_live_streams,omitempty"`
+	MaxTranscodes              *int  `json:"max_transcodes"`
+	MaxRemoteStreamBitrateKbps *int  `json:"max_remote_stream_bitrate_kbps"`
+	MaxLocalStreamBitrateKbps  *int  `json:"max_local_stream_bitrate_kbps"`
+	TranscodeAllowed           *bool `json:"transcode_allowed"`
+	AudioTranscodeAllowed      *bool `json:"audio_transcode_allowed"`
+	MaxProfiles                *int  `json:"max_profiles"`
+	DownloadAllowed            *bool `json:"download_allowed"`
+	DownloadTranscodeAllowed   *bool `json:"download_transcode_allowed"`
+	RequestsAllowed            *bool `json:"requests_allowed"`
 }
 
 // GroupEntry is an access group's name and policy in the backup.
@@ -92,6 +100,8 @@ type GroupPolicy struct {
 	TranscodeAllowed           bool     `json:"transcode_allowed"`
 	AudioTranscodeAllowed      bool     `json:"audio_transcode_allowed"`
 	MaxStreams                 int      `json:"max_streams"`
+	ConditionalLiveStreams     *int     `json:"conditional_live_streams,omitempty"`
+	OldMaxLiveStreams          int      `json:"max_live_streams,omitempty"`
 	MaxTranscodes              int      `json:"max_transcodes"`
 	MaxRemoteStreamBitrateKbps int      `json:"max_remote_stream_bitrate_kbps"`
 	MaxLocalStreamBitrateKbps  int      `json:"max_local_stream_bitrate_kbps"`
@@ -110,6 +120,10 @@ type EffectivePolicy struct {
 	TranscodeAllowed           bool     `json:"transcode_allowed"`
 	AudioTranscodeAllowed      bool     `json:"audio_transcode_allowed"`
 	MaxStreams                 int      `json:"max_streams"`
+	ReservedLiveStreams        int      `json:"reserved_live_streams,omitempty"`
+	ConditionalLiveStreams     *int     `json:"conditional_live_streams,omitempty"`
+	OldMaxLiveStreams          int      `json:"max_live_streams,omitempty"`
+	LiveStreamPriority         *int     `json:"live_stream_priority,omitempty"`
 	MaxTranscodes              int      `json:"max_transcodes"`
 	MaxRemoteStreamBitrateKbps int      `json:"max_remote_stream_bitrate_kbps"`
 	MaxLocalStreamBitrateKbps  int      `json:"max_local_stream_bitrate_kbps"`
@@ -344,11 +358,11 @@ func exportUserIsolated(ctx context.Context, tx pgx.Tx, account AccountEntry) ([
 func readBackupAccounts(ctx context.Context, tx pgx.Tx) ([]AccountEntry, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT u.id, COALESCE(u.username, ''), COALESCE(u.email, ''), COALESCE(u.password_hash, ''), u.local_password_login_enabled,
-			u.password_change_required, u.enabled, u.role, u.permissions, u.library_ids, u.max_playback_quality, u.max_streams,
+			u.password_change_required, u.enabled, u.role, u.permissions, u.library_ids, u.max_playback_quality, u.max_streams, u.reserved_live_streams, u.conditional_live_streams, u.live_stream_priority,
 			u.max_transcodes, u.max_remote_stream_bitrate_kbps, u.max_local_stream_bitrate_kbps, u.transcode_allowed,
 			u.audio_transcode_allowed, u.max_profiles, u.download_allowed, u.download_transcode_allowed, u.requests_allowed,
 			g.name, g.library_ids, g.max_playback_quality, g.download_allowed, g.download_transcode_allowed, g.transcode_allowed,
-			g.audio_transcode_allowed, g.max_streams, g.max_transcodes, g.max_remote_stream_bitrate_kbps, g.max_local_stream_bitrate_kbps,
+			g.audio_transcode_allowed, g.max_streams, g.conditional_live_streams, g.max_transcodes, g.max_remote_stream_bitrate_kbps, g.max_local_stream_bitrate_kbps,
 			g.max_profiles, g.allowed_permissions, g.requests_allowed
 		FROM users u LEFT JOIN access_groups g ON g.id = u.access_group_id
 		ORDER BY u.id`)
@@ -364,12 +378,12 @@ func readBackupAccounts(ctx context.Context, tx pgx.Tx) ([]AccountEntry, error) 
 		var gLibraries []int
 		var gPermissions []string
 		var gDownload, gDownloadTranscode, gTranscode, gAudio, gRequests *bool
-		var gStreams, gTranscodes, gRemote, gLocal, gProfiles *int
+		var gStreams, gConditional, gTranscodes, gRemote, gLocal, gProfiles *int
 		if err := rows.Scan(&a.ID, &a.Username, &a.Email, &a.PasswordHash, &a.LocalPasswordLoginEnabled, &a.PasswordChangeRequired, &a.Enabled,
-			&a.Role, &a.Permissions, &p.LibraryIDs, &p.MaxPlaybackQuality, &p.MaxStreams, &p.MaxTranscodes, &p.MaxRemoteStreamBitrateKbps,
+			&a.Role, &a.Permissions, &p.LibraryIDs, &p.MaxPlaybackQuality, &p.MaxStreams, &a.ReservedLiveStreams, &p.ConditionalLiveStreams, &a.LiveStreamPriority, &p.MaxTranscodes, &p.MaxRemoteStreamBitrateKbps,
 			&p.MaxLocalStreamBitrateKbps, &p.TranscodeAllowed, &p.AudioTranscodeAllowed, &p.MaxProfiles, &p.DownloadAllowed,
 			&p.DownloadTranscodeAllowed, &p.RequestsAllowed,
-			&name, &gLibraries, &quality, &gDownload, &gDownloadTranscode, &gTranscode, &gAudio, &gStreams, &gTranscodes, &gRemote, &gLocal,
+			&name, &gLibraries, &quality, &gDownload, &gDownloadTranscode, &gTranscode, &gAudio, &gStreams, &gConditional, &gTranscodes, &gRemote, &gLocal,
 			&gProfiles, &gPermissions, &gRequests); err != nil {
 			return nil, err
 		}
@@ -382,7 +396,7 @@ func readBackupAccounts(ctx context.Context, tx pgx.Tx) ([]AccountEntry, error) 
 		if name != nil {
 			g := GroupPolicy{LibraryIDs: gLibraries, MaxPlaybackQuality: deref(quality), DownloadAllowed: deref(gDownload),
 				DownloadTranscodeAllowed: deref(gDownloadTranscode), TranscodeAllowed: deref(gTranscode), AudioTranscodeAllowed: deref(gAudio),
-				MaxStreams: deref(gStreams), MaxTranscodes: deref(gTranscodes), MaxRemoteStreamBitrateKbps: deref(gRemote),
+				MaxStreams: deref(gStreams), ConditionalLiveStreams: gConditional, MaxTranscodes: deref(gTranscodes), MaxRemoteStreamBitrateKbps: deref(gRemote),
 				MaxLocalStreamBitrateKbps: deref(gLocal), MaxProfiles: deref(gProfiles), AllowedPermissions: gPermissions, RequestsAllowed: deref(gRequests)}
 			if a.Role != models.RoleAdmin {
 				a.Group = &GroupEntry{Name: *name, Policy: g}
@@ -409,7 +423,8 @@ func deref[T any](v *T) T {
 func (a AccountEntry) user() *models.User {
 	p := a.Policy
 	return &models.User{ID: a.ID, Role: a.Role, Permissions: a.Permissions, LibraryIDs: p.LibraryIDs, MaxPlaybackQuality: p.MaxPlaybackQuality,
-		MaxStreams: p.MaxStreams, MaxTranscodes: p.MaxTranscodes, MaxRemoteStreamBitrateKbps: p.MaxRemoteStreamBitrateKbps,
+		MaxStreams: p.MaxStreams, ReservedLiveStreams: a.ReservedLiveStreams, ConditionalLiveStreams: p.conditionalLiveStreams(), LiveStreamPriority: liveStreamPriority(a.LiveStreamPriority),
+		MaxTranscodes: p.MaxTranscodes, MaxRemoteStreamBitrateKbps: p.MaxRemoteStreamBitrateKbps,
 		MaxLocalStreamBitrateKbps: p.MaxLocalStreamBitrateKbps, TranscodeAllowed: p.TranscodeAllowed, AudioTranscodeAllowed: p.AudioTranscodeAllowed,
 		MaxProfiles: p.MaxProfiles, DownloadAllowed: p.DownloadAllowed, DownloadTranscodeAllowed: p.DownloadTranscodeAllowed,
 		RequestsAllowed: p.RequestsAllowed}
@@ -418,22 +433,52 @@ func (a AccountEntry) user() *models.User {
 func (g GroupPolicy) access() access.GroupPolicy {
 	return access.GroupPolicy{LibraryIDs: g.LibraryIDs, MaxPlaybackQuality: g.MaxPlaybackQuality, DownloadAllowed: g.DownloadAllowed,
 		DownloadTranscodeAllowed: g.DownloadTranscodeAllowed, TranscodeAllowed: g.TranscodeAllowed, AudioTranscodeAllowed: g.AudioTranscodeAllowed,
-		MaxStreams: g.MaxStreams, MaxTranscodes: g.MaxTranscodes, MaxRemoteStreamBitrateKbps: g.MaxRemoteStreamBitrateKbps,
+		MaxStreams: g.MaxStreams, ConditionalLiveStreams: conditionalLiveStreams(g.ConditionalLiveStreams, g.OldMaxLiveStreams), MaxTranscodes: g.MaxTranscodes, MaxRemoteStreamBitrateKbps: g.MaxRemoteStreamBitrateKbps,
 		MaxLocalStreamBitrateKbps: g.MaxLocalStreamBitrateKbps, MaxProfiles: g.MaxProfiles, AllowedPermissions: g.AllowedPermissions,
 		RequestsAllowed: g.RequestsAllowed}
+}
+
+// conditionalLiveStreams is the conditional count of a backup's policy. One
+// without it has the single limit of before, 0 being unlimited, or was made
+// before that.
+func conditionalLiveStreams(conditional *int, oldLimit int) int {
+	switch {
+	case conditional != nil:
+		return *conditional
+	case oldLimit > 0:
+		return oldLimit
+	}
+	return models.UnlimitedLiveStreams
+}
+
+func (p AccountPolicy) conditionalLiveStreams() *int {
+	if p.ConditionalLiveStreams == nil && p.OldMaxLiveStreams != nil {
+		return new(conditionalLiveStreams(nil, *p.OldMaxLiveStreams))
+	}
+	return p.ConditionalLiveStreams
+}
+
+// liveStreamPriority is a backup's priority; one made before it has the default.
+func liveStreamPriority(stored *int) int {
+	if stored == nil {
+		return models.DefaultLiveStreamPriority
+	}
+	return *stored
 }
 
 func effectivePolicyOf(p access.EffectiveUserPolicy) EffectivePolicy {
 	return EffectivePolicy{LibraryIDs: p.LibraryIDs, MaxPlaybackQuality: p.MaxPlaybackQuality, DownloadAllowed: p.DownloadAllowed,
 		DownloadTranscodeAllowed: p.DownloadTranscodeAllowed, TranscodeAllowed: p.TranscodeAllowed, AudioTranscodeAllowed: p.AudioTranscodeAllowed,
-		MaxStreams: p.MaxStreams, MaxTranscodes: p.MaxTranscodes, MaxRemoteStreamBitrateKbps: p.MaxRemoteStreamBitrateKbps,
+		MaxStreams: p.MaxStreams, ReservedLiveStreams: p.ReservedLiveStreams, ConditionalLiveStreams: new(p.ConditionalLiveStreams),
+		LiveStreamPriority: new(p.LiveStreamPriority), MaxTranscodes: p.MaxTranscodes, MaxRemoteStreamBitrateKbps: p.MaxRemoteStreamBitrateKbps,
 		MaxLocalStreamBitrateKbps: p.MaxLocalStreamBitrateKbps, MaxProfiles: p.MaxProfiles, Permissions: p.Permissions, RequestsAllowed: p.RequestsAllowed}
 }
 
 func (p EffectivePolicy) access() access.EffectiveUserPolicy {
 	return access.EffectiveUserPolicy{LibraryIDs: p.LibraryIDs, MaxPlaybackQuality: p.MaxPlaybackQuality, DownloadAllowed: p.DownloadAllowed,
 		DownloadTranscodeAllowed: p.DownloadTranscodeAllowed, TranscodeAllowed: p.TranscodeAllowed, AudioTranscodeAllowed: p.AudioTranscodeAllowed,
-		MaxStreams: p.MaxStreams, MaxTranscodes: p.MaxTranscodes, MaxRemoteStreamBitrateKbps: p.MaxRemoteStreamBitrateKbps,
+		MaxStreams: p.MaxStreams, ReservedLiveStreams: p.ReservedLiveStreams, ConditionalLiveStreams: conditionalLiveStreams(p.ConditionalLiveStreams, p.OldMaxLiveStreams),
+		LiveStreamPriority: liveStreamPriority(p.LiveStreamPriority), MaxTranscodes: p.MaxTranscodes, MaxRemoteStreamBitrateKbps: p.MaxRemoteStreamBitrateKbps,
 		MaxLocalStreamBitrateKbps: p.MaxLocalStreamBitrateKbps, MaxProfiles: p.MaxProfiles, Permissions: p.Permissions, RequestsAllowed: p.RequestsAllowed}
 }
 

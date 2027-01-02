@@ -462,6 +462,7 @@ func (s *Service) ImportReader(ctx context.Context, r io.Reader, opts ImportOpti
 			season_number = EXCLUDED.season_number,
 			title = EXCLUDED.title,
 			overview = EXCLUDED.overview,
+			overview_language = CASE WHEN seasons.overview = EXCLUDED.overview THEN seasons.overview_language ELSE '' END,
 			air_date = EXCLUDED.air_date,
 			poster_path = EXCLUDED.poster_path,
 			poster_thumbhash = EXCLUDED.poster_thumbhash,
@@ -504,6 +505,7 @@ func (s *Service) ImportReader(ctx context.Context, r io.Reader, opts ImportOpti
 			episode_number = EXCLUDED.episode_number,
 			title = EXCLUDED.title,
 			overview = EXCLUDED.overview,
+			overview_language = CASE WHEN episodes.overview = EXCLUDED.overview THEN episodes.overview_language ELSE '' END,
 			air_date = EXCLUDED.air_date,
 			runtime = EXCLUDED.runtime,
 			rating_imdb = EXCLUDED.rating_imdb,
@@ -552,9 +554,9 @@ func (s *Service) ImportReader(ctx context.Context, r io.Reader, opts ImportOpti
 		) VALUES `,
 		bundle.Files, rowsOf(fileUpsertRow), 29,
 		map[int]string{16: "::jsonb", 17: "::jsonb", 18: "::jsonb", 19: "::jsonb"},
-		` ON CONFLICT (file_path) DO NOTHING`,
+		` ON CONFLICT (file_path) WHERE virtual_owner_installation_id IS NULL DO NOTHING`,
 		`
-		ON CONFLICT (file_path) DO UPDATE SET
+		ON CONFLICT (file_path) WHERE virtual_owner_installation_id IS NULL DO UPDATE SET
 			content_id = EXCLUDED.content_id,
 			episode_id = EXCLUDED.episode_id,
 			season_number = EXCLUDED.season_number,
@@ -2570,7 +2572,9 @@ func batchImportItems(ctx context.Context, tx pgx.Tx, items []ItemRecord, mode C
 			content_rating = EXCLUDED.content_rating,
 			runtime = EXCLUDED.runtime,
 			overview = EXCLUDED.overview,
+			overview_language = CASE WHEN media_items.overview = EXCLUDED.overview THEN media_items.overview_language ELSE '' END,
 			tagline = EXCLUDED.tagline,
+			tagline_language = CASE WHEN media_items.tagline = EXCLUDED.tagline THEN media_items.tagline_language ELSE '' END,
 			rating_imdb = EXCLUDED.rating_imdb,
 			rating_tmdb = EXCLUDED.rating_tmdb,
 			rating_rt_critic = EXCLUDED.rating_rt_critic,
@@ -2972,7 +2976,7 @@ func importFile(ctx context.Context, tx pgx.Tx, file FileRecord, mode ConflictMo
 				$21, $22, $23, $24,
 				$25, $26, $27, $28, $29
 			)
-			ON CONFLICT (file_path) DO NOTHING`,
+			ON CONFLICT (file_path) WHERE virtual_owner_installation_id IS NULL DO NOTHING`,
 			contentID, episodeID, nilIfZero(file.SeasonNumber), nilIfZero(file.EpisodeNumber),
 			file.MediaFolderID, file.FilePath, file.FileSize, fileHash,
 			file.CodecVideo, file.CodecAudio, file.Resolution, nilIfZero(file.AudioChannels), file.HDR, file.Container,
@@ -3002,7 +3006,7 @@ func importFile(ctx context.Context, tx pgx.Tx, file FileRecord, mode ConflictMo
 			$21, $22, $23, $24,
 			$25, $26, $27, $28, $29
 		)
-		ON CONFLICT (file_path) DO UPDATE SET
+		ON CONFLICT (file_path) WHERE virtual_owner_installation_id IS NULL DO UPDATE SET
 			content_id = EXCLUDED.content_id,
 			episode_id = EXCLUDED.episode_id,
 			season_number = EXCLUDED.season_number,

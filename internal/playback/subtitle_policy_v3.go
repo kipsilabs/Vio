@@ -79,7 +79,7 @@ func SameTrackLanguageV3(a, b string) bool {
 	return a != "" && strings.EqualFold(a, b)
 }
 
-func playedAudioIndexV3(file *models.MediaFile, index int) int {
+func playedSubtitleIndexV3(file *models.MediaFile, index int) int {
 	if file == nil || index < 0 || index >= len(file.AudioTracks) {
 		return -1
 	}
@@ -427,7 +427,7 @@ func nativeEmbeddedLimitationsAllowV3(limitations []string, file *models.MediaFi
 
 func hiddenSubtitleTrackPreemptsV3(file *models.MediaFile, audioIndex int) bool {
 	language := ""
-	if i := playedAudioIndexV3(file, audioIndex); i >= 0 {
+	if i := playedSubtitleIndexV3(file, audioIndex); i >= 0 {
 		language = file.AudioTracks[i].Language
 	}
 	for _, track := range file.SubtitleTracks {
@@ -476,7 +476,7 @@ func nativeEmbeddedSubtitleV3(file *models.MediaFile, request StartRequestV3, de
 		if IsASS(track.Codec) && request.SubtitleFidelityPreference == SubtitleFidelityPreserveV3 && (!capability.ASSStyling || !capability.FontAttachments) {
 			continue
 		}
-		if !nativeEmbeddedLimitationsAllowV3(capability.Limitations, file, track, playedAudioIndexV3(file, audioIndex), facts) {
+		if !nativeEmbeddedLimitationsAllowV3(capability.Limitations, file, track, playedSubtitleIndexV3(file, audioIndex), facts) {
 			continue
 		}
 		switch capability.TrackIdentity {

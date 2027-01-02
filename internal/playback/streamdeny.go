@@ -197,3 +197,22 @@ func (d *StreamDeny) logger() *slog.Logger {
 	}
 	return slog.Default()
 }
+
+// LookupMany reports which of ids the deny marker revokes. Fork-shaped:
+// loops the single-id Lookup (streamDenyLookupTimeout applies per id).
+func (d *StreamDeny) LookupMany(ctx context.Context, ids []string) ([]string, error) {
+	if d == nil {
+		return nil, nil
+	}
+	var denied []string
+	for _, id := range ids {
+		ok, err := d.Lookup(ctx, id)
+		if err != nil {
+			return denied, err
+		}
+		if ok {
+			denied = append(denied, id)
+		}
+	}
+	return denied, nil
+}

@@ -204,8 +204,8 @@ func TestEpisodesAboveQualityCeilingStayHiddenPostgres(t *testing.T) {
 		recent []string
 	}{
 		{"no ceiling", AccessFilter{}, episode(2), startedEpisode, all, all[:2], []string{episode(2), series}},
-		{"1080p ceiling", AccessFilter{MaxPlaybackQuality: "1080p", DisabledLibraryIDs: []int{other}}, "", "", []string{episode(1), episode(3), episode(4)}, all[:1], []string{episode(2), series}},
-		{"1080p ceiling with the 1080p library", AccessFilter{MaxPlaybackQuality: "1080p"}, episode(2), "", all, all[:2], []string{episode(2), series}},
+		{"1080p ceiling", AccessFilter{MaxPlaybackQuality: "1080p", DisabledLibraryIDs: []int{other}}, "", "", []string{episode(1), episode(3), episode(4)}, all[:1], []string{series}},
+		{"1080p ceiling with the 1080p library", AccessFilter{MaxPlaybackQuality: "1080p"}, episode(2), "", all, all[:2], []string{series}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := NewNextUpRepository(f.pool, pgstore.NewPostgresProvider(f.pool))

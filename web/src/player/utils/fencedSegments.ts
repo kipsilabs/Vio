@@ -11,6 +11,12 @@ import type {
 } from "hls.js";
 
 import { generationTokenFromSegmentUrl } from "./fencedPlaylist";
+
+/** hls.js types the callbacks' network details exactly; derived so no extra export is assumed. */
+type NullableNetworkDetails = Parameters<
+  NonNullable<LoaderCallbacks<LoaderContext>["onSuccess"]>
+>[3];
+
 import { STALE_GENERATION_STATUS } from "./startupGuard";
 
 /**
@@ -227,7 +233,7 @@ export function createFencedFragmentLoader(
           response: LoaderResponse,
           stats: LoaderStats,
           loadedContext: LoaderContext,
-          networkDetails: unknown,
+          networkDetails: NullableNetworkDetails,
         ) => {
           this.release(active);
           this.currentContext = null;
@@ -241,7 +247,7 @@ export function createFencedFragmentLoader(
         onError: (
           error: { code: number; text: string },
           errorContext: LoaderContext,
-          networkDetails: unknown,
+          networkDetails: NullableNetworkDetails,
           stats: LoaderStats,
         ) => {
           // Release this load before refusing the URL: the fence aborts every
@@ -251,7 +257,11 @@ export function createFencedFragmentLoader(
           this.currentContext = null;
           callbacks.onError(error, errorContext as FragmentLoaderContext, networkDetails, stats);
         },
-        onTimeout: (stats: LoaderStats, timeoutContext: LoaderContext, networkDetails: unknown) => {
+        onTimeout: (
+          stats: LoaderStats,
+          timeoutContext: LoaderContext,
+          networkDetails: NullableNetworkDetails,
+        ) => {
           this.release(active);
           this.currentContext = null;
           callbacks.onTimeout(stats, timeoutContext as FragmentLoaderContext, networkDetails);
@@ -261,7 +271,7 @@ export function createFencedFragmentLoader(
               onAbort: (
                 stats: LoaderStats,
                 abortContext: LoaderContext,
-                networkDetails: unknown,
+                networkDetails: NullableNetworkDetails,
               ) => {
                 this.release(active);
                 this.currentContext = null;
@@ -275,7 +285,7 @@ export function createFencedFragmentLoader(
                 stats: LoaderStats,
                 progressContext: LoaderContext,
                 data: string | ArrayBuffer,
-                networkDetails: unknown,
+                networkDetails: NullableNetworkDetails,
               ) => {
                 callbacks.onProgress?.(
                   stats,

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/contentid"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -26,10 +28,10 @@ import (
 // OSHash and modification time, and its old path is gone from a root that is
 // reachable and not empty. When several rows qualify, the one whose old path
 // parses to the same title as the new path wins; if that does not single one
-// out, nothing is relinked. A copy whose original is still in place and a file
-// under an offline root are new files as before. The bytes are compared by
-// OSHash, which samples the head and tail only, so this is a strong heuristic
-// rather than proof.
+// out, nothing is relinked. A copy whose original is still in place or behind
+// a dangling symlink and a file under an offline root are new files. The bytes
+// are compared by OSHash, which samples the head and tail only, so this is a
+// strong heuristic rather than proof.
 //
 // What the new path says about the title decides the row's links. They stay
 // when it parses to the same title, or when its provider ID tags agree with
@@ -51,19 +53,15 @@ func (s *Scanner) relinkMovedFile(
 	assignment fileRootAssignment,
 	groupAssignment fileGroupAssignment,
 	loadExternalSubs func() []ExternalSubtitleInfo,
-) bool {
+) (bool, error) {
 	if fileHash == "" {
-		return false
+		return false, nil
 	}
 	relinked, err := s.tryRelinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, fileHash, assignment, groupAssignment, loadExternalSubs, nil)
 	if err != nil {
-		slog.WarnContext(ctx, "scanner: could not check whether a new file was moved", "component", "scanner",
-			"folder_id", folder.ID,
-			"path", filePath,
-			"error", err,
-		)
+		return false, fmt.Errorf("checking whether %s was moved: %w", filePath, err)
 	}
-	return relinked
+	return relinked, nil
 }
 
 // reclaimStandIn handles a file that appeared at a path held by a retitle's
@@ -100,7 +98,7 @@ func (s *Scanner) reclaimStandIn(
 		// The missing row this scan read is gone, perhaps a stand-in the
 		// trash sweep took as its file came back; the path is free, so the
 		// file looks for its row as any new file does.
-		return s.relinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, s.gatherHints(filePath).FileHash, assignment, groupAssignment, loadExternalSubs), nil
+		return s.relinkMovedFile(ctx, folder, filePath, fileSize, fileModifiedAt, s.gatherHints(filePath).FileHash, assignment, groupAssignment, loadExternalSubs)
 	case standInFor <= 0 || fileSize != standIn.FileSize:
 		// No stand-in, or not the bytes the stand-in's row recorded.
 		return false, nil
@@ -388,7 +386,8 @@ const (
 // movedFileProbe probes candidates' old paths for one moved-file lookup,
 // probing each library root once.
 type movedFileProbe struct {
-	roots map[string]bool
+	roots       map[string]bool
+	directories rootcheck.DirectoryProbeCache
 }
 
 func newMovedFileProbe() *movedFileProbe {
@@ -398,15 +397,16 @@ func newMovedFileProbe() *movedFileProbe {
 // state reports whether a candidate's old path is gone from a library root
 // that answers and still holds entries. An unreachable root, or an empty one
 // (the signature of a lost mount), says nothing about whether the file is
-// still there, and neither does a probe that fails or times out. Both checks
-// go through rootcheck's bounded, per-path coalesced probe, so a dead mount
-// anywhere on the path cannot hang a scan worker. The root gets the scan's
-// library-root bounds: a share that lists its root slowly is reachable to the
-// scan, so it must be here too, or the move is lost to a new row.
+// still there, and neither does a dangling symlink on the path or a probe that
+// fails or times out. All checks go through rootcheck's bounded, per-path
+// coalesced probe, so a dead mount anywhere on the path cannot hang a scan
+// worker. The root gets the scan's library-root bounds: a share that lists its
+// root slowly is reachable to the scan, so it must be here too, or the move is
+// lost to a new row.
 func (p *movedFileProbe) state(ctx context.Context, c movedFileCandidate) movedFileState {
 	healthy, probed := p.roots[c.libraryRoot]
 	if !probed {
-		root := rootcheck.ProbeRoot(ctx, c.libraryRoot)
+		root := p.directories.Probe(ctx, c.libraryRoot)
 		healthy = root.Reachable && !root.Empty
 		p.roots[c.libraryRoot] = healthy
 	}
@@ -415,7 +415,14 @@ func (p *movedFileProbe) state(ctx context.Context, c movedFileCandidate) movedF
 	}
 	switch rootcheck.ProbeWithTimeout(ctx, c.file.FilePath, rootcheck.DefaultProbeTimeout).ErrorCode {
 	case rootcheck.ErrCodeNotFound:
-		return fileGone
+		// Stat follows symlinks. A dangling file or directory link can
+		// look like a move and give a backup the original's manual edits.
+		// Moving the last file out of a folder empties it, linked or not.
+		missing, emptied := p.directories.FileAbsence(ctx, c.file.FilePath, c.libraryRoot)
+		if missing || emptied != nil {
+			return fileGone
+		}
+		return fileStateUnknown
 	case rootcheck.ErrCodeNotDirectory:
 		// The probe expects a directory, so a file that is still there
 		// reports as one that is not.
@@ -557,4 +564,25 @@ func pathMatchIdentityOf(filePath, folderType, libraryRoot string) pathMatchIden
 	slices.Sort(ids)
 	identity.ids = strings.Join(slices.Compact(ids), ",")
 	return identity
+}
+
+// holdMoveSource marks a move's source row pending_move under its row lock so
+// a concurrent write cannot slip between the check and the relink.
+func (r *FileRepository) holdMoveSource(ctx context.Context, folderID int, moved *scanStateFile) error {
+	err := r.pool.QueryRow(ctx, `UPDATE media_files
+		SET identity_json = identity_json || '{"pending_move":true}'::jsonb, updated_at = clock_timestamp()
+		WHERE id = (
+			SELECT id FROM media_files
+			WHERE id = $1 AND file_path = $2 AND identity_json = $3::jsonb
+			  AND group_key_version = $4 AND content_group_key = $5 AND media_folder_id = $6
+			FOR UPDATE
+		) RETURNING identity_json`,
+		moved.ID, moved.FilePath, moved.IdentityJSON, moved.GroupKeyVersion, moved.ContentGroupKey, folderID).Scan(&moved.IdentityJSON)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("move source changed before relinking")
+	}
+	if err != nil {
+		return fmt.Errorf("holding move source: %w", err)
+	}
+	return nil
 }

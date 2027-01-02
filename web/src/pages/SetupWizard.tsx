@@ -1,9 +1,10 @@
 import { Navigate } from "react-router";
 
-import { VioBrand } from "@/components/VioBrand";
+import { SiloBrand } from "@/components/SiloBrand";
 import { useAuth } from "@/hooks/useAuth";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useHasUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import { useAdminMessages, useT } from "@/i18n";
 import "@/styles/admin-settings.css";
 import "@/styles/setup-wizard.css";
 
@@ -54,15 +55,13 @@ function StepContent({ step }: { step: WizardStepId }) {
 function WizardContent() {
   const { summaries, visit } = useWizardContext();
   const { steps, currentStep } = useWizardSteps();
+  const t = useT();
   // The setup route mounts no router guard, so unsaved edits on the current
   // step would be lost silently on a rail click. Ask first, the way the admin
   // pages do through their guard.
   const hasUnsavedChanges = useHasUnsavedChanges();
   function visitStep(id: SkippableStep) {
-    if (
-      hasUnsavedChanges &&
-      !window.confirm("Leave this step? Your unsaved changes will be lost.")
-    ) {
+    if (hasUnsavedChanges && !window.confirm(t("web.setup.wizard.leaveConfirm"))) {
       return;
     }
     visit(id);
@@ -73,10 +72,11 @@ function WizardContent() {
       <div className="setup-frame">
         <aside className="setup-side">
           <div className="setup-brand">
-            <VioBrand variant="mark" className="size-9" />
+            <SiloBrand variant="mark" className="size-9" />
             <span>
-              <span className="setup-brand-name">Vio</span>
-              <span className="setup-brand-sub">First-run setup</span>
+              {/* eslint-disable-next-line formatjs/no-literal-string-in-jsx -- brand wordmark */}
+              <span className="setup-brand-name">Silo</span>
+              <span className="setup-brand-sub">{t("web.setup.wizard.brandSubtitle")}</span>
             </span>
           </div>
           <StepRail steps={steps} summaries={summaries} onVisit={visitStep} />
@@ -94,10 +94,13 @@ function WizardContent() {
 
 export default function SetupWizard() {
   const { user, loading, setupLoading, setupRequired, setupCompleted } = useAuth();
-  useDocumentTitle("Setup");
+  const t = useT();
+  useDocumentTitle(t("web.setup.wizard.documentTitle"));
+  // The steps reuse admin settings, library and provider forms.
+  const adminMessagesReady = useAdminMessages();
 
-  if (loading || setupLoading) {
-    return <div className="text-muted-foreground p-8 text-sm">Loading...</div>;
+  if (loading || setupLoading || !adminMessagesReady) {
+    return <div className="text-muted-foreground p-8 text-sm">{t("web.ui.loading")}</div>;
   }
 
   if (!setupRequired && !user) {

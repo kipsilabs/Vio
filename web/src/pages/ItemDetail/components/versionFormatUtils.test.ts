@@ -1,7 +1,11 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import { buildReleasePresentation, type ReleasePresentationSource } from "./versionFormatUtils";
+import {
+  buildReleasePresentation,
+  type ReleasePresentationSource,
+  shortVersionLabel,
+} from "./versionFormatUtils";
 
 function makeSource(overrides: ReleasePresentationSource = {}): ReleasePresentationSource {
   return { ...overrides };
@@ -136,5 +140,49 @@ describe("buildReleasePresentation", () => {
         }),
       ),
     ).toBe("[Résumé, 日本語][1080p]-WØLF-Québec");
+  });
+});
+
+describe("shortVersionLabel", () => {
+  it("extracts the release group from the raw AltMount label when file_name is a provider handle", () => {
+    expect(
+      shortVersionLabel({
+        edition_raw:
+          "⚡ Cached · AltMount 4K - Movie (2026) [2160p]\nMovie.2026.DV.2160p.WEB.h265-GRACE\n💾 16.24 GB 🌐 NZBgeek",
+        file_name: "1732479?result=d488cfd172067c52b18f0c08",
+        resolution: "2160p",
+        codec_audio: "eac3",
+        container: "mkv",
+        file_size: 17_740_000_000,
+        audio_tracks: [
+          { language: "en", codec: "eac3", channels: 6 },
+          { language: "fr", codec: "aac", channels: 2 },
+        ],
+        video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
+      }),
+    ).toBe("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 5.1 - MKV - 16.5 GB");
+  });
+
+  it("includes a single audio language, format and file-extension fallback when applicable", () => {
+    expect(
+      shortVersionLabel({
+        edition_raw: "AltMount FHD - Movie [1080p]",
+        release_group: "FLUX",
+        file_name: "Movie.2026.1080p.WEB-DL.mp4",
+        resolution: "1080p",
+        codec_audio: "aac",
+        file_size: 1_500_000_000,
+        audio_tracks: [{ language: "en", codec: "aac", channels: 2 }],
+      }),
+    ).toBe("ALT-FHD - En - FLUX - AAC 2.0 - MP4 - 1.4 GB");
+  });
+
+  it("leaves ordinary non-virtual releases without a release group unshortened", () => {
+    expect(
+      shortVersionLabel({
+        edition_raw: "Director's cut",
+        resolution: "1080p",
+      }),
+    ).toBeUndefined();
   });
 });

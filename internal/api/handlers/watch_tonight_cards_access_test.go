@@ -94,18 +94,18 @@ func TestSwipeCardsSkipADroppedCandidateWithoutShiftingCast(t *testing.T) {
 	}
 }
 
-type watchTonightReader struct {
+type watchTonightCardsReader struct {
 	stubRecommendationsReader
 	result recommendations.WatchTonightResult
 }
 
-func (r watchTonightReader) GetWatchTonight(context.Context, int, string, int, catalog.AccessFilter) (recommendations.WatchTonightResult, error) {
+func (r watchTonightCardsReader) GetWatchTonight(context.Context, int, string, int, catalog.AccessFilter) (recommendations.WatchTonightResult, error) {
 	return r.result, nil
 }
 
 // A failed item lookup is a 500, not 200 with no items.
 func TestWatchTonightItemLookupFailureIsAnError(t *testing.T) {
-	h := NewRecommendationsHandler(nil, watchTonightReader{result: recommendations.WatchTonightResult{Items: []recommendations.ScoredItem{{MediaItemID: "a", Score: 1}}}}, nil, nil, nil, true)
+	h := NewRecommendationsHandler(nil, watchTonightCardsReader{result: recommendations.WatchTonightResult{Items: []recommendations.ScoredItem{{MediaItemID: "a", Score: 1}}}}, nil, nil, nil, true)
 	h.Fetcher = hydratingFetcher{err: errors.New("db down")}
 
 	_, err := h.WatchTonight(t.Context(), 7, "p1", catalog.AccessFilter{}, 5)

@@ -463,24 +463,7 @@ func (h *ItemsHandler) HandleItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.EqualFold(detail.Type, "episode") && detail.SeriesID != "" {
-		seriesImgCache := make(map[string]seriesImageSet)
-		h.enrichEpisodeSeriesImages(r.Context(), session, &dto, detail.SeriesID, seriesImgCache)
-		if detail.SeasonNumber != nil {
-			season, seasonErr := h.content.GetSeason(r.Context(), session, detail.SeriesID, *detail.SeasonNumber, nil)
-			if seasonErr == nil && season != nil {
-				dto.SeasonID = h.codec.EncodeStringID(EncodedIDSeason, season.ContentID)
-				dto.SeasonName = season.Title
-				dto.ParentID = dto.SeasonID
-				h.rememberSeasonImages([]upstreamSeason{*season}, "")
-				h.mapper.applySeasonPrimaryImage(&dto, seriesImageSet{
-					ContentID:       season.ContentID,
-					PosterURL:       season.PosterURL,
-					PosterPath:      season.PosterPath,
-					PosterThumbhash: season.PosterThumbhash,
-					UpdatedAt:       season.UpdatedAt,
-				})
-			}
-		}
+		h.applyEpisodeParents(r.Context(), session, &dto, detail)
 	}
 	writeJSON(w, http.StatusOK, dto)
 }
@@ -2871,7 +2854,12 @@ func (h *ItemsHandler) HandleSearchHints(w http.ResponseWriter, r *http.Request)
 
 	hints := make([]searchHintDTO, 0, len(result.Items))
 	for _, item := range result.Items {
-		id := h.mapper.itemFromList(item, false, nil, nil).ID
+		listDTO := h.mapper.itemFromList(item, false, nil, nil)
+		id := listDTO.ID
+		backdropTag := ""
+		if len(listDTO.BackdropImageTags) > 0 {
+			backdropTag = listDTO.BackdropImageTags[0]
+		}
 		hints = append(hints, searchHintDTO{
 			ItemID:           id,
 			ID:               id,
@@ -2879,8 +2867,8 @@ func (h *ItemsHandler) HandleSearchHints(w http.ResponseWriter, r *http.Request)
 			Type:             jellyfinItemType(item.Type),
 			ProductionYear:   item.Year,
 			RunTimeTicks:     runtimeTicks(item.DurationSeconds, item.Runtime),
-			PrimaryImageTag:  tagValue(item.PosterURL),
-			BackdropImageTag: tagValue(item.BackdropURL),
+			PrimaryImageTag:  listDTO.ImageTags["Primary"],
+			BackdropImageTag: backdropTag,
 			Series:           item.SeriesTitle,
 			Genres:           item.Genres,
 		})
@@ -4325,6 +4313,52 @@ func (h *ItemsHandler) enrichEpisodeSeriesImages(ctx context.Context, session *S
 		cache[seriesContentID] = imgs
 	}
 	h.mapper.applySeriesImages(dto, imgs)
+}
+
+// applyEpisodeParents points an episode DTO at its series' artwork and at its
+// season, from what the episode's own detail already loaded.
+func (h *ItemsHandler) applyEpisodeParents(ctx context.Context, session *Session, dto *baseItemDTO, detail *upstreamItemDetail) {
+	backdropURL := detail.SeriesBackdropURL
+	if backdropURL == "" {
+		backdropURL = detail.BackdropURL
+	}
+	h.mapper.applySeriesImages(dto, seriesImageSet{
+		ContentID:         detail.SeriesID,
+		PosterURL:         detail.SeriesPosterURL,
+		PosterPath:        detail.SeriesPosterPath,
+		PosterThumbhash:   detail.SeriesPosterThumbhash,
+		BackdropURL:       backdropURL,
+		BackdropPath:      detail.BackdropPath,
+		BackdropThumbhash: detail.SeriesBackdropThumbhash,
+		LogoURL:           compatPresignImage(h.detailSvc, ctx, detail.SeriesLogoPath, "logo", ""),
+		LogoPath:          detail.SeriesLogoPath,
+		ThumbPath:         detail.SeriesThumbPath,
+	})
+	if detail.SeasonNumber == nil {
+		return
+	}
+	season := detail.Season
+	// An episode moved to a season that has no row keeps the season it came
+	// from, so a stored season counts only under the episode's own number.
+	// GetSeason stands in for a season without a row.
+	if season == nil || season.SeasonNumber != *detail.SeasonNumber {
+		var err error
+		season, err = h.content.GetSeason(ctx, session, detail.SeriesID, *detail.SeasonNumber, nil)
+		if err != nil || season == nil {
+			return
+		}
+	} else {
+		// At GetSeason's size: an artwork plugin may not answer for every size.
+		season.PosterURL = compatPresignImage(h.detailSvc, ctx, season.PosterPath, "poster", compatCardImageSize)
+	}
+	dto.SeasonID = h.codec.EncodeStringID(EncodedIDSeason, season.ContentID)
+	dto.SeasonName = season.Title
+	dto.ParentID = dto.SeasonID
+	h.mapper.applySeasonPrimaryImage(dto, seriesImageSet{
+		ContentID:  season.ContentID,
+		PosterURL:  season.PosterURL,
+		PosterPath: season.PosterPath,
+	})
 }
 
 func max(value, fallback int) int {

@@ -117,7 +117,7 @@ export function IndexerReleaseList({
                   variant="outline"
                   data-state={status}
                   className={cn(
-                    "shrink-0 px-1.5 py-0 text-[10px] font-medium",
+                    "shrink-0 px-1.5 py-0 text-[0.625rem] font-medium",
                     queued
                       ? dark
                         ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
@@ -143,7 +143,7 @@ export function IndexerReleaseList({
               {error ? (
                 <span
                   className={cn(
-                    "mt-1 block text-[10px] leading-tight",
+                    "mt-1 block text-[0.625rem] leading-tight",
                     dark ? "text-red-400" : "text-destructive",
                   )}
                 >

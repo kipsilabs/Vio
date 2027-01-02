@@ -1,16 +1,23 @@
 import { useState } from "react";
 
-import type { ConnectionCheckResponse } from "@/api/types";
-import { ConnectionCheckAction } from "@/components/admin/ConnectionCheckAction";
+import {
+  ConnectionCheckAction,
+  useConnectionCheck,
+} from "@/components/admin/ConnectionCheckAction";
 import { SecretField } from "@/components/settings/SecretField";
-import { useCheckAdminSettingsConnection } from "@/hooks/queries/admin/settings";
 import type { RestartKeyMatcher } from "@/hooks/useRestartKeys";
 import type { useSettingsForm } from "@/hooks/useSettingsForm";
 import { useT } from "@/i18n";
 
 import { FieldGroup } from "./FieldGroup";
 import { SettingField } from "./SettingField";
-import { REDIS_KEYS, keepSavedRedisUrl, stageRedisUrl } from "./redisDraft";
+import {
+  REDIS_KEYS,
+  keepSavedRedisUrl,
+  stageRedisDb,
+  stageRedisUrl,
+  type StagedRedisDb,
+} from "./redisDraft";
 
 /**
  * How the page stages the connection URL. The page freezes both while a save
@@ -30,29 +37,34 @@ export function RedisGroup({
   form,
   restartKeys,
   secrets,
-  savesAndDiscards,
+  stagedDb,
 }: {
   form: ReturnType<typeof useSettingsForm>;
   restartKeys: RestartKeyMatcher;
   secrets: RedisUrlEditors;
-  /** Counts the page's completed saves and its discards. */
-  savesAndDiscards: number;
+  /**
+   * The number a URL edit staged. The page owns it, like the draft, so it
+   * outlives this group being swapped out while credential status is down.
+   */
+  stagedDb: StagedRedisDb;
 }) {
   const t = useT();
-  const checkConnection = useCheckAdminSettingsConnection();
-  const [connectionResult, setConnectionResult] = useState<ConnectionCheckResponse | null>(null);
+  // A result shows only beside the values it checked: a reload after a refused
+  // save can undo the Redis edits without going through this group.
+  const connectionCheck = useConnectionCheck("redis", form, REDIS_KEYS);
   const redisUrl = form.getValue("redis.url");
   const urlEnv = form.envVar("redis.url");
   const configured = form.sensitiveConfigured.includes("redis.url");
   const [enabledOverride, setEnabledOverride] = useState<boolean | null>(null);
-  // Saving or discarding clears the toggle override so it follows the stored
-  // URL again. Running out of unsaved changes is not the same: erasing what
-  // was typed into a field with nothing saved takes back its edit while the
-  // admin is still working. Adjusting during render (rather than in an effect)
-  // keeps the override alive while the admin is still editing.
-  const [lastSavesAndDiscards, setLastSavesAndDiscards] = useState(savesAndDiscards);
-  if (lastSavesAndDiscards !== savesAndDiscards) {
-    setLastSavesAndDiscards(savesAndDiscards);
+  // Saving, discarding, or a reload that undoes the edits clears the toggle
+  // override so it follows the stored URL again. Running out of unsaved
+  // changes is not the same: erasing what was typed into a field with nothing
+  // saved takes back its edit while the admin is still working. Adjusting
+  // during render (rather than in an effect) keeps the override alive while
+  // the admin is still editing.
+  const [lastResetRevision, setLastResetRevision] = useState(form.resetRevision);
+  if (lastResetRevision !== form.resetRevision) {
+    setLastResetRevision(form.resetRevision);
     setEnabledOverride(null);
   }
   // Once REDIS_URL sets the connection the switch is locked, so a choice
@@ -66,25 +78,6 @@ export function RedisGroup({
   // URL edits go through the page's editors, which drop a keystroke that
   // arrives while a save is in flight.
   const urlDraft = { ...form, setValue: secrets.setSecret, resetValue: secrets.keepSaved };
-
-  async function handleCheckConnection() {
-    try {
-      setConnectionResult(
-        await checkConnection.mutateAsync({
-          kind: "redis",
-          body: form.buildConnectionCheckRequest(REDIS_KEYS),
-        }),
-      );
-    } catch (error) {
-      setConnectionResult({
-        success: false,
-        message:
-          error instanceof Error
-            ? error.message
-            : t("web.admin.settings.fields.connectionCheckFailed"),
-      });
-    }
-  }
 
   return (
     <FieldGroup
@@ -122,7 +115,7 @@ export function RedisGroup({
             return;
           }
           setEnabledOverride(false);
-          stageRedisUrl(form, "");
+          stageRedisUrl(form, "", stagedDb);
         }}
         disabled={secrets.disabled}
         restartRequired={restartKeys.has("redis.url")}
@@ -138,8 +131,8 @@ export function RedisGroup({
             label={t("web.admin.settings.redis.url.label")}
             value={redisUrl}
             configured={configured}
-            onKeep={() => keepSavedRedisUrl(urlDraft)}
-            onChange={(v) => stageRedisUrl(urlDraft, v)}
+            onKeep={() => keepSavedRedisUrl(urlDraft, stagedDb)}
+            onChange={(v) => stageRedisUrl(urlDraft, v, stagedDb)}
             hint={REDIS_URL_EXAMPLE}
             disabled={secrets.disabled}
             restartRequired={restartKeys.has("redis.url")}
@@ -156,7 +149,7 @@ export function RedisGroup({
             description={t("web.admin.settings.redis.db.description")}
             value={form.getValue("redis.db")}
             onChange={(v) => {
-              if (!secrets.disabled) form.setValue("redis.db", v);
+              if (!secrets.disabled) stageRedisDb(form, v, stagedDb);
             }}
             disabled={secrets.disabled}
             restartRequired={restartKeys.has("redis.db")}
@@ -168,9 +161,9 @@ export function RedisGroup({
             REDIS_URL. Only writes are refused for env-managed keys.
           */}
           <ConnectionCheckAction
-            onClick={handleCheckConnection}
-            result={connectionResult}
-            isPending={checkConnection.isPending}
+            onClick={() => void connectionCheck.run()}
+            result={connectionCheck.result}
+            isPending={connectionCheck.isPending}
             disabled={form.isSaving}
           />
         </>

@@ -199,6 +199,55 @@ else
   reject "virtual-library dependencies not wired into internal/jellycompat/router.go:${missing_virtual_wiring}"
 fi
 
+# 11. Live TV wiring and its web routes survive merges. Keeping an older fork
+# router/main/App wholesale in a sync leaves admin TV settings answering 503,
+# the live core never started and the sidebar's TV/issue/insight links falling
+# through to the fallback redirects.
+missing_tv=""
+for needle in \
+  'v2deps.AdminTVSettings = tvSettingsHandler' \
+  'v2deps.TV = tvSettingsHandler' \
+  'liveTVFor(deps, tv.NewSettingsReader(tvSettings)' \
+  'installChannelLogos(live, &v2deps'; do
+  grep -Fq "$needle" internal/api/router.go || missing_tv="${missing_tv} router:${needle}"
+done
+for needle in \
+  'reserveLiveTVPorts(appCtx' \
+  'tv.NewScheduleTask(' \
+  'channellogo.BlobNamespace()'; do
+  grep -Fq "$needle" cmd/silo/main.go || missing_tv="${missing_tv} main:${needle}"
+done
+for needle in \
+  'path="/sign-in-link"' \
+  'path={LIVE_PATH}' \
+  'path="live/channels"' \
+  'path="issues"' \
+  'path="insights"' \
+  'path="/issues"'; do
+  grep -Fq "$needle" web/src/App.tsx || missing_tv="${missing_tv} web:${needle}"
+done
+for file in internal/api/tv_live_program_images.go cmd/silo/live_tv_ports.go; do
+  [ -f "$file" ] || missing_tv="${missing_tv} file:${file}"
+done
+if [ -z "$missing_tv" ]; then
+  pass "live TV wiring and web routes present"
+else
+  reject "live TV wiring or web routes missing:${missing_tv}"
+fi
+
+# 12. The local media guard must leave virtual relay HTTP(S) inputs on the
+# HTTP protocol. Upstream #6111 restricts local file inputs with
+# -protocol_whitelist file; applying that to the fork's loopback relay URL
+# breaks every remuxed or transcoded virtual stream.
+if grep -q 'func IsRemoteURL' internal/fspath/media_guard.go \
+  && grep -q 'IsRemoteURL(input)' internal/fspath/media_guard.go \
+  && grep -q 'fspath.IsRemoteURL(filePath)' internal/scanner/probe.go \
+  && grep -q 'fspath.IsRemoteURL(path)' internal/scanner/probe_fastpath.go; then
+  pass "relay HTTP inputs exempt from local file-protocol guard"
+else
+  reject "virtual relay media guard missing: fspath.IsRemoteURL not applied in media_guard.go / scanner probe paths"
+fi
+
 # The merge driver itself is per-clone setup (see `make install-hooks`), not
 # committed content: fresh CI checkouts never have it. Report, don't fail —
 # verification must stay read-only and green on a clean clone.

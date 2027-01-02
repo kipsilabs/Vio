@@ -203,7 +203,11 @@ export function AmbiguousRootsSection({
           <SelectContent>
             {libraries.map((library) => (
               <SelectItem key={library.id} value={String(library.id)} className="max-lg:min-h-11">
-                {library.name}
+                {/* Cut with "…" in the trigger, so a long name keeps its start; wrapped in
+                    the list, its lines stay on the page's start side. */}
+                <span dir="auto" className="align-with-page in-data-[slot=select-trigger]:truncate">
+                  {library.name}
+                </span>
               </SelectItem>
             ))}
           </SelectContent>
@@ -255,13 +259,13 @@ export function AmbiguousRootsSection({
                         <div className="space-y-1">
                           <div className="truncate text-sm font-medium">{row.label}</div>
                           <code
-                            className="text-muted-foreground block w-fit max-w-full truncate text-[11px]"
+                            className="text-muted-foreground block w-fit max-w-full truncate text-[0.6875rem]"
                             dir="ltr"
                           >
                             <PathText path={root.root_path} />
                           </code>
                           {row.evidence !== null ? (
-                            <div className="text-muted-foreground truncate text-[11px]">
+                            <div className="text-muted-foreground truncate text-[0.6875rem]">
                               {row.evidence}
                             </div>
                           ) : null}
@@ -608,7 +612,10 @@ function RootOverrideDialog({
           <div className="space-y-1.5">
             <Label>{t("web.admin.libraries.rootOverride.titleLabel")}</Label>
             <Input
-              className={DIALOG_CONTROL_CLASS}
+              // The title reads in its own direction on the page's start side; the
+              // translated placeholder keeps the page's direction.
+              dir={forcedTitle ? "auto" : undefined}
+              className={cn("align-with-page", DIALOG_CONTROL_CLASS)}
               value={forcedTitle}
               onChange={(e) => setForcedTitle(e.target.value)}
               placeholder={t("web.admin.libraries.rootOverride.titlePlaceholder")}

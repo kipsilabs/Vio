@@ -10,8 +10,8 @@ import (
 // TestItemOnlyArtworkBackfillAndRepairDB: a banner, thumb, clear art or disc
 // image from a provider is queued by the manual provider-artwork backfill and
 // by targeted repair, like a poster. Reconcile resets a missing provider copy
-// to its source and relies on these two to cache it again. Sidecar sources
-// stay with the refresh.
+// to its source and relies on these two to cache it again. Repair also
+// re-copies missing local sidecar sources (ladder schemes).
 func TestItemOnlyArtworkBackfillAndRepairDB(t *testing.T) {
 	pool := imageCacheQueueTestPool(t)
 	ctx := context.Background()
@@ -79,12 +79,12 @@ func TestItemOnlyArtworkBackfillAndRepairDB(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM metadata_image_cache_jobs WHERE target_content_id = $1`, item); err != nil {
 		t.Fatalf("clear jobs: %v", err)
 	}
-	// The sidecar thumb is missing too, but its recovery is the refresh.
+	// The sidecar thumb is missing too; repair re-copies local sources as well.
 	n, err := repo.EnqueueArtworkRepair(ctx, []string{missingClearArt, missingSidecarThumb}, 10)
 	if err != nil {
 		t.Fatalf("repair: %v", err)
 	}
-	if got := queued(t); n != 1 || len(got) != 1 || got[ImageCacheImageClearArt] != "https://image.example.test/clearart.png" {
-		t.Fatalf("repair queued %d jobs %v, want the clear art from its provider source", n, got)
+	if got := queued(t); n != 2 || len(got) != 2 || got[ImageCacheImageClearArt] != "https://image.example.test/clearart.png" || got[ImageCacheImageThumb] != "file:///media/Movie/landscape.jpg" {
+		t.Fatalf("repair queued %d jobs %v, want the clear art from its provider source and the sidecar thumb re-copy", n, got)
 	}
 }

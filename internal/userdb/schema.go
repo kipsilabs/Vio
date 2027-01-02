@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
     media_item_id TEXT NOT NULL,
     added_at TEXT NOT NULL,
     sort_index INTEGER,
+    entry_version TEXT,
     PRIMARY KEY (profile_id, media_item_id)
 );
 
@@ -285,6 +286,8 @@ CREATE TABLE IF NOT EXISTS user_devices (
     device_id TEXT NOT NULL,
     device_name TEXT NOT NULL DEFAULT '',
     device_platform TEXT NOT NULL DEFAULT '',
+    client_version TEXT NOT NULL DEFAULT '',
+    client_build TEXT NOT NULL DEFAULT '',
     last_seen_at TEXT NOT NULL,
     custom_name TEXT,
     PRIMARY KEY (profile_id, device_id)

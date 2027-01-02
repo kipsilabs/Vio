@@ -11,9 +11,10 @@ FROM node:24-slim AS jellyfin_web_node
 FROM node:22.23.2-slim AS node-base
 
 FROM node-base AS frontend
-RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
 WORKDIR /app/web
 COPY web/package.json web/pnpm-lock.yaml ./
+COPY web/patches/ ./patches/
 COPY web/vendor/foliate-js ./vendor/foliate-js
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
@@ -25,45 +26,52 @@ COPY contracts/api/v2/fixtures/ /app/contracts/api/v2/fixtures/
 COPY docs/design/schemas/ /app/docs/design/schemas/
 RUN pnpm run build
 
-# Allow CI to inject prebuilt frontend assets via a named `frontend_dist`
-# context while local builds keep using the in-Docker frontend stage.
+# Allow a build to inject prebuilt frontend assets via a named `frontend_dist`
+# context instead of running the frontend stage.
 FROM scratch AS frontend_dist
 COPY --from=frontend /app/web/dist/. /
 
-# Stage 2: Build Go binary
-FROM golang:1.27.4 AS build
+# Build libvips before copying the module and sources so Go changes reuse the
+# native layer, matching the runtime distribution.
+FROM golang:1.27.5 AS build
+RUN --mount=type=bind,source=scripts/build-libvips.sh,target=/tmp/build-libvips.sh sh /tmp/build-libvips.sh
 ENV CGO_ENABLED=1
 ENV GOPROXY=https://proxy.golang.org,direct
 ENV GOPRIVATE=github.com/Silo-Server/*
 ENV GONOSUMDB=github.com/Silo-Server/*
-RUN apt-get update && apt-get install -y --no-install-recommends libvips-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY go.mod go.sum ./
 COPY internal/compat/zishang520-webtransport-go/ internal/compat/zishang520-webtransport-go/
 RUN go mod download
-COPY web/embed.go web/embed.go
-COPY --from=frontend_dist / web/dist
-COPY cmd/ cmd/
 COPY internal/ internal/
 COPY migrations/ migrations/
 # The settings contract is a Go package (contracts/settings/v1) that embeds the
 # manifest, so the binary carries the exact bytes it was built from. It lives
 # outside internal/ because clients vendor these files.
 COPY contracts/ contracts/
+RUN --mount=type=cache,target=/root/.cache/go-build --network=none go build -trimpath ./internal/... ./migrations/... ./contracts/...
+COPY cmd/ cmd/
+COPY web/embed.go web/embed.go
+COPY --from=frontend_dist / web/dist
+# Link once, with the metadata for this image.
 ARG BUILD_REVISION
 ARG BUILD_DIRTY=false
 ARG BUILD_NUMBER
 ARG BUILD_DATE
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    go build \
-    -ldflags "-X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
-    -o /vio ./cmd/silo/
+RUN --mount=type=cache,target=/root/.cache/go-build --network=none go build -trimpath \
+    -ldflags "-s -w -X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
+    -o /silo ./cmd/silo/
+
+# Allow CI to inject a binary built with a persistent Go cache via a named
+# `silo_dist` context while local builds compile it in Docker.
+FROM scratch AS silo_dist
+COPY --from=build /silo /silo
 
 # The macOS transcode node (darwin/arm64), cross-compiled on the build host.
 # The silo_node tag leaves out libvips and the web app, so it needs no cgo and
 # links only system frameworks; the Go linker signs it ad hoc. A Mac copies it
 # out of the image so it matches this server (docs/architecture/transcode-nodes.md).
-FROM --platform=$BUILDPLATFORM golang:1.27 AS node_darwin
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS node_darwin
 ENV GOPROXY=https://proxy.golang.org,direct
 ENV GOPRIVATE=github.com/Silo-Server/*
 ENV GONOSUMDB=github.com/Silo-Server/*
@@ -85,11 +93,17 @@ RUN --network=none CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags silo_no
     -ldflags "-s -w -X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
     -o /silo-darwin-arm64 ./cmd/silo/
 
-# Stage 3: Runtime
-# CI rebuilds this stage without the layer cache (no-cache-filters: runtime in
-# trusted-linux-build.yml) so every image picks up Debian security updates; the
-# upgrade covers packages already in the base image between Debian's refreshes
-# of the trixie-slim tag.
+# Allow CI to inject a Developer ID signed and notarized macOS node binary
+# via a named `node_darwin_dist` context while local builds keep compiling
+# the ad-hoc signed binary in Docker.
+FROM scratch AS node_darwin_dist
+COPY --from=node_darwin /silo-darwin-arm64 /silo-darwin-arm64
+
+# Everything the runtime needs that a commit rarely changes. The base image is
+# pinned to a dated trixie snapshot; the upgrade below picks up Debian security
+# updates, including for packages already in the base image between Debian's
+# refreshes of the trixie-slim tag. Update the pinned Intel packages and libvips
+# separately.
 FROM debian:trixie-20251020-slim
 ARG TARGETARCH
 # Debian trixie's Intel media driver cannot encode H.264, HEVC or AV1 on Panther
@@ -110,17 +124,21 @@ ARG INTEL_NEO_VERSION=26.44.40734.8
 # IGC 1.x compiler, which install alongside the current ones.
 ARG INTEL_IGC_LEGACY_VERSION=1.0.17537.24
 ARG INTEL_NEO_LEGACY_VERSION=24.35.30872.36
-ARG SILO_FFMPEG_VERSION=8.1.3-silo7
-ARG SILO_FFMPEG_SHA256_AMD64=e29fbadd8aa17c97d29f0d149a44ea3b66547d827900b67cf29b4eb41c6ba3aa
-ARG SILO_FFMPEG_SHA256_ARM64=e1aafb1904ad3dde8a5f5dbcaf84837269f085263a9c1a82ea7696b58b27afc6
+# internal/playback/subtitle_plain_webvtt.go writes the bytes this FFmpeg does.
+# Before a bump, run TestPlainSubRipConvertsWithoutFFmpeg with the new ffmpeg on PATH.
+ARG SILO_FFMPEG_VERSION=8.1.3-silo9
+ARG SILO_FFMPEG_SHA256_AMD64=6590aa95cbd860920f7003fb738e6f6783bad16a0090eae2c8bc5892d70aff99
+ARG SILO_FFMPEG_SHA256_ARM64=ecf7831ef1146e8ad209ec42390be77ad9207c20cf37ebd6dc880ff15ad1587e
 # SHA-256 of the PGDG signing key file (primary key B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8).
 # The key comes from the same host as the packages, so pin it here.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+ARG DEPS_DATE=
 # Backups run pg_dump and pg_restore on the API server (internal/backup), and
 # pg_dump must be at least the database server's major version, so the
 # PostgreSQL 18 client comes from the PostgreSQL apt repository, as the
 # omnibus image's server does.
-RUN apt-get update && \
+RUN echo "Packages as of ${DEPS_DATE:-this build}" && \
+    apt-get update && \
     apt-get upgrade -y && \
     apt-get install -y --no-install-recommends ca-certificates curl && \
     install -d /etc/apt/keyrings && \
@@ -130,14 +148,17 @@ RUN apt-get update && \
       > /etc/apt/sources.list.d/pgdg.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-      git libvips42 fonts-noto-core fonts-noto-cjk postgresql-client-18 \
+      git fonts-noto-core fonts-noto-cjk postgresql-client-18 \
+      libcgif0 libexif12 libexpat1 libglib2.0-0t64 libheif1 libhwy1t64 \
+      libimagequant0 libjpeg62-turbo liblcms2-2 libpng16-16t64 librsvg2-2 libtiff6 libwebpdemux2 \
       libass9 libbluray2 libchromaprint1 libdav1d7 libdrm2 \
       libfontconfig1 libfreetype6 libfribidi0 libgmp10 \
       libgnutls30t64 libharfbuzz0b libmp3lame0 libopenmpt0t64 \
       libopus0 libshaderc1 libsvtav1enc2 libtheora0 libva2 libva-drm2 \
       libvorbis0a libvorbisenc2 libvpx9 libvulkan1 libwebp7 libwebpmux3 \
       libx264-164 libx265-215 libxml2 libzimg2 libzvbi0t64 \
-      ocl-icd-libopencl1 mesa-va-drivers && \
+      ocl-icd-libopencl1 mesa-va-drivers mesa-vulkan-drivers \
+      tesseract-ocr tesseract-ocr-eng && \
     if [ "${TARGETARCH}" = "amd64" ]; then \
       apt-get install -y --no-install-recommends libvpl2; \
     fi && \
@@ -210,13 +231,18 @@ RUN if [ "${TARGETARCH}" = "amd64" ]; then \
       curl -fsSLO --retry 5 --retry-all-errors "https://github.com/intel/intel-graphics-compiler/releases/download/igc-${INTEL_IGC_LEGACY_VERSION}/intel-igc-core_${INTEL_IGC_LEGACY_VERSION}_amd64.deb" && \
       curl -fsSLO --retry 5 --retry-all-errors "https://github.com/intel/intel-graphics-compiler/releases/download/igc-${INTEL_IGC_LEGACY_VERSION}/intel-igc-opencl_${INTEL_IGC_LEGACY_VERSION}_amd64.deb" && \
       curl -fsSLO --retry 5 --retry-all-errors "https://github.com/intel/compute-runtime/releases/download/${INTEL_NEO_LEGACY_VERSION}/intel-opencl-icd-legacy1_${INTEL_NEO_LEGACY_VERSION}_amd64.deb" && \
+      sha256sum -- *.deb > downloaded.sha256 && \
+      LC_ALL=C sort /tmp/intel-opencl.sha256 > expected.sha256 && \
+      LC_ALL=C sort downloaded.sha256 | diff -u expected.sha256 - && \
       apt-get update && \
       apt-get install -y --no-install-recommends ./*.deb && \
       ldconfig && \
       cd / && \
       rm -rf "${runtime_dir}" /var/lib/apt/lists/*; \
     fi
-RUN mkdir -p /tmp/vio-transcode /var/lib/vio/artwork /var/lib/vio/compat/jellyfin-web
+# Let oneVPL find the legacy Intel runtime shipped with silo-ffmpeg.
+ENV ONEVPL_SEARCH_PATH=/opt/silo-ffmpeg/lib
+RUN mkdir -p /tmp/silo-transcode /var/lib/silo/artwork /var/lib/silo/compat/jellyfin-web
 COPY --from=jellyfin_web_node /usr/local/bin/node /usr/local/bin/node
 COPY --from=jellyfin_web_node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
@@ -226,9 +252,15 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 # that Debian removes stops being trusted by npm as well.
 ENV NODE_OPTIONS=--use-openssl-ca
 LABEL io.silo.intel-qsv-runtime="${INTEL_QSV_RUNTIME}"
-COPY --from=build /vio /usr/local/bin/vio
+COPY --from=build /usr/local/lib/libvips.so.42.* /usr/local/lib/
+COPY --from=build /usr/local/share/doc/libvips/ /usr/local/share/doc/libvips/
 COPY internal/playback/dovirpu/testdata/LICENSE-dovi_tool /usr/local/share/doc/dovi_tool/LICENSE
-EXPOSE 8080 8096 13378
+RUN ldconfig && ldd /usr/local/lib/libvips.so.42 > /tmp/vips-deps && \
+    ! grep -q 'not found' /tmp/vips-deps && rm /tmp/vips-deps
+COPY --from=silo_dist /silo /usr/local/bin/silo
+# Not run here: a Mac copies it out to run a transcode node with VideoToolbox.
+COPY --chmod=0755 --from=node_darwin_dist /silo-darwin-arm64 /usr/share/silo/nodes/silo-darwin-arm64
+EXPOSE 8080 8096 13378 8094/udp
 # Silo runs database migrations before its HTTP listener starts, and an
 # upgrade on a large library can migrate for many minutes. The start period
 # covers the default 20-minute migration budget (SILO_MIGRATE_TIMEOUT) so a
@@ -237,4 +269,4 @@ EXPOSE 8080 8096 13378
 # SILO_MIGRATE_TIMEOUT should raise the start period to match.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20m --retries=3 \
     CMD curl -f http://localhost:${PORT:-8080}/api/v1/health || exit 1
-ENTRYPOINT ["vio"]
+ENTRYPOINT ["silo"]

@@ -22,14 +22,15 @@ import (
 )
 
 var (
-	ErrRoomClosed            = errors.New("watch together room is closed")
-	ErrRoomForbidden         = errors.New("watch together room action forbidden")
-	ErrInvalidJoinRequest    = errors.New("watch together join request is invalid")
-	ErrSessionMismatch       = errors.New("watch together playback session mismatch")
-	ErrTransportNotAllowed   = errors.New("watch together transport action not allowed")
-	ErrConnectionNotAttached = errors.New("watch together session is not attached")
-	ErrInvalidSelection      = errors.New("watch together selection is invalid")
-	ErrSuggestionNotFound    = errors.New("watch together suggestion not found")
+	ErrRoomClosed             = errors.New("watch together room is closed")
+	ErrRoomForbidden          = errors.New("watch together room action forbidden")
+	ErrMemberAlreadyConnected = fmt.Errorf("%w: the member is already connected", ErrRoomForbidden)
+	ErrInvalidJoinRequest     = errors.New("watch together join request is invalid")
+	ErrSessionMismatch        = errors.New("watch together playback session mismatch")
+	ErrTransportNotAllowed    = errors.New("watch together transport action not allowed")
+	ErrConnectionNotAttached  = errors.New("watch together session is not attached")
+	ErrInvalidSelection       = errors.New("watch together selection is invalid")
+	ErrSuggestionNotFound     = errors.New("watch together suggestion not found")
 	// ErrSuggestionLimitReached refuses a new suggestion in a room that
 	// already holds maxRoomSuggestions.
 	ErrSuggestionLimitReached = errors.New("watch together room suggestion limit reached")
@@ -88,6 +89,7 @@ const (
 	// commandSettleWindow is how long after a command's execute_at a member's
 	// reports may still describe the state before it. A report in that window
 	// is neither corrected nor, from the host, taken as a room decision.
+	// Nor does a paused seek in that window pause the room.
 	commandSettleWindow = 1500 * time.Millisecond
 	// namedCommandWait is how long a report naming an older command than the
 	// member was last sent is taken to predate that command. A client names
@@ -267,6 +269,7 @@ type pendingDisconnect struct {
 type memberState struct {
 	connectionID    string
 	remoteConnected bool
+	otherApp        bool
 	leaseUntil      time.Time
 	disconnectedAt  time.Time
 	lastCommandID   string
@@ -547,6 +550,7 @@ func (s *Service) connect(
 	profileID string,
 	conn RoomConnection,
 	displayName string,
+	otherApp bool,
 ) (*Registration, Snapshot, error) {
 	room, live, err := s.getOrLoadLiveRoom(ctx, roomID)
 	if err != nil {
@@ -557,6 +561,10 @@ func (s *Service) connect(
 
 	s.mu.Lock()
 	current := live.members[memberKey]
+	if otherApp && memberConnected(current) && current.connection != conn {
+		s.mu.Unlock()
+		return nil, Snapshot{}, ErrMemberAlreadyConnected
+	}
 	var previousConn RoomConnection
 	if current == nil {
 		current = &memberState{userID: userID, profileID: profileID}
@@ -564,6 +572,13 @@ func (s *Service) connect(
 	} else if current.connection != nil && current.connection != conn {
 		previousConn = current.connection
 	}
+	if otherApp {
+		// The seat is free (checked above), so whatever stream a previous
+		// connection attached is another device's: such a connection starts
+		// with none and sees only one it attaches itself.
+		current.sessionID = ""
+	}
+	current.otherApp = otherApp
 	current.connection = conn
 	current.connectionID = uuid.NewString()
 	current.remoteConnected = false
@@ -614,6 +629,7 @@ func (s *Service) disconnect(ctx context.Context, reg *Registration, explicitLea
 
 	isHost := member.userID == live.room.HostUserID && member.profileID == live.room.HostProfileID
 	member.connection = nil
+	member.otherApp = false
 	member.remoteConnected = false
 	member.disconnectedAt = s.now()
 	if explicitLeave {
@@ -805,8 +821,11 @@ func (s *Service) handleTransportRequestForConnection(
 		)
 	case TransportActionSeek:
 		// During an open barrier the requester is paused by the barrier, not
-		// by choice, so a further seek keeps whether the room resumes.
-		if !waiting {
+		// by choice, so a further seek keeps whether the room resumes. So does
+		// a paused seek that may have been sent before the requester ran its
+		// latest command. An unpaused one asks the room to play: tvOS resumes
+		// from a paused scrub that way.
+		if !waiting && (!request.IsPaused || !s.commandSettlingLocked(live, member, StateReport{}, now)) {
 			live.room.ResumeOnReady = !request.IsPaused
 		}
 		live.room.IsPaused = true
@@ -2319,7 +2338,7 @@ func (s *Service) prepareSnapshotDispatchesLocked(live *liveRoom) []snapshotDisp
 			conn: member.connection,
 			payload: map[string]any{
 				clusterMessageTypeKey: snapshotMessageType,
-				roomPayloadKey:        personalizeSnapshot(base, live.room, member),
+				roomPayloadKey:        personalizeSnapshot(base, live, member),
 			},
 		})
 	}
@@ -3110,13 +3129,21 @@ func randomToken(length int) string {
 }
 
 // The sorted roster and common room fields are built once for each broadcast.
-func personalizeSnapshot(base Snapshot, room Room, member *memberState) Snapshot {
+func personalizeSnapshot(base Snapshot, live *liveRoom, member *memberState) Snapshot {
+	room := live.room
 	base.SelfRole = roleFor(room, member.userID, member.profileID)
 	base.SelfCanManageRoom = base.SelfRole == MemberRoleHost
 	base.SelfCanControlTransport = base.SelfCanManageRoom || (room.Phase == RoomPhasePlaying && room.GuestControlPolicy == GuestControlPolicyGuestPlayPause)
 	base.SelfIgnoreWait, base.AttachedSessionID = member.ignoreWait, member.sessionID
 	if base.SelfCanManageRoom {
 		base.InvitePath = fmt.Sprintf("/rooms/join?token=%s", room.JoinToken)
+	}
+	if member.otherApp {
+		// A session another app opened with a collaborator's key holds no
+		// room powers: no managing, no transport control, no invite link.
+		base.SelfCanManageRoom = false
+		base.SelfCanControlTransport = false
+		base.InvitePath = ""
 	}
 	base.Members = slices.Clone(base.Members)
 	for i := range base.Members {

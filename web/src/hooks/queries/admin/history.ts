@@ -9,6 +9,7 @@ import type { AdminPlaybackHistoryItem, AdminUserProfile } from "@/api/types";
 import {
   ADMIN_PLAYBACK_HISTORY_MAX_LIMIT,
   adminPlaybackHistoryScope,
+  getAdminPlaybackHistoryEntry,
   listAdminPlaybackHistory,
   type AdminPlaybackHistoryQuery,
 } from "@/api/v2/adminPlaybackHistory";
@@ -64,6 +65,18 @@ export function useAdminPlaybackHistory(params: AdminPlaybackHistoryParams) {
     staleTime: ADMIN_HISTORY_STALE_TIME,
     refetchInterval: ADMIN_HISTORY_STALE_TIME,
     refetchIntervalInBackground: true,
+  });
+}
+
+/** Reads a single finalized playback session by ID (used for `?session=` deep links). */
+export function useAdminPlaybackHistoryEntry(sessionId: string | null, enabled = true) {
+  const scope = adminPlaybackHistoryScope();
+  return useQuery({
+    queryKey: [...adminKeys.playbackHistoryDetail(sessionId ?? ""), scope],
+    queryFn: ({ signal }) => getAdminPlaybackHistoryEntry(sessionId ?? "", scope, signal),
+    enabled: enabled && Boolean(sessionId),
+    retry: false,
+    staleTime: 60_000,
   });
 }
 

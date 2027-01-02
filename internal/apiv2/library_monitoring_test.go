@@ -198,10 +198,10 @@ func TestLibraryCapabilities(t *testing.T) {
 	}
 	var got map[string]any
 	decodeJSON(t, rec.Body, &got)
-	if got["realtime_monitoring"] != true || got["trickplay"] != true || got["trickplay_supported"] != false || got["ignore_unmatched"] != true || got["box_sets"] != true || got["state"] != StateAvailable || got["allowed"] != true || got["revision"] == "" {
+	if got["realtime_monitoring"] != true || got["realtime_monitoring_check"] != true || got["trickplay"] != true || got["trickplay_supported"] != false || got["trickplay_sidecars"] != true || got["ignore_unmatched"] != true || got["batch_ignore_unmatched"] != true || got["box_sets"] != true || got["episode_ordering"] != false || got["unlinked_episode_files"] != true || got["state"] != StateAvailable || got["allowed"] != true || got["revision"] == "" {
 		t.Fatalf("body = %v", got)
 	}
-	if len(got) != 8 {
+	if len(got) != 13 {
 		t.Fatalf("unexpected members: %v", got)
 	}
 	etag := rec.Header().Get("ETag")

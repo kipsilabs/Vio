@@ -587,7 +587,10 @@ type seriesImageSet struct {
 	BackdropThumbhash string
 	LogoURL           string
 	LogoPath          string
-	UpdatedAt         time.Time
+	// ThumbPath is the series' own thumb. The series' Thumb image is this
+	// path, else its backdrop (see imageSlotChain's Thumb row in the route).
+	ThumbPath string
+	UpdatedAt time.Time
 }
 
 // applySeriesImages sets series/parent image tags on an episode DTO so clients
@@ -615,8 +618,21 @@ func (m *mapper) applySeriesImages(dto *baseItemDTO, series seriesImageSet) {
 		)
 		dto.ParentBackdropImageTags = []string{tag}
 		dto.ParentBackdropItemID = dto.SeriesID
-		dto.ParentThumbImageTag = tag
-		dto.ParentThumbItemID = dto.SeriesID
+		// The parent thumb is the series' Thumb image: its own thumb path when
+		// it has one (the tag its DTO advertises), else a Thumb tag over its
+		// backdrop path.
+		thumbPath, thumbThumbhash := series.ThumbPath, ""
+		thumbURL := ""
+		if thumbPath == "" {
+			thumbPath, thumbThumbhash, thumbURL = series.BackdropPath, series.BackdropThumbhash, series.BackdropURL
+		}
+		if thumbPath != "" {
+			dto.ParentThumbImageTag = m.imageTagSigner.Tag(
+				imageTagSeed(series.ContentID, compatImageThumb, compatCardImageSize, thumbPath, thumbThumbhash, series.UpdatedAt),
+				thumbURL,
+			)
+			dto.ParentThumbItemID = dto.SeriesID
+		}
 	}
 	if series.LogoURL != "" {
 		// Seeded as the series' own ImageTags["Logo"] is, so both name one
@@ -938,9 +954,14 @@ func listItemPrimaryImageSeedParts(item upstreamListItem) (string, string) {
 }
 
 func imageTagSeed(routeID, imageType, size, rawPath, thumbhash string, updatedAt time.Time) string {
+	// The stored path names the bytes, so the tag changes only when the
+	// image does. updatedAt is not seeded: list, detail and hint responses
+	// read it from different projections (some leave it zero), and one
+	// image must carry one tag in every response.
+	_ = updatedAt
 	rawPath = strings.TrimSpace(rawPath)
 	thumbhash = strings.TrimSpace(thumbhash)
-	if rawPath == "" && thumbhash == "" && updatedAt.IsZero() {
+	if rawPath == "" && thumbhash == "" {
 		return ""
 	}
 	parts := []string{
@@ -949,9 +970,6 @@ func imageTagSeed(routeID, imageType, size, rawPath, thumbhash string, updatedAt
 		normalizeImageCacheSize(size),
 		rawPath,
 		thumbhash,
-	}
-	if !updatedAt.IsZero() {
-		parts = append(parts, updatedAt.UTC().Format(time.RFC3339Nano))
 	}
 	return strings.Join(parts, "\x00")
 }

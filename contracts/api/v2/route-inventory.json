@@ -39,7 +39,7 @@
       "id": "api",
       "entrypoint": "internal/api.NewRouter",
       "description": "Main Silo API listener: the /api/v2 handler, the retained /api/v1 probes and tombstone, and the routes mounted beside them.",
-      "route_count": 85
+      "route_count": 86
     },
     {
       "id": "api_v2",
@@ -61,8 +61,8 @@
     }
   ],
   "totals": {
-    "routes": 271,
-    "conditional_routes": 3,
+    "routes": 272,
+    "conditional_routes": 4,
     "streaming_routes": 27,
     "websocket_routes": 0
   },
@@ -118,13 +118,33 @@
         "httpstream.NoSniff",
         "apimw.RequestID",
         "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
         "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "apimw.RequestLogger(deps.NodeID)",
         "middleware.Recoverer",
         "apimw.Metrics",
         "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
         "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
         "apimw.ProvideActingAdmin(actingAdmin)"
+      ]
+    },
+    {
+      "id": 7,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "live.coordinator.requireTVPeer"
       ]
     }
   ],
@@ -3401,6 +3421,37 @@
     },
     {
       "listener": "api",
+      "namespace": "legacy_unversioned",
+      "method": "POST",
+      "path": "/api/internal/tv/control",
+      "route_group": "/",
+      "handler": "(*internal/api.liveCoordinator).serveControl",
+      "handler_expr": "live.coordinator.serveControl",
+      "handler_kind": "method",
+      "handler_resolved": true,
+      "middleware_chain": 7,
+      "auth_class": "public",
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
+      "conditions": [
+        "settingsRepo != nil",
+        "ok",
+        "live.coordinator != nil"
+      ],
+      "conditional": true,
+      "request_kind": "unknown",
+      "response_media_kind": "json",
+      "delegates_to": "",
+      "streams": false,
+      "upgrades_websocket": false,
+      "method_origin": "explicit",
+      "success_statuses": null,
+      "error_codes": null,
+      "source_file": "internal/api/router.go"
+    },
+    {
+      "listener": "api",
       "namespace": "api_v1",
       "method": "CONNECT",
       "path": "/api/v1",
@@ -3411,7 +3462,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3436,7 +3489,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3461,7 +3516,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3486,7 +3543,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3511,7 +3570,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3536,7 +3597,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3561,7 +3624,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3586,7 +3651,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3611,7 +3678,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3636,7 +3705,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3661,7 +3732,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3686,7 +3759,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3711,7 +3786,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3736,7 +3813,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3761,7 +3840,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3786,7 +3867,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3811,7 +3894,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3836,7 +3921,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3861,7 +3948,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3886,7 +3975,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -3911,7 +4002,9 @@
       "handler_resolved": true,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [
         "libraryCollectionHandler != nil"
       ],
@@ -3938,7 +4031,9 @@
       "handler_resolved": true,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [
         "itemsHandler != nil"
       ],
@@ -3965,7 +4060,9 @@
       "handler_resolved": true,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [
         "externalSignInPlugins != nil"
       ],
@@ -3992,7 +4089,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4017,7 +4116,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4042,7 +4143,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4067,7 +4170,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4092,7 +4197,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4117,7 +4224,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4142,7 +4251,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4167,7 +4278,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4192,7 +4305,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4217,7 +4332,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4242,7 +4359,9 @@
       "handler_resolved": true,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "none",
@@ -4267,7 +4386,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4292,7 +4413,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4317,7 +4440,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4342,7 +4467,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4367,7 +4494,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4392,7 +4521,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4417,7 +4548,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4442,7 +4575,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4467,7 +4602,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4492,7 +4629,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4517,7 +4656,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4542,7 +4683,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4567,7 +4710,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4592,7 +4737,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4617,7 +4764,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4642,7 +4791,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4667,7 +4818,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4692,7 +4845,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4717,7 +4872,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4742,7 +4899,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4767,7 +4926,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4792,7 +4953,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4817,7 +4980,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4842,7 +5007,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4867,7 +5034,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4892,7 +5061,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4917,7 +5088,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4942,7 +5115,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4967,7 +5142,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -4992,7 +5169,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5017,7 +5196,9 @@
       "handler_resolved": true,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "none",
@@ -5042,7 +5223,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5067,7 +5250,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5092,7 +5277,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5117,7 +5304,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5142,7 +5331,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5167,7 +5358,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5192,7 +5385,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5217,7 +5412,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5242,7 +5439,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",
@@ -5267,7 +5466,9 @@
       "handler_resolved": false,
       "middleware_chain": 6,
       "auth_class": "public",
-      "auth_traits": [],
+      "auth_traits": [
+        "unclassified_middleware"
+      ],
       "conditions": [],
       "conditional": false,
       "request_kind": "unknown",

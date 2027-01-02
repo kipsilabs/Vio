@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Silo-Server/silo-server/internal/api/handlers"
 )
 
 // The administrator's avatar writes for one profile of an account: the same
@@ -47,7 +49,11 @@ func registerAdminProfileAvatars(reg *Registry) {
 		if p != nil {
 			return nil, p
 		}
-		if _, err := reg.deps.Profiles.DeleteAvatar(ctx, id, in.ProfileID); err != nil {
+		if _, err := reg.deps.Profiles.DeleteAvatar(ctx, handlers.ProfileAvatarDeleteCommand{
+			UserID:       id,
+			ProfileID:    in.ProfileID,
+			AccountAdmin: true,
+		}); err != nil {
 			return nil, profileProblem(err)
 		}
 		return nil, nil

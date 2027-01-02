@@ -5,7 +5,7 @@ import type {
   VersionVideoTrack,
 } from "@/api/types";
 import { normalizeSortCriteria } from "@/components/streaming/scoringPresets";
-import { englishLanguageName, getLanguageName } from "@/lib/languageNames";
+import { englishLanguageName, getLanguageName, normalizeLanguageCode } from "@/lib/languageNames";
 import type { ServerVersionRanking } from "@/lib/qualityRanking";
 import { videoRangeLabel, type VideoRangeTrack } from "@/lib/videoRange";
 import {
@@ -126,13 +126,222 @@ export function buildQualitySummary(version: QualitySummarySource): string {
   return parts.join(" · ");
 }
 
-/** The version fields a detail line reads. Both version shapes satisfy it. */
-export interface VersionDetailSource {
-  release_name?: string;
-  edition_raw?: string;
-  file_size?: number;
-  file_name?: string;
+interface ShortVersionAudioTrack extends LanguageTrack {
+  codec?: string;
+  profile?: string;
+  title?: string;
+  embedded_title?: string;
+  channels?: number;
 }
+
+export interface ShortVersionLabelSource {
+  season_number?: number | null;
+  episode_number?: number | null;
+  edition_raw?: string;
+  release_name?: string;
+  release_group?: string;
+  file_name?: string;
+  resolution?: string;
+  codec_video?: string;
+  codec_audio?: string;
+  container?: string;
+  file_size?: number;
+  audio_channels?: number;
+  hdr?: boolean;
+  video_tracks?: VideoRangeTrack[];
+  audio_tracks?: ReadonlyArray<ShortVersionAudioTrack>;
+}
+
+/** The container/file format shown at the end of a short version label. */
+function shortFileFormat(source: ShortVersionLabelSource): string {
+  const container = source.container?.trim();
+  if (container && container.toLowerCase() !== "virtual") {
+    return container.toUpperCase();
+  }
+  const fileName = source.file_name?.trim() ?? "";
+  const extension = fileName.match(/\.([A-Za-z0-9]{2,5})(?:$|[?#])/)?.[1];
+  return extension ? extension.toUpperCase() : "";
+}
+
+function shortChannelLayout(channels?: number): string {
+  if (channels === 8) return "7.1";
+  if (channels === 6) return "5.1";
+  if (channels === 2) return "2.0";
+  return "";
+}
+
+let reverseLanguageNameCache: Map<string, string> | undefined;
+
+/** Resolves a full language name ("Japanese") to an ISO 639-1 code ("ja"). */
+function reverseLanguageName(value?: string | null): string {
+  const name = value?.trim().toLowerCase();
+  if (!name) return "";
+  if (!reverseLanguageNameCache) {
+    reverseLanguageNameCache = new Map();
+    for (let first = 97; first <= 122; first += 1) {
+      for (let second = 97; second <= 122; second += 1) {
+        const code = String.fromCharCode(first, second);
+        const display = englishLanguageName(code);
+        if (display && !reverseLanguageNameCache.has(display.toLowerCase())) {
+          reverseLanguageNameCache.set(display.toLowerCase(), code);
+        }
+      }
+    }
+  }
+  return reverseLanguageNameCache.get(name) ?? "";
+}
+
+/** Compact ISO language tag ("En", "Fr") for a track language or name. */
+function shortLanguageCode(value?: string | null): string {
+  const raw = value?.trim();
+  if (!raw || LANGUAGE_PLACEHOLDERS.has(raw.toLowerCase())) return "";
+  const normalized =
+    normalizeLanguageCode(raw) ||
+    normalizeLanguageCode(formatLanguageName(raw)) ||
+    reverseLanguageName(raw) ||
+    reverseLanguageName(formatLanguageName(raw));
+  if (!normalized) return "";
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase();
+}
+
+/** Audio language tags in track order, skipping generic MULTI/DUAL markers. */
+function shortAudioLanguageCodes(
+  tracks: ReadonlyArray<ShortVersionAudioTrack> | undefined,
+): string[] {
+  const codes: string[] = [];
+  for (const track of tracks ?? []) {
+    const languages = track.languages?.filter((language) => language?.trim()) ?? [];
+    const values = languages.length > 0 ? languages : [track.language];
+    for (const value of values) {
+      const trimmed = value?.trim();
+      if (!trimmed) continue;
+      if (/^(multi|dual)\b/i.test(formatLanguageName(trimmed))) continue;
+      const code = shortLanguageCode(trimmed);
+      if (code && !codes.includes(code)) codes.push(code);
+    }
+  }
+  return codes;
+}
+
+/** The primary audio codec plus its channel layout, with Atmos when known. */
+function shortAudioFormat(source: ShortVersionLabelSource, scan: string): string {
+  const tracks = source.audio_tracks ?? [];
+  const codec = source.codec_audio?.trim() || "";
+  const track =
+    (codec
+      ? tracks.find((candidate) => candidate.codec?.trim().toLowerCase() === codec.toLowerCase())
+      : undefined) ?? tracks.find((candidate) => candidate.codec?.trim());
+  const primaryCodec = codec || track?.codec?.trim() || "";
+  const scanAtmos = /\bATMOS\b/i.test(scan);
+  if (!primaryCodec && !scanAtmos) return "";
+  let label = primaryCodec
+    ? mapAudioLabel(
+        primaryCodec,
+        (track ? audioTrackAtmosEvidence(track) : "") || (scanAtmos ? "Atmos" : undefined),
+      )
+    : "Atmos";
+  if (scanAtmos && !/atmos/i.test(label)) {
+    label = label ? `${label} Atmos` : "Atmos";
+  }
+  return [label, shortChannelLayout(track?.channels ?? source.audio_channels)]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * Display-only short label for AltMount-style virtual releases, e.g.
+ * "⚡ ALT-4K - MULTI En/Fr - FLUX - DV HDR - EAC3 5.1 - MKV - 16.5 GB".
+ * Internal identity and the stored raw label are untouched: callers keep the
+ * raw text for tooltips/details and render this compact form in version lists.
+ * Returns undefined for rows that are not AltMount-shaped releases, so ordinary
+ * edition labels render unchanged.
+ */
+export function shortVersionLabel(source: ShortVersionLabelSource): string | undefined {
+  const raw = source.edition_raw ?? "";
+  const scan = [raw, source.release_name ?? "", source.file_name ?? ""].join(" ");
+  const isAltMount = /altmount/i.test(raw);
+  if (!isAltMount && !source.release_group?.trim()) {
+    return undefined;
+  }
+  const resText = `${source.resolution ?? ""} ${scan}`;
+  const vertical = Number(resText.match(/\b(\d{3,4})p\b/i)?.[1] ?? NaN);
+  const namedTier = Number.isFinite(vertical)
+    ? vertical >= 2000
+      ? isAltMount
+        ? "ALT-4K"
+        : "4K"
+      : vertical >= 900
+        ? isAltMount
+          ? "ALT-FHD"
+          : "FHD"
+        : vertical >= 600
+          ? isAltMount
+            ? "ALT-HD"
+            : "HD"
+          : isAltMount
+            ? "ALT-SD"
+            : "SD"
+    : isAltMount
+      ? "ALT"
+      : undefined;
+  const tier = namedTier ?? source.resolution;
+  const trackLabels = audioLanguageLabels(source.audio_tracks);
+  const languages = shortAudioLanguageCodes(source.audio_tracks);
+  const scanFrench = /\b(?:TRUE)?FRE(?:NCH)?\b|\bVF[FI]?\b/i.test(scan);
+  if (scanFrench && !languages.includes("Fr")) {
+    languages.push("Fr");
+  }
+  const isMulti =
+    languages.length > 1 ||
+    trackLabels.some((label) => /^(multi|dual)\b/i.test(label)) ||
+    /\bMULTI\b|\bDUAL\b/i.test(scan);
+  const audioLanguages = [isMulti ? "MULTI" : "", languages.join("/")].filter(Boolean).join(" ");
+  let group = source.release_group?.trim();
+  if (!group) {
+    // Provider candidates often carry the release name only inside the raw
+    // display label (file_name holds the internal result handle), so look for
+    // a trailing "-GROUP" token across the release name, raw label, then file
+    // name. A multi-line AltMount label keeps the release line in its middle.
+    for (const text of [source.release_name, raw, source.file_name]) {
+      if (!text) continue;
+      const tokens = text
+        .split(/[\s.]+/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      for (let i = tokens.length - 1; i >= 0; i--) {
+        const match = tokens[i]?.match(/-([A-Za-z0-9]+)$/);
+        if (match?.[1]) {
+          group = match[1];
+          break;
+        }
+      }
+      if (group) break;
+    }
+  }
+  const range = videoRangeLabel(source);
+  const quality = range || (source.hdr ? "HDR" : source.codec_video?.toUpperCase());
+  const repack = /\bREPACK\b/i.test(scan) ? "REPACK" : /\bPROPER\b/i.test(scan) ? "PROPER" : "";
+  const episodeMatch = scan.match(/\bS(\d{1,2})E(\d{1,3})\b/i);
+  const episodeCode =
+    source.season_number != null && source.episode_number != null
+      ? `S${String(source.season_number).padStart(2, "0")}E${String(source.episode_number).padStart(2, "0")}`
+      : episodeMatch
+        ? `S${(episodeMatch[1] ?? "").padStart(2, "0")}E${(episodeMatch[2] ?? "").padStart(2, "0")}`
+        : "";
+  const cached = /^\s*⚡\s*cached\b/i.test(raw) ? "⚡ " : "";
+  const format = shortFileFormat(source);
+  const audioFormat = shortAudioFormat(source, scan);
+  const size = formatFileSize(source.file_size);
+  return (
+    cached +
+    [tier, episodeCode, audioLanguages, group, repack, quality, audioFormat, format, size]
+      .filter(Boolean)
+      .join(" - ")
+  );
+}
+
+/** The version fields a detail line reads. Both version shapes satisfy it. */
+export type VersionDetailSource = ShortVersionLabelSource;
 
 /**
  * The release + structured size + source hint line a version row shows below
@@ -141,9 +350,12 @@ export interface VersionDetailSource {
  * item-page picker read identically, including their empty-detail fallback.
  */
 export function buildVersionDetailLine(version: VersionDetailSource): string {
+  const short = shortVersionLabel(version);
   return formatVersionDetail({
-    label: sanitizeVersionLabel(version.release_name || version.edition_raw),
-    fileSize: version.file_size,
+    label: short ?? sanitizeVersionLabel(version.release_name || version.edition_raw),
+    // The short label already carries the size in GB; keep the structured size
+    // only for the raw-label fallback so the detail line never repeats it.
+    fileSize: short ? undefined : version.file_size,
     scanText: [version.file_name, version.edition_raw, version.release_name]
       .filter(Boolean)
       .join(" "),

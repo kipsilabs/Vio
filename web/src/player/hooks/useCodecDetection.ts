@@ -344,9 +344,13 @@ function testMediaElementType(mime: string): boolean {
  * `maxResolution` starts at 2160p until useCodecDetection joins the
  * asynchronous decoder probe (see probeMaxDecodeResolution).
  */
+const H264_HIGH_10 = 'video/mp4; codecs="avc1.6e0028"';
+
 export function probeWebCapabilities(): WebCapabilityProbe {
   const codecsVideo: string[] = [];
   const codecsAudio: string[] = [];
+  const mseCodecsVideo: string[] = [];
+  const mseCodecsAudio: string[] = [];
   const progressiveCodecsAudio: string[] = [];
   const containers: string[] = [];
   const isFirefox =
@@ -377,9 +381,11 @@ export function probeWebCapabilities(): WebCapabilityProbe {
 
   // Test video codecs (in mp4 container).
   for (const [name, codec] of Object.entries(VIDEO_CODEC_MAP)) {
-    if (testMediaType(`video/mp4; codecs="${codec}"`)) {
+    const mime = `video/mp4; codecs="${codec}"`;
+    if (testMediaType(mime)) {
       codecsVideo.push(name);
     }
+    if (mediaSourceAccepts([mime]) === true) mseCodecsVideo.push(name);
   }
 
   const videoBitDepths: Record<string, number[]> = {};
@@ -392,6 +398,7 @@ export function probeWebCapabilities(): WebCapabilityProbe {
 
   // Test audio codecs.
   for (const [name, mimeTypes] of Object.entries(AUDIO_CODEC_MAP)) {
+    if (mediaSourceAccepts(mimeTypes) === true) mseCodecsAudio.push(name);
     if (mimeTypes.some(testMediaType)) {
       codecsAudio.push(name);
     }
@@ -449,14 +456,20 @@ export function probeWebCapabilities(): WebCapabilityProbe {
     containers,
     codecsVideo,
     progressiveCodecsVideo,
+    h264High10: codecsVideo.includes("h264") && testMediaType(H264_HIGH_10),
+    mseH264High10: mseCodecsVideo.includes("h264") && mediaSourceAccepts([H264_HIGH_10]) === true,
     videoBitDepths,
     codecsAudio,
+    mseCodecsAudio,
+    mseCodecsVideo,
     progressiveCodecsAudio,
     maxResolution: UNPROBED_MAX_RESOLUTION,
     hdr,
     hdrDetails,
+    graphicsHDR: typeof matchMedia !== "undefined" && matchMedia("(dynamic-range: high)").matches,
     hls: hlsSupport.supported,
     nativeHLS: hlsSupport.native,
+    mseHLS: hlsSupport.mse,
   };
 }
 

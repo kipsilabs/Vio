@@ -10,6 +10,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/auth"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -18,9 +19,28 @@ type fakePersonalAPIKeys struct {
 	account int
 	deleted int64
 	reads   int
+	// userKeys is the server setting; only narrows list and revoke to one
+	// profile; mayCreate answers MayCreateProfileAPIKey.
+	userKeys  bool
+	only      string
+	listedFor string
 }
 
-func (f *fakePersonalAPIKeys) ListPersonalAPIKeysPage(_ context.Context, user int, after *auth.APIKeyPageKey, _ int) ([]handlers.APIKeyListItem, bool, error) {
+func (f *fakePersonalAPIKeys) PersonalAPIKeyView(context.Context, int, string) (string, bool, error) {
+	return f.only, true, nil
+}
+func (f *fakePersonalAPIKeys) UserAPIKeysEnabled(context.Context) (bool, error) {
+	return f.userKeys, nil
+}
+func (f *fakePersonalAPIKeys) MayCreateProfileAPIKey(_ context.Context, _ int, acting, target string, _ func(*userstore.Profile) error) (bool, auth.APIKeyActingProfile, error) {
+	panic("unused")
+}
+func (f *fakePersonalAPIKeys) CreatePersonalAPIKey(_ context.Context, user int, verified auth.APIKeyActingProfile, profile, label string, scopes []string) (*models.APIKey, error) {
+	panic("unused")
+}
+
+func (f *fakePersonalAPIKeys) ListPersonalAPIKeysPage(_ context.Context, user int, only string, after *auth.APIKeyPageKey, _ int) ([]handlers.APIKeyListItem, bool, error) {
+	f.listedFor = only
 	f.account = user
 	f.after = after
 	f.reads++
@@ -28,7 +48,7 @@ func (f *fakePersonalAPIKeys) ListPersonalAPIKeysPage(_ context.Context, user in
 	row.UserID = user
 	return []handlers.APIKeyListItem{{APIKeyConfiguration: row}}, after == nil, nil
 }
-func (f *fakePersonalAPIKeys) RevokePersonalAPIKey(_ context.Context, user int, id int64) error {
+func (f *fakePersonalAPIKeys) RevokePersonalAPIKey(_ context.Context, user int, _ string, id int64) error {
 	f.account = user
 	f.deleted = id
 	f.writes++

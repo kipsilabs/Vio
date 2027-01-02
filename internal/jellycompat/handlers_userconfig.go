@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -30,8 +31,26 @@ func (h *AuthHandler) WithUserStore(provider userstore.UserStoreProvider) *AuthH
 
 func configurationKey(profileID string) string { return "jellycompat:configuration:" + profileID }
 
+func (h *AuthHandler) hasPassword(ctx context.Context, userID int) (bool, error) {
+	if h.passwordSignIn == nil {
+		return true, nil
+	}
+	signIn, err := h.passwordSignIn.PasswordSignInFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return signIn.Local || signIn.Directory, nil
+}
+
 func (h *AuthHandler) resolvedUserDTO(ctx context.Context, session *Session) (userDTOResponse, error) {
-	dto := h.userDTO(session)
+	hasPassword, err := h.hasPassword(ctx, session.StreamAppUserID)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "could not read whether the account has a password", "component", "jellycompat", "error", err)
+		}
+		hasPassword = true
+	}
+	dto := h.userDTO(session, hasPassword)
 	if h.storeProvider == nil {
 		return dto, nil
 	}

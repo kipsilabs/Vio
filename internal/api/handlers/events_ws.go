@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/oklog/ulid/v2"
+
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/adminjob"
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
@@ -22,9 +25,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/scanqueue"
 	"github.com/Silo-Server/silo-server/internal/taskmanager"
-	"github.com/gorilla/websocket"
-	"github.com/oklog/ulid/v2"
-
 	"github.com/Silo-Server/silo-server/internal/wsconn"
 )
 
@@ -87,6 +87,9 @@ type EventsHandler struct {
 	persistedScans activeScanLister
 	historyImports historyImportActiveLister
 	notifications  *notifications.System
+	// tvLineups is the projection the tv channel answers from; see
+	// events_tv.go.
+	tvLineups TVLineupSource
 	// sessionRoles and sessionCheckInterval drive the v1 connection's
 	// periodic login-session check; see SetSessionRoles.
 	sessionRoles         sessionRoleChecker

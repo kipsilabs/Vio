@@ -37,7 +37,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/netaccess"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
-	"github.com/Silo-Server/silo-server/internal/nodeconfig"
 	"github.com/Silo-Server/silo-server/internal/nodemetrics"
 	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/noderouting"
@@ -54,8 +53,8 @@ const proxyRangeHeader = "Range"
 // Server is the HTTP handler for proxy mode.
 type Server struct {
 	probeLimiter *bandwidthprobe.Limiter
-	watcher      *nodeconfig.Watcher
-	tracker      *nodesessions.Tracker
+	watcher      RuntimeConfig
+	tracker      SessionTracker
 	// nodeRowID resolves this proxy's stable stream_nodes identity. Production
 	// uses the config watcher; tests replace it to model sibling proxies.
 	nodeRowID  func() (int, bool)
@@ -63,7 +62,39 @@ type Server struct {
 	// nodeKeys signs this proxy's relays to transcode nodes with each node's
 	// own key. Nil refuses every relay rather than fall back to the shared
 	// secret.
-	nodeKeys             nodeauth.Keyring
+	nodeKeys nodeauth.Keyring
+	// tokens verifies the stream tokens in media URLs; nil verifies none.
+	// receipts signs probe receipts; nil signs none. See backend.go.
+	tokens   streamtoken.Verifier
+	receipts ReceiptSigner
+	// relays is the authority of every relay to a transcode node; nil
+	// refuses them.
+	relays RelayAuthority
+	// grantAuthorizer decides the credential-free /stream/v3 routes: what to
+	// serve and whether the caller may still have it. Nil answers them 503.
+	grantAuthorizer GrantAuthorizer
+	// admission is the check a token route makes before it serves a
+	// session: whether the core stopped, expired, or terminated it. Nil
+	// denies none.
+	admission PlaybackAdmission
+	// openStreams are the media responses this proxy is still writing. A deny
+	// or a revoked login session ends them mid-write; nil ends none.
+	openStreams *playback.OpenStreams
+	// coreStatus reports the proxy's dealings with the core for /status;
+	// see SetCoreStatus. Nil reports nothing.
+	coreStatus func() CoreStatus
+	// artifactMiss reports a download artifact its origin node no longer
+	// has, from the client's download token. Nil reports none.
+	artifactMiss func(ctx context.Context, downloadToken string) error
+	// downloadSlots holds the slots of the account's download limits
+	// (SetDownloadSlots).
+	downloadSlots func(downloadToken string) downloads.TransferSlots
+	// ownNodeKey is this proxy's own node key, the only credential its admin
+	// routes accept (see adminAuth). Empty refuses every admin request.
+	ownNodeKey string
+	// keyRejected reports that the core refuses this proxy's key; health
+	// carries it. Nil reports nothing.
+	keyRejected          func() bool
 	artifactMissReporter remoteArtifactMissReporter
 	// grants and loginSessions back the credential-free /stream/v3 routes: the
 	// grant says what to serve, the login-session validator says whether the
@@ -149,7 +180,7 @@ type remoteArtifactMissReporter interface {
 
 // NewServer creates a new proxy server backed by a config watcher and session
 // tracker.
-func NewServer(watcher *nodeconfig.Watcher, tracker *nodesessions.Tracker) *Server {
+func NewServer(watcher RuntimeConfig, tracker SessionTracker) *Server {
 	server := &Server{
 		watcher:    watcher,
 		tracker:    tracker,
@@ -164,6 +195,14 @@ func NewServer(watcher *nodeconfig.Watcher, tracker *nodesessions.Tracker) *Serv
 		server.nodeRowID = watcher.NodeRowID
 	}
 	return server
+}
+
+// SetOpenStreams installs the registry of media responses in flight, which
+// the revocation sync cuts: by playback session, and by the login session of
+// a /stream/v3 response. It must be called during construction, before the server begins
+// handling requests. A nil registry ends no response early.
+func (s *Server) SetOpenStreams(streams *playback.OpenStreams) {
+	s.openStreams = streams
 }
 
 // SetMediaGrantAuthority wires the two dependencies the credential-free
@@ -216,14 +255,32 @@ func (s *Server) SetStreamDeny(deny *playback.StreamDeny) {
 // session is what central denies, and the transcode transport can carry a
 // different id on a compat session.
 func (s *Server) sessionDenied(ctx context.Context, claims *streamtoken.Claims) bool {
-	if s.streamDeny == nil || claims == nil {
+	if claims == nil {
+		return false
+	}
+	transport := transcodeTransportIDFromClaims(claims)
+	if s.admission != nil && s.admission.Denied(claims.SessionID, transport) {
+		return true
+	}
+	if s.streamDeny == nil {
 		return false
 	}
 	if claims.SessionID != "" && s.streamDeny.Denied(ctx, claims.SessionID) {
 		return true
 	}
-	transport := transcodeTransportIDFromClaims(claims)
 	return transport != "" && transport != claims.SessionID && s.streamDeny.Denied(ctx, transport)
+}
+
+// watchOpenStream registers the response to r, which serves claims, and
+// returns the channel that closes when it is revoked and the release to run
+// when it ends. The ids are the two a deny marker can name; a grant route adds
+// the login session that authorized the request.
+func (s *Server) watchOpenStream(r *http.Request, claims *streamtoken.Claims) (<-chan struct{}, func()) {
+	stream := playback.OpenStream{SessionID: claims.SessionID, TransportID: transcodeTransportIDFromClaims(claims)}
+	if login, ok := grantLoginFrom(r.Context()); ok {
+		stream.UserID, stream.LoginSessionID = login.userID, login.sessionID
+	}
+	return s.openStreams.Watch(stream)
 }
 
 // writeStreamDenied answers a denied session: 410 with no media bytes. The
@@ -622,6 +679,16 @@ func (s *Server) StartMetricsSampler(ctx context.Context) {
 func (s *Server) requireBearer(next http.Handler) http.Handler {
 	next = telemetry.TrustedHTTPHandler("worker", next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A proxy node started with its own key accepts only requests
+		// signed with it; an integrated proxy keeps the shared-secret check.
+		if s.ownNodeKey != "" {
+			if s.verifyAdmin(r) != nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		cfg := s.watcher.Config()
 		if nodeauth.Verify(r, cfg.Auth.JWTSecret) != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -633,6 +700,14 @@ func (s *Server) requireBearer(next http.Handler) http.Handler {
 
 // verifyToken extracts and validates the stream token from the URL.
 func (s *Server) verifyToken(w http.ResponseWriter, r *http.Request) *streamtoken.Claims {
+	if s.tokens != nil {
+		claims, err := s.tokens.Verify(chi.URLParam(r, "token"))
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return nil
+		}
+		return claims
+	}
 	cfg := s.watcher.Config()
 	tokenStr := chi.URLParam(r, "token")
 	claims, err := streamtoken.Verify(tokenStr, cfg.Auth.JWTSecret)
@@ -829,7 +904,11 @@ func (s *Server) serveDirectPlayClaims(w http.ResponseWriter, r *http.Request, c
 	// ServeDirectPlay sets before ServeContent (ServeFile sets none, so
 	// If-Range never validates and a resumed range silently restarts at 200),
 	// and it carries the rolling write deadline and stream metrics with it.
-	_ = playback.ServeDirectPlay(w, r, claims.MediaPath)
+	// One request can ask for the rest of the file, and the entry check above
+	// never sees it again, so a revocation reaches the response itself.
+	revoked, releaseRevoked := s.watchOpenStream(r, claims)
+	defer releaseRevoked()
+	_ = playback.ServeDirectPlayWithOptions(w, r, claims.MediaPath, playback.DirectPlayOptions{Abort: revoked})
 }
 
 func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
@@ -1159,7 +1238,7 @@ func (s *Server) touchTranscodeSession(r *http.Request, claims *streamtoken.Clai
 
 // sessionInfo builds the node-session tracker record for a verified token,
 // copying the numeric ownership keys the node-session tracker needs.
-func sessionInfo(tr *nodesessions.Tracker, claims *streamtoken.Claims, kind string) nodesessions.SessionInfo {
+func sessionInfo(tr SessionTracker, claims *streamtoken.Claims, kind string) nodesessions.SessionInfo {
 	startedAt, source := claims.StartedAt()
 	if source == streamtoken.StartedAtSourceNone {
 		startedAt = time.Now().UTC()

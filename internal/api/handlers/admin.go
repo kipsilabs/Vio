@@ -21,7 +21,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Silo-Server/silo-server/internal/database/pglock"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/adminjob"
@@ -47,6 +50,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/settingsmigrate"
 	subtitleai "github.com/Silo-Server/silo-server/internal/subtitles/ai"
 	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
 // AdminMetadataRefresher can refresh metadata for individual items.
@@ -181,7 +185,8 @@ type AdminHandler struct {
 	InsightsSource               AdminInsightsSource
 	RedisClient                  *redis.Client // health reporting only; nil means this deployment runs without Redis
 	Config                       *config.Config
-	ArtworkBackend               string // resolved artwork backend for the settings status; empty when unopened
+	ArtworkBackend               string          // resolved artwork backend for the settings status; empty when unopened
+	ArtworkStore                 blobstore.Store // personal collection artwork, removed with a deleted account's collections
 	EventBus                     cache.EventBus
 	EventsHub                    *evt.Hub
 	SettingsRepo                 ServerSettingsStore
@@ -218,10 +223,21 @@ type AdminHandler struct {
 	// RecWorker is told when an account update changes its profiles' access
 	// scope, so their recommendations are rebuilt. Optional.
 	RecWorker AccountsScopeNotifier
+	// DirectRevoker, when set, withdraws the direct-connection entry of a login
+	// session that an administrator ends on its own.
+	DirectRevoker DirectRevoker
+	// OnLoginSessionEnded, when set, announces that login sessions of an
+	// account ended while the account stays signed in elsewhere, so every
+	// server ends the media responses those sessions are still being sent.
+	OnLoginSessionEnded func(ctx context.Context, userID int)
 	// ProfileAvatars resolves the avatar on admin profile listings the way
 	// the profile endpoints do. Nil leaves uploaded avatars without a URL.
+	// It also runs an account delete under the avatar lock when avatar storage
+	// is configured, so no upload lands after the account is gone.
 	ProfileAvatars interface {
 		ResolveAvatar(ctx context.Context, ref string) (source, url string)
+		AvatarUploadEnabled() bool
+		WithAccountDelete(ctx context.Context, userID int, del func(context.Context, pglock.Session) error) error
 	}
 	// logLevelCounts caches the 24h error/warning tallies served on
 	// /admin/server/status. The dashboard polls that route every 15s, and the
@@ -389,6 +405,9 @@ type AdminUserView struct {
 	LibraryIDs                 []int               `json:"library_ids"`
 	MaxPlaybackQuality         *string             `json:"max_playback_quality"`
 	MaxStreams                 *int                `json:"max_streams"`
+	ReservedLiveStreams        int                 `json:"reserved_live_streams"`
+	ConditionalLiveStreams     *int                `json:"conditional_live_streams"`
+	LiveStreamPriority         int                 `json:"live_stream_priority"`
 	MaxTranscodes              *int                `json:"max_transcodes"`
 	MaxRemoteStreamBitrateKbps *int                `json:"-"`
 	MaxLocalStreamBitrateKbps  *int                `json:"-"`
@@ -419,6 +438,7 @@ type EffectivePolicyView struct {
 	LibraryIDs                 []int    `json:"library_ids"`
 	MaxPlaybackQuality         string   `json:"max_playback_quality"`
 	MaxStreams                 int      `json:"max_streams"`
+	ConditionalLiveStreams     int      `json:"conditional_live_streams"`
 	MaxTranscodes              int      `json:"max_transcodes"`
 	MaxRemoteStreamBitrateKbps int      `json:"-"`
 	MaxLocalStreamBitrateKbps  int      `json:"-"`
@@ -490,6 +510,9 @@ func toAdminUserResponse(u *models.User, group *access.GroupPolicy) AdminUserVie
 		LibraryIDs:                 cloneIntSlice(u.LibraryIDs),
 		MaxPlaybackQuality:         normalizedQualityPtr(u.MaxPlaybackQuality),
 		MaxStreams:                 clonePtr(u.MaxStreams),
+		ReservedLiveStreams:        u.ReservedLiveStreams,
+		ConditionalLiveStreams:     clonePtr(u.ConditionalLiveStreams),
+		LiveStreamPriority:         u.LiveStreamPriority,
 		MaxTranscodes:              clonePtr(u.MaxTranscodes),
 		MaxRemoteStreamBitrateKbps: clonePtr(u.MaxRemoteStreamBitrateKbps),
 		MaxLocalStreamBitrateKbps:  clonePtr(u.MaxLocalStreamBitrateKbps),
@@ -509,6 +532,7 @@ func toAdminUserResponse(u *models.User, group *access.GroupPolicy) AdminUserVie
 			LibraryIDs:                 effective.LibraryIDs,
 			MaxPlaybackQuality:         effective.MaxPlaybackQuality,
 			MaxStreams:                 effective.MaxStreams,
+			ConditionalLiveStreams:     effective.ConditionalLiveStreams,
 			MaxTranscodes:              effective.MaxTranscodes,
 			MaxRemoteStreamBitrateKbps: effective.MaxRemoteStreamBitrateKbps,
 			MaxLocalStreamBitrateKbps:  effective.MaxLocalStreamBitrateKbps,
@@ -1248,6 +1272,17 @@ func (h *AdminHandler) HandleDeleteUser(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// deletedAccountCollections lists, in the delete's transaction, the personal
+// collections the account delete removes through the users foreign key. A
+// handler without an artwork store, or a test repository without a
+// transaction, has nothing to clean up.
+func (h *AdminHandler) deletedAccountCollections(ctx context.Context, tx pgx.Tx, userID int) ([]string, error) {
+	if h.ArtworkStore == nil || tx == nil {
+		return nil, nil
+	}
+	return pgstore.AccountCollectionIDs(ctx, tx, userID)
+}
+
 // sweepWatchlistTitles removes the watchlist titles a deleted account's
 // entries were the last to reference. The account is already gone, so a
 // failure is logged and the next delete's sweep picks the titles up.
@@ -1496,22 +1531,31 @@ func (h *AdminHandler) HandleListUserProfiles(w http.ResponseWriter, r *http.Req
 }
 
 // updateMayRequireSessionRevocation is updateRequiresSessionRevocation without
-// the current account to compare against: any credential or enabled change
-// might sign the user out.
+// the current account to compare against: any credential or enabled change,
+// or a role set to admin, might sign the user out.
 func updateMayRequireSessionRevocation(input models.UpdateUserInput) bool {
 	return input.Password != nil ||
-		input.Enabled != nil
+		input.Enabled != nil ||
+		(input.Role != nil && *input.Role == roleAdmin)
 }
 
 // updateRequiresSessionRevocation reports whether an account update signs the
-// user out everywhere: a new password or an enabled change.
+// user out everywhere: a new password, an enabled change, or a promotion to
+// admin.
+//
+// A promotion signs the account out because a session may have been opened by
+// someone the operator never meant to make an administrator: on a public demo,
+// every visitor holds a session on the shared account, and on any server a
+// session opened before the promotion was authorized for an ordinary account.
+// Every session starts again under the new role, as provider role mapping and
+// owner recovery already do.
 //
 // Policy changes (permissions, playback-quality override, access group) do
 // not; they bump access_policy_revision, every request resolves the current
-// policy, and connected realtime sockets tell their clients to refresh. A role
-// change does not either: RequireAuth refuses access tokens minted under the
-// old role with token_refresh_required, and a refresh issues the new role.
-// The impersonation sessions a demoted admin started end in the same
+// policy, and connected realtime sockets tell their clients to refresh.
+// A demotion does not either: RequireAuth refuses access tokens minted under
+// the old role with token_refresh_required, and a refresh issues the lower
+// role. The impersonation sessions a demoted admin started end in the same
 // transaction (auth.UserRepository.MutateAdminAccount).
 func updateRequiresSessionRevocation(current *models.User, input models.UpdateUserInput) bool {
 	if input.Password != nil {
@@ -1521,6 +1565,9 @@ func updateRequiresSessionRevocation(current *models.User, input models.UpdateUs
 		return updateMayRequireSessionRevocation(input)
 	}
 	if input.Enabled != nil && *input.Enabled != current.Enabled {
+		return true
+	}
+	if input.Role != nil && *input.Role == roleAdmin && current.Role != roleAdmin {
 		return true
 	}
 	return false
@@ -2042,6 +2089,8 @@ type AdminDeviceSummaryView struct {
 	DeviceID       string                      `json:"device_id"`
 	DeviceName     string                      `json:"device_name"`
 	DevicePlatform string                      `json:"device_platform"`
+	ClientVersion  string                      `json:"client_version"`
+	ClientBuild    string                      `json:"client_build"`
 	OverrideCount  int                         `json:"override_count"`
 	ProfileCount   int                         `json:"profile_count"`
 	Profiles       []adminDeviceProfileSummary `json:"profiles"`
@@ -2061,6 +2110,8 @@ type AdminDeviceDetailView struct {
 	DeviceID       string                       `json:"device_id"`
 	DeviceName     string                       `json:"device_name"`
 	DevicePlatform string                       `json:"device_platform"`
+	ClientVersion  string                       `json:"client_version"`
+	ClientBuild    string                       `json:"client_build"`
 	OverrideCount  int                          `json:"override_count"`
 	ProfileCount   int                          `json:"profile_count"`
 	Profiles       []adminDeviceProfileSummary  `json:"profiles"`
@@ -2208,6 +2259,10 @@ func buildAdminDeviceSummaries(
 			device.DevicePlatform,
 			device.LastSeenAt,
 		)
+		// Every profile's row for a device carries the app it last reported.
+		if current != nil && current.device.ClientVersion == "" {
+			current.device.ClientVersion, current.device.ClientBuild = device.ClientVersion, device.ClientBuild
+		}
 		ensureProfile(current, profileID, device.LastSeenAt)
 	}
 
@@ -2483,6 +2538,7 @@ var adminSettingDependencyGroups = [][]string{
 	{"matcher.enable_tv_series_root_queue", "matcher.enable_tv_series_group_queue"},
 	{"ai.max_concurrent_jobs", "subtitle_ai.max_concurrent_jobs"},
 	{"ai.chat_model", "subtitle_ai.chat_model", "ai.reasoning_effort"}, //nolint:goconst // Keep the complete setting dependency explicit.
+	{config.UnderstoryChatModelSettingKey, config.UnderstoryReasoningEffortSettingKey},
 	// A provider binding is checked against the registry it names, and the
 	// text binding against the auth mode that can leave it idle.
 	append([]string{config.AIProvidersSettingKey, config.AIAuthModeSettingKey}, config.AIProviderBindingKeys()...),
@@ -2847,6 +2903,7 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 	)
 	var preconditionErr error
 	var committedSnapshot *AdminSettingsSnapshot
+	var sweptKeySessions *switchOffSweep
 	err = updateServerSettingsWithTx(ctx, h.SettingsRepo, tx,
 		func(stored map[string]string, tx pgx.Tx) (map[string]string, error) {
 			if guard != nil {
@@ -2877,6 +2934,16 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 			before := h.effectiveAdminSettings(stored)
 			after = h.effectiveAdminSettings(prospective)
 			if err := h.checkLocalLoginSetting(ctx, tx, before, after); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			swept, err := h.checkAppKeySetting(ctx, tx, actorUserID(ctx), before, after)
+			if err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			sweptKeySessions = swept
+			if err := h.checkPublicURLSetting(ctx, tx, before, after); err != nil {
 				preconditionErr = err
 				return nil, err
 			}
@@ -2964,6 +3031,7 @@ func (h *AdminHandler) updateAdminSettings(ctx context.Context, tx pgx.Tx, value
 		for _, restartKey := range restartKeys {
 			h.markServerRestartRequired("setting:" + restartKey)
 		}
+		h.afterSwitchOff(ctx, sweptKeySessions)
 	}
 	return updateSettingsResponse{
 		CommittedSnapshot:   committedSnapshot,
@@ -3063,7 +3131,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 			return AdminSettingUpdateResult{}, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "clientip.trusted_proxies must be a comma-separated list of CIDRs: " + err.Error()}
 		}
 		req.Value = normalized
-	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model":
+	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model", config.UnderstoryChatModelSettingKey:
 		req.Value = strings.TrimSpace(req.Value)
 	case "metadata_ai.on_view":
 		switch req.Value {
@@ -3253,6 +3321,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 		validationCode   string
 	)
 	var preconditionErr error
+	var sweptKeySessions *switchOffSweep
 	err = updateServerSettingsInTransaction(ctx, h.SettingsRepo,
 		func(stored map[string]string, tx pgx.Tx) (map[string]string, error) {
 			if guard != nil {
@@ -3283,6 +3352,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 			// A provider binding is checked against the registry the dependency
 			// group pulls in, as the batch write does.
 			if isPlaybackRoutingPairSetting(key) || key == adminAIChatModelKey || key == adminAILegacyChatModelKey || key == adminAIReasoningEffortKey ||
+				key == config.UnderstoryChatModelSettingKey || key == config.UnderstoryReasoningEffortSettingKey ||
 				slices.Contains(config.AIProviderBindingKeys(), key) {
 				changed := map[string]string{key: req.Value}
 				validationSnapshot := adminSettingsValidationSnapshot(h.activeAdminSettings(prospective), changed)
@@ -3324,6 +3394,16 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 				preconditionErr = err
 				return nil, err
 			}
+			swept, err := h.checkAppKeySetting(ctx, tx, actorUserID(ctx), before, after)
+			if err != nil {
+				preconditionErr = err
+				return nil, err
+			}
+			sweptKeySessions = swept
+			if err := h.checkPublicURLSetting(ctx, tx, before, after); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
 			if err := h.checkBackupDestination(change, before, after); err != nil {
 				preconditionErr = err
 				return nil, err
@@ -3362,6 +3442,7 @@ func (h *AdminHandler) UpdateAdminSetting(ctx context.Context, key, value string
 	if restartRequired {
 		h.markServerRestartRequired("setting:" + key)
 	}
+	h.afterSwitchOff(ctx, sweptKeySessions)
 	if sensitiveSettingKeys[key] {
 		return adminSettingResponse{Key: key, RestartRequired: restartRequired}, nil
 	}

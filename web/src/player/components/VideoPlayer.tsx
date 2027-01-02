@@ -1,3 +1,4 @@
+import { airDateWithTitle, episodeAirDateLabel, episodeOwnTitle } from "@/lib/episodeCardLabels";
 import { useMediaSkipHandlers } from "../hooks/useMediaSkipHandlers";
 import {
   MEDIA_ENDED_EVENT,
@@ -108,6 +109,7 @@ import {
 import { isTimeBuffered } from "../utils/bufferPolicy";
 import { isSafariBrowserV3, resolveHLSEngineV3 } from "../utils/hlsEngine";
 import { isFirefoxUserAgent } from "../utils/browser";
+import { selectNativeAudioTrack } from "../utils/nativeAudioTrack";
 import { normalizeSubtitleMode } from "../utils/subtitleMode";
 import { buildWarmTransportRouteKey } from "../utils/warmTransport";
 import {
@@ -202,6 +204,7 @@ import {
   buildReleasePresentation,
   buildVersionDetailLine,
   profileLabelFromFilePath,
+  shortVersionLabel,
   subtitleLanguageLabels,
 } from "@/pages/ItemDetail/components/versionFormatUtils";
 import { toast } from "sonner";
@@ -1630,6 +1633,7 @@ export function VideoPlayer({
       versions.map((v) => ({
         fileId: v.file_id,
         providerText: providerResultText(v),
+        shortLabel: shortVersionLabel(v),
         // Scored release candidates lead with the Radarr-style release line;
         // everything else keeps the shared one-line quality summary, identical
         // to the item-page picker's for the same version fields.
@@ -2566,7 +2570,7 @@ export function VideoPlayer({
   // -- Watch progress reporting --
   const [progressSessionEnded, setProgressSessionEnded] = useState(false);
   const markSessionEnded = useCallback(() => setProgressSessionEnded(true), []);
-  const flushWatchProgress = useWatchProgress(
+  const { flushProgress: flushWatchProgress } = useWatchProgress(
     sessionId,
     videoRef,
     timelineOffsetRef,
@@ -3280,11 +3284,19 @@ export function VideoPlayer({
 
   // Title strip copy passed into the floating HUD.
   const hudTitle = seriesContext?.seriesTitle ?? title;
-  const hudSubtitle = seriesContext
-    ? `S${seriesContext.currentSeason} · E${seriesContext.currentEpisode}${title ? ` — ${title}` : ""}`
-    : year
-      ? String(year)
-      : undefined;
+  // A date-labeled series (sports) names the game by its date, not its
+  // synthetic season and episode numbers.
+  const airDateLabel = seriesContext
+    ? episodeAirDateLabel(seriesContext.episodeLabels, seriesContext.currentAirDate)
+    : null;
+  const ownTitle = episodeOwnTitle(seriesContext?.currentEpisode, title);
+  const hudSubtitle = airDateLabel
+    ? airDateWithTitle(airDateLabel, ownTitle)
+    : seriesContext
+      ? `S${seriesContext.currentSeason} · E${seriesContext.currentEpisode}${ownTitle ? ` — ${ownTitle}` : ""}`
+      : year
+        ? String(year)
+        : undefined;
   const cancelNextEpisodeAutoPlay = nextEpisode.cancelAutoPlay;
   const cancelNextEpisodeAutoPlayRef = useRef(cancelNextEpisodeAutoPlay);
   const flushWatchProgressRef = useRef(flushWatchProgress);
@@ -3673,6 +3685,7 @@ export function VideoPlayer({
     let autoplayRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let nativeHLSMetadataHandler: (() => void) | null = null;
     let directPlayMetadataHandler: (() => void) | null = null;
+    let stopNativeAudioTrack: (() => void) | undefined;
     // The plan's meter. A transport rebuilt for the same plan measures into
     // the same one.
     const meterMedia = (segmented: boolean) => {
@@ -4879,6 +4892,10 @@ export function VideoPlayer({
         // the spec has that algorithm reject it.
         video.src = effectiveStreamUrl;
         if (playsOriginalFile) {
+          stopNativeAudioTrack = selectNativeAudioTrack(
+            video,
+            routeInput.plan.selected_tracks.audio?.index,
+          );
           // The original file's clock can start at the container's start time
           // instead of zero. Load without a start position so currentTime at
           // loadedmetadata reports where the clock starts, fold that into the
@@ -5008,6 +5025,7 @@ export function VideoPlayer({
       settlePausedRef.current = () => {};
       video.removeEventListener("suspend", endHoldOnceLoaded);
       video.removeEventListener("canplay", endHoldOnceLoaded);
+      stopNativeAudioTrack?.();
       if (engineSession) {
         // Restores the element's own media pipeline before it is reset below.
         engineSession.destroy();
@@ -7303,9 +7321,10 @@ export function VideoPlayer({
     },
     throughputKbps: () => planThroughputKbps(String(planRevision)),
     onReplan: (request, onAdopt) => {
-      // A lowering also says what this plan's media arrived at: the server
-      // plans with the lower figure, so one lowering reaches a link far
-      // below the stalled stream instead of stepping down title by title.
+      // A lowering with slow-link evidence also says what this plan's media
+      // arrived at: the server plans with the lower figure, so one lowering
+      // reaches a link far below the stalled stream instead of stepping down
+      // title by title.
       const observed =
         request.bandwidth_estimate_source === "observed_rebuffer"
           ? planThroughputKbps(String(planRevision))
@@ -7893,8 +7912,11 @@ export function VideoPlayer({
                   {year ? ` (${year})` : ""}
                 </span>
                 <span>
-                  S{seriesContext.currentSeason}:E{seriesContext.currentEpisode}
-                  {title ? ` · ${title}` : ""}
+                  {airDateLabel
+                    ? hudSubtitle
+                    : ownTitle
+                      ? `S{seriesContext.currentSeason}:E{seriesContext.currentEpisode} · ${ownTitle}`
+                      : `S{seriesContext.currentSeason}:E{seriesContext.currentEpisode}`}
                 </span>
               </>
             ) : (

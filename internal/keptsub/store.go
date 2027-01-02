@@ -98,6 +98,7 @@ var (
 	errNoPackets        = errors.New("keptsub: track has no packets")
 	errClaimedElsewhere = errors.New("keptsub: another server is reading the track")
 	errSourceChanged    = errors.New("keptsub: source changed since the demux began")
+	errCodecMismatch    = errors.New("keptsub: container track doesn't match the catalog's codec")
 )
 
 // windowMaxBytes bounds the packets one window's read holds; a window too
@@ -236,7 +237,15 @@ func versionOf(path string, info os.FileInfo) sourceVersion {
 // the track ref names.
 func (t *Track) matches(v sourceVersion, ref playback.EmbeddedSubtitleRef) bool {
 	return t != nil && t.SourceSize == v.size && t.SourceModTime == v.mtime &&
-		t.ContainerTrackID == ref.ContainerTrackID && codecFamily(t.Codec) == codecFamily(ref.Codec)
+		t.namesTrack(ref.ContainerTrackID) && codecFamily(t.Codec) == codecFamily(ref.Codec)
+}
+
+// namesTrack reports whether t, kept for its stream index, is the track with
+// this container track ID. A track kept before the scanner recorded its ID
+// (the Matroska track number backfill) has none; it was demuxed by its stream
+// index from the version of the source the caller checks, so it is that track.
+func (t *Track) namesTrack(containerTrackID string) bool {
+	return t.ContainerTrackID == containerTrackID || t.ContainerTrackID == ""
 }
 
 // WholeTrack returns ref's track kept, or read whole through the source's
@@ -847,6 +856,17 @@ const (
 	codecMovText = "mov_text"
 	codecPGS     = "hdmv_pgs_subtitle"
 )
+
+var errNoTrackID = errors.New("keptsub: track has no container track ID")
+
+// trackNumber parses the container track ID the index addresses a track by.
+func trackNumber(ref playback.EmbeddedSubtitleRef) (uint64, error) {
+	n, err := strconv.ParseUint(ref.ContainerTrackID, 10, 64)
+	if err != nil || n == 0 {
+		return 0, errNoTrackID
+	}
+	return n, nil
+}
 
 // codecFamily is playback's family of a codec name.
 func codecFamily(codec string) string { return playback.SubtitleCodecFamilyV3(codec) }

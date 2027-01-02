@@ -102,38 +102,18 @@ func TestReplaceFailedIsScopedToRequesterDatabase(t *testing.T) {
 	if _, err := repo.GetRequest(ctx, "mine-other-title"); err != nil {
 		t.Fatalf("other title's failed row: %v, want kept", err)
 	}
-}
 
-func TestDeleteFailedRequestDatabase(t *testing.T) {
-	repo, pool := lifecycleTestRepository(t)
-	ctx := t.Context()
-	insertLifecycleRequest(t, repo, "failed", 1, 101, StatusApproved)
-	insertLifecycleRequest(t, repo, "partly-delivered", 1, 102, StatusApproved)
-	insertLifecycleRequest(t, repo, "active", 1, 103, StatusApproved)
-	if _, err := pool.Exec(ctx, `UPDATE media_requests SET outcome = 'failed' WHERE id <> 'active'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO media_request_targets (request_id, quality, status)
-		VALUES ('partly-delivered', '1080p', 'completed'), ('partly-delivered', '2160p', 'failed')`); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := repo.DeleteFailed(ctx, "failed"); err != nil {
-		t.Fatalf("delete failed request: %v", err)
-	}
-	if _, err := repo.GetRequest(ctx, "failed"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("failed request after delete: err = %v, want ErrNotFound", err)
-	}
-	for _, id := range []string{"partly-delivered", "active"} {
-		if err := repo.DeleteFailed(ctx, id); !errors.Is(err, ErrInvalidState) {
-			t.Fatalf("delete %s: err = %v, want ErrInvalidState", id, err)
-		}
-		if _, err := repo.GetRequest(ctx, id); err != nil {
-			t.Fatalf("%s after refused delete: %v, want kept", id, err)
-		}
-	}
-	if err := repo.DeleteFailed(ctx, "missing"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("delete missing: err = %v, want ErrNotFound", err)
+	// Failed requests did not count against the quota of one, and the
+	// re-request now fills it.
+	if _, err := repo.CreateRequest(ctx, CreateRequestRecord{
+		ID:        "over-quota",
+		Input:     CreateRequestInput{MediaType: MediaTypeMovie, TMDBID: 606, Title: "Over quota"},
+		Status:    StatusPending,
+		Outcome:   OutcomeActive,
+		Requester: Viewer{UserID: 1},
+		Quota:     &QuotaCheck{UserID: 1, WindowStart: time.Now().Add(-time.Hour), MaxRequests: 1},
+	}); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("request over the quota: err = %v, want ErrQuotaExceeded", err)
 	}
 }
 
@@ -180,25 +160,6 @@ func TestApproveKeepsApprovalWhenSubmissionFails(t *testing.T) {
 	}
 	if router.fulfillCalls != 1 {
 		t.Fatalf("fulfill calls = %d, want 1 (backoff not elapsed)", router.fulfillCalls)
-	}
-}
-
-func TestSubmitApprovedMarksFailedAfterLastAttempt(t *testing.T) {
-	store := newFakeStore()
-	store.integrations = []Integration{routerInst("router-1")}
-	store.requests["r1"] = &Request{
-		ID: "r1", MediaType: MediaTypeMovie, TMDBID: 550, Status: StatusApproved, Outcome: OutcomeActive,
-		SubmitAttempts: maxSubmitAttempts - 1,
-	}
-	svc := newTestService(store)
-	svc.SetRouterProvider(&fakeRouterProvider{fulfillErr: errors.New("radarr: connection refused")})
-
-	req, err := svc.submitApprovedRequest(context.Background(), *store.requests["r1"], Viewer{}, nil)
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	if req.Outcome != OutcomeFailed || req.LastError != "radarr: connection refused" {
-		t.Fatalf("request = %+v, want failed with the last error", req)
 	}
 }
 
@@ -260,6 +221,112 @@ func TestSubmitSuccessWithExpiredLeaseIsDropped(t *testing.T) {
 				t.Fatalf("targets = %+v, want none recorded by the stale attempt", targets)
 			}
 		})
+	}
+}
+
+// DeleteTarget and RecomputeStatus write only while the caller's claim holds
+// the request, as RecordSubmission does (#4184).
+func TestClaimedTargetWritesNeedTheClaimDatabase(t *testing.T) {
+	repo, pool := lifecycleTestRepository(t)
+	ctx := t.Context()
+	insertLifecycleRequest(t, repo, "r1", 1, 101, StatusApproved)
+	if _, err := pool.Exec(ctx, `INSERT INTO media_request_targets (request_id, quality, status, last_error)
+		VALUES ('r1', '1080p', 'completed', ''), ('r1', '2160p', 'failed', 'radarr 4k unreachable')`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := repo.ClaimSubmission(ctx, "r1", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	lease, stale := *claimed.SubmitLeaseUntil, claimed.SubmitLeaseUntil.Add(-time.Second)
+	targets, err := repo.ListTargets(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedID int64
+	for _, target := range targets {
+		if target.Status == StatusFailed {
+			failedID = target.ID
+		}
+	}
+
+	if err := repo.DeleteTarget(ctx, "r1", failedID, stale); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("delete with a stale lease: err = %v, want ErrInvalidState", err)
+	}
+	if _, err := repo.RecomputeStatus(ctx, "r1", stale, Viewer{}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("recompute with a stale lease: err = %v, want ErrInvalidState", err)
+	}
+	if got, err := repo.ListTargets(ctx, "r1"); err != nil || len(got) != 2 {
+		t.Fatalf("after stale writes: targets = %+v err = %v, want both kept", got, err)
+	}
+	if got, err := repo.GetRequest(ctx, "r1"); err != nil || got.Status != StatusApproved {
+		t.Fatalf("after stale writes: request = %+v err = %v, want approved", got, err)
+	}
+
+	if err := repo.DeleteTarget(ctx, "r1", failedID, lease); err != nil {
+		t.Fatalf("delete with the lease: %v", err)
+	}
+	if err := repo.DeleteTarget(ctx, "r1", failedID, lease); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete again: err = %v, want ErrNotFound", err)
+	}
+	req, err := repo.RecomputeStatus(ctx, "r1", lease, Viewer{})
+	if err != nil {
+		t.Fatalf("recompute with the lease: %v", err)
+	}
+	if req.Status != StatusCompleted || req.Outcome != OutcomeActive {
+		t.Fatalf("request = %s/%s, want completed/active", req.Status, req.Outcome)
+	}
+}
+
+func TestDeleteFailedRequestDatabase(t *testing.T) {
+	repo, pool := lifecycleTestRepository(t)
+	ctx := t.Context()
+	insertLifecycleRequest(t, repo, "failed", 1, 101, StatusApproved)
+	insertLifecycleRequest(t, repo, "partly-delivered", 1, 102, StatusApproved)
+	insertLifecycleRequest(t, repo, "active", 1, 103, StatusApproved)
+	if _, err := pool.Exec(ctx, `UPDATE media_requests SET outcome = 'failed' WHERE id <> 'active'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO media_request_targets (request_id, quality, status)
+		VALUES ('partly-delivered', '1080p', 'completed'), ('partly-delivered', '2160p', 'failed')`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.DeleteFailed(ctx, "failed"); err != nil {
+		t.Fatalf("delete failed request: %v", err)
+	}
+	if _, err := repo.GetRequest(ctx, "failed"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("failed request after delete: err = %v, want ErrNotFound", err)
+	}
+	for _, id := range []string{"partly-delivered", "active"} {
+		if err := repo.DeleteFailed(ctx, id); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("delete %s: err = %v, want ErrInvalidState", id, err)
+		}
+		if _, err := repo.GetRequest(ctx, id); err != nil {
+			t.Fatalf("%s after refused delete: %v, want kept", id, err)
+		}
+	}
+	if err := repo.DeleteFailed(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete missing: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSubmitApprovedMarksFailedAfterLastAttempt(t *testing.T) {
+	store := newFakeStore()
+	store.integrations = []Integration{routerInst("router-1")}
+	store.requests["r1"] = &Request{
+		ID: "r1", MediaType: MediaTypeMovie, TMDBID: 550, Status: StatusApproved, Outcome: OutcomeActive,
+		SubmitAttempts: maxSubmitAttempts - 1,
+	}
+	svc := newTestService(store)
+	svc.SetRouterProvider(&fakeRouterProvider{fulfillErr: errors.New("radarr: connection refused")})
+
+	req, err := svc.submitApprovedRequest(context.Background(), *store.requests["r1"], Viewer{}, nil)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if req.Outcome != OutcomeFailed || req.LastError != "radarr: connection refused" {
+		t.Fatalf("request = %+v, want failed with the last error", req)
 	}
 }
 

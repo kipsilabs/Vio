@@ -871,3 +871,30 @@ it("preserves provider formatting and optionally enriches it without changing se
   fireEvent.click(text.closest("button")!);
   expect(select).toHaveBeenCalledWith(candidate);
 });
+
+it("shows the compact AltMount label and keeps the raw provider text as its tooltip", () => {
+  localStorage.clear();
+  const original =
+    "⚡ Cached · AltMount 4K - Movie (2026) [2160p]\nMovie.2026.DV.2160p.WEB.h265-GRACE\n💾 16.24 GB 🌐 NZBgeek";
+  const candidate = makeVersion({
+    container: "mkv",
+    file_path: "virtual://movie/tt1?result=a",
+    file_name: "tt1?result=a",
+    edition_raw: original,
+    resolution: "2160p",
+    codec_video: "hevc",
+    codec_audio: "eac3",
+    hdr: true,
+    file_size: 17_740_000_000,
+    audio_tracks: [{ language: "en" }, { language: "fr" }],
+    video_tracks: [{ dolby_vision: "Profile 5", video_range_type: "DOVI" }],
+  });
+  const menu = openPicker([candidate, makeVersion({ file_id: 2 })]);
+  const label = menu.getByText("⚡ ALT-4K - MULTI En/Fr - GRACE - DV - EAC3 - MKV - 16.5 GB");
+  expect(label).toHaveAttribute("title", original);
+  expect(
+    menu.queryByText(
+      (_, element) => element?.childElementCount === 0 && element.textContent === original,
+    ),
+  ).toBeNull();
+});

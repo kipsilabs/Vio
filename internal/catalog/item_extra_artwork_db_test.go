@@ -28,7 +28,14 @@ func TestItemExtraArtworkSlotsRoundTripDB(t *testing.T) {
 	ctx := context.Background()
 	repo := NewItemRepository(pool)
 	contentID := fmt.Sprintf("extra-art-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM media_items WHERE content_id = $1`, contentID) })
+	var folder int
+	if err := pool.QueryRow(ctx, `INSERT INTO media_folders(type,name) VALUES('movie',$1) RETURNING id`, contentID).Scan(&folder); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM media_items WHERE content_id = $1`, contentID)
+		_, _ = pool.Exec(ctx, `DELETE FROM media_folders WHERE id = $1`, folder)
+	})
 
 	item := &models.MediaItem{
 		ContentID: contentID, Type: "movie", Title: "Film", Status: "matched",
@@ -37,6 +44,9 @@ func TestItemExtraArtworkSlotsRoundTripDB(t *testing.T) {
 	}
 	if err := repo.Upsert(ctx, item); err != nil {
 		t.Fatalf("Upsert: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, contentID, folder); err != nil {
+		t.Fatal(err)
 	}
 	for _, slot := range []struct{ imageType, source, cached string }{
 		{"banner", item.BannerSourcePath, "local/movies/x/aa/banner/original.r.webp"},

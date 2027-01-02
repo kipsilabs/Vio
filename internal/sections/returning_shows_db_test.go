@@ -79,6 +79,7 @@ func TestReturningShowsDB(t *testing.T) {
 		seriesIDs = append(seriesIDs, s.id)
 	}
 	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM episode_availability WHERE series_id = ANY($1)`, seriesIDs)
 		_, _ = pool.Exec(ctx, `DELETE FROM user_watch_history WHERE user_id = $1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM media_files WHERE media_folder_id = $1`, folderID)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
@@ -94,6 +95,10 @@ func TestReturningShowsDB(t *testing.T) {
 			VALUES ($1, $3, 1, 1, 'One', '', 30, 0, NOW() - interval '400 days'), ($2, $3, 2, 1, 'Two', '', 30, 0, NOW() - make_interval(secs => $4))`,
 			s1, s2, s.id, s.newAge.Seconds())
 		exec(`INSERT INTO media_files (episode_id, media_folder_id, file_path, duration) VALUES ($1, $2, '/returning/' || $1, 1800)`, s1, folderID)
+		exec(`INSERT INTO episode_availability (library_id, episode_id, series_id, season_number, episode_number, episode_key, available_at, released_at)
+			VALUES ($1, $2, $3, 1, 1, 1000001, NOW() - interval '400 days', NOW() - interval '400 days')`, folderID, s1, s.id)
+		exec(`INSERT INTO episode_availability (library_id, episode_id, series_id, season_number, episode_number, episode_key, available_at, released_at)
+			VALUES ($1, $2, $3, 2, 1, 2000001, NOW() - make_interval(secs => $4), NOW() - make_interval(secs => $4))`, folderID, s2, s.id, s.newAge.Seconds())
 		if s.missingNew {
 			exec(`INSERT INTO media_files (episode_id, media_folder_id, file_path, duration, missing_since) VALUES ($1, $2, '/returning/' || $1, 1800, NOW())`, s2, folderID)
 		} else {

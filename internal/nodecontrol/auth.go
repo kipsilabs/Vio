@@ -78,6 +78,46 @@ func noKeyReason(err error) string {
 
 // NodeID returns the id of the transcode node RequireNode authenticated for
 // this request, and false outside a RequireNode chain.
+// RequireNodeType admits only a node whose row has type nodeType
+// (nodepool.NodeTypeTranscode or nodepool.NodeTypeProxy), so a proxy's key
+// cannot call the routes that hand a transcode node its recipes and sources,
+// and a transcode node's key cannot call a proxy's routes. It runs behind
+// RequireNode and reads the type from nodes, by the id RequireNode verified:
+// the type comes from the node's row, never from the request. A node of the
+// other type gets a plain-text 403, logged at most once a minute per node,
+// and a node nodes does not hold (deleted since its key was checked) the 401
+// RequireNode would give its next request.
+func RequireNodeType(nodes IdentitySource, nodeType string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, ok := NodeID(r.Context())
+			if !ok || nodes == nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			node, known := nodes.Identity(id)
+			if !known {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if node.Type != nodeType {
+				if wrongTypeLog.Allow(id) {
+					slog.WarnContext(r.Context(), "refused a node's request to a route that is not for its type",
+						"component", "nodecontrol", "node_id", id, "node_type", node.Type, "route_type", nodeType,
+						"path", r.URL.Path, "remote_addr", r.RemoteAddr)
+				}
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// wrongTypeLog spaces the warnings about one node calling the other type's
+// routes.
+var wrongTypeLog = logthrottle.New[int](time.Minute)
+
 func NodeID(ctx context.Context) (int, bool) {
 	id, ok := ctx.Value(nodeIDContextKey{}).(int)
 	return id, ok && id > 0

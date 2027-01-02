@@ -42,6 +42,14 @@ const (
 	// ScopeAdminSessionsControl covers the administrator playback commands:
 	// pause, resume, stop, message and terminate a live session.
 	ScopeAdminSessionsControl = "admin:sessions:control"
+	// ScopeAdminTVRefresh covers asking for a refresh of a live TV source or
+	// a guide source and reading the job it started, for a scheduler outside
+	// the server. It reads no source, no address and no channel.
+	ScopeAdminTVRefresh = "admin:tv:refresh"
+
+	// ScopeAdminOverlays covers managing custom card overlays, their explicit
+	// item assignments, and the card overlay image library.
+	ScopeAdminOverlays = "admin:overlays"
 
 	// The user scopes act as one household profile, or as the account when an
 	// account key names none, and reach nothing an administrator role is
@@ -141,6 +149,16 @@ func APIKeyScopeCatalog() []APIKeyScope {
 			Audience:    APIKeyScopeAudienceAdmin,
 			Description: "Pause, resume, stop, message and terminate live playback sessions.",
 		},
+		{
+			Name:        ScopeAdminTVRefresh,
+			Audience:    APIKeyScopeAudienceAdmin,
+			Description: "Start a refresh of a live TV source or a guide source and read that job's progress. Nothing else.",
+		},
+		{
+			Name:        ScopeAdminOverlays,
+			Audience:    APIKeyScopeAudienceAdmin,
+			Description: "Manage server-defined custom card overlays, explicit item badges, and uploaded card overlay images.",
+		},
 	}
 }
 
@@ -153,33 +171,6 @@ type UnknownAPIKeyScopeError struct {
 
 func (e *UnknownAPIKeyScopeError) Error() string {
 	return fmt.Sprintf("unknown api key scope %q", e.Scope)
-}
-
-// V1APIKeyScopeCatalog is the frozen /api/v1 catalog: the alpha surface only
-// ever accepted the two scopes below. It is kept for the retained fork routes;
-// /api/v2 uses APIKeyScopeCatalog.
-func V1APIKeyScopeCatalog() []APIKeyScope {
-	return []APIKeyScope{{Name: ScopeAdminUsers, Description: "Manage user accounts: create, list, read, update, and delete users and read their profiles. Cannot create or modify admin accounts."}, {Name: ScopeAdminAccessGroupsRead, Description: "Read access groups and their policies."}}
-}
-
-// NormalizeV1APIKeyScopes validates a scope list against the frozen /api/v1
-// catalog.
-func NormalizeV1APIKeyScopes(scopes []string) ([]string, error) {
-	if len(scopes) == 0 {
-		return []string{}, nil
-	}
-	valid := []string{ScopeAdminUsers, ScopeAdminAccessGroupsRead}
-	out := []string{}
-	for _, s := range scopes {
-		if !slices.Contains(valid, s) {
-			return nil, &UnknownAPIKeyScopeError{Scope: s}
-		}
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	slices.Sort(out)
-	return out, nil
 }
 
 // ValidAPIKeyScopes returns every scope a key may carry.

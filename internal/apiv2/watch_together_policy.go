@@ -15,6 +15,7 @@ type WatchTogetherPolicyInput struct {
 	RoomID string `path:"room_id"`
 	Body   struct {
 		GuestControlPolicy watchtogether.GuestControlPolicy `json:"guest_control_policy" enum:"host_only,guest_play_pause"`
+		GuestsCanSeek      bool                             `json:"guests_can_seek,omitempty" required:"false" doc:"Explicitly allow guests to seek and skip markers with guest_play_pause. Omission clears this permission."`
 	}
 }
 

@@ -16,6 +16,16 @@ import (
 // signed stream reference on the native delivery routes.
 const StreamReferenceParam = "st"
 
+// StreamReference returns the signed stream reference a delivery request
+// carries: the {st} path segment of the path-reference HLS routes, where the
+// playlist's relative segment URIs inherit it, or else the st query parameter.
+func StreamReference(r *http.Request) string {
+	if reference := chi.URLParam(r, StreamReferenceParam); reference != "" {
+		return reference
+	}
+	return r.URL.Query().Get(StreamReferenceParam)
+}
+
 // CodePlaybackSessionEnded refuses a stream reference whose playback session
 // was stopped or has expired, with the 410 the delivery handlers give a
 // stopped session.
@@ -84,11 +94,12 @@ func (am *AuthMiddleware) RequireStreamReferenceAuth(next http.Handler) http.Han
 	standard := am.RequireAuth(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		if _, credential := extractBearerToken(r); credential || !query.Has(StreamReferenceParam) || am.streamReference == nil || am.streamReferenceSession == nil || am.sessionValidator == nil {
+		raw := StreamReference(r)
+		if _, credential := extractBearerToken(r); credential || (raw == "" && !query.Has(StreamReferenceParam)) || am.streamReference == nil || am.streamReferenceSession == nil || am.sessionValidator == nil {
 			standard.ServeHTTP(w, r)
 			return
 		}
-		reference, err := am.streamReference(query.Get(StreamReferenceParam))
+		reference, err := am.streamReference(raw)
 		if err != nil || !reference.AuthorizesPlaybackMedia() {
 			writeUnauthorized(w, "Invalid or expired stream reference", ReasonInvalidCredential)
 			return

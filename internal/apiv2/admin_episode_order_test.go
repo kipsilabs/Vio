@@ -1,0 +1,57 @@
+package apiv2
+
+import (
+	"context"
+
+	"github.com/Silo-Server/silo-server/internal/metadata"
+)
+
+type fakeAdminEpisodeOrders struct {
+	saved    metadata.EpisodeOrderSettings
+	revision *int64
+	err      error
+}
+
+func (f *fakeAdminEpisodeOrders) EpisodeOrderState(context.Context, string, bool) (metadata.EpisodeOrderState, error) {
+	return metadata.EpisodeOrderState{
+		Override: true, Revision: 2, LibraryProvider: "tvdb", OrderName: "DVD Order",
+		Settings: metadata.EpisodeOrderSettings{Provider: "tvdb", OrderID: "dvd", Layout: "seasons"},
+		Providers: []metadata.EpisodeOrderProviderOrders{
+			{Provider: "tvdb", Supported: true, Orders: []metadata.EpisodeOrder{
+				{ID: "official", Name: "Aired Order", Kind: "aired", SeasonCount: 10, IsDefault: true},
+				{ID: "dvd", Name: "DVD Order", Kind: "dvd", SeasonCount: 10},
+			}},
+			{Provider: "tmdb", Supported: true, Orders: []metadata.EpisodeOrder{{ID: "default", Name: "Seasons", Kind: "aired", IsDefault: true}}},
+		},
+	}, f.err
+}
+
+func (f *fakeAdminEpisodeOrders) SaveEpisodeOrder(_ context.Context, _ string, settings metadata.EpisodeOrderSettings, revision *int64, _ int) (int64, error) {
+	f.saved, f.revision = settings, revision
+	return 3, f.err
+}
+
+type fakeAdminCustomSeasons struct{}
+
+func (fakeAdminCustomSeasons) CustomSeasons(context.Context, string, *metadata.EpisodeOrderSettings) (metadata.CustomSeasons, error) {
+	return metadata.CustomSeasons{
+		Saved: true, Revision: 4, StructureProvider: "tvdb",
+		Settings: metadata.EpisodeOrderSettings{Provider: "tvdb", Layout: "custom"},
+		Seasons: []metadata.CustomSeasonsSeason{
+			{Number: 1, Title: "Arc one", ProviderTitle: "Season 1", Episodes: []metadata.CustomSeasonsEpisode{
+				{Key: "tvdb:85173", Title: "Children of the Gods", ProviderSeason: 1, ProviderEpisode: 1, File: "Stargate SG-1 - S01E01.mkv"},
+			}},
+			{Number: 0, ProviderTitle: "Specials", Episodes: []metadata.CustomSeasonsEpisode{}},
+		},
+		FileCount: 2, MatchedFiles: 1, UnmatchedFiles: []string{"Stargate SG-1 - S01E02.mkv"},
+		FileOrderFits: []metadata.EpisodeOrderFileFit{{FileOrder: "", MatchedFiles: 1, TitledFiles: 1, TitleMatches: 1}},
+	}, nil
+}
+
+func (fakeAdminCustomSeasons) UploadCustomSeasonPoster(context.Context, string, []byte) (metadata.CustomSeasonPoster, error) {
+	panic("unused")
+}
+
+func (fakeAdminCustomSeasons) SaveCustomSeasons(context.Context, string, metadata.CustomSeasonsSave, *int64, int) (int64, error) {
+	return 5, nil
+}

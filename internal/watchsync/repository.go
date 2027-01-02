@@ -73,7 +73,7 @@ type Repository interface {
 	UpsertDroppedSyncStates(ctx context.Context, states []DroppedSyncState) error
 	DeleteDroppedSyncStates(ctx context.Context, connectionID, providerAccountID string, seriesIDs []string) error
 	ClearDroppedSyncStates(ctx context.Context, connectionID, keepAccountID string) error
-	ListScrobbleConnections(ctx context.Context, userID int, profileID string) ([]Connection, error)
+	ListScrobbleConnections(ctx context.Context, event ScrobbleEvent, confirm bool) ([]Connection, error)
 	UpsertScrobbleSession(ctx context.Context, event ScrobbleEvent, connectionID string, action string) error
 	PrepareConfirmedScrobbleStop(ctx context.Context, event ScrobbleEvent, connectionID string, staleBefore time.Time) (confirmedStopPreparation, time.Time, error)
 	CompleteConfirmedScrobbleStop(ctx context.Context, playbackSessionID string, connectionID string, progress float64, historyID string, claimVersion time.Time, stopSentAt time.Time) error
@@ -1256,23 +1256,14 @@ func (r *PostgresRepository) ClearDroppedSyncStates(ctx context.Context, connect
 }
 
 func (r *PostgresRepository) GetMediaDuration(ctx context.Context, mediaItemID string) (float64, error) {
-	var duration float64
-	err := r.pool.QueryRow(ctx, mediaDurationQuery, mediaItemID).Scan(&duration)
-	if err != nil {
-		return 0, fmt.Errorf("get media duration: %w", err)
-	}
-	return duration, nil
+	durations, err := r.GetMediaDurations(ctx, []string{mediaItemID})
+	return durations[mediaItemID], err
 }
 
 // GetMediaDurations returns GetMediaDuration for many items in one read. An
 // item without a present file is absent.
 func (r *PostgresRepository) GetMediaDurations(ctx context.Context, mediaItemIDs []string) (map[string]float64, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT content_id, COALESCE(MAX(duration), 0)
-		FROM media_files
-		WHERE content_id = ANY($1) AND missing_since IS NULL
-		GROUP BY content_id
-	`, mediaItemIDs)
+	rows, err := r.pool.Query(ctx, mediaDurationsQuery, mediaItemIDs)
 	if err != nil {
 		return nil, fmt.Errorf("get media durations: %w", err)
 	}
@@ -1358,10 +1349,27 @@ func (r *PostgresRepository) GetMediaTitles(ctx context.Context, mediaItemIDs []
 	return result, nil
 }
 
-const mediaDurationQuery = `
-		SELECT COALESCE(MAX(duration), 0)
-		FROM media_files
-		WHERE content_id = $1 AND missing_since IS NULL
+// mediaDurationsQuery is how long each item plays: its longest file, or for a
+// multipart movie the sum of its parts, each as long as its longest copy.
+const mediaDurationsQuery = `
+		WITH part AS (
+			SELECT content_id, media_folder_id, edition_key, presentation_group_key, multipart, part_index, MAX(duration) AS duration
+			FROM (
+				-- A whole movie with a part number in its name is a multipart_movie without a total.
+				SELECT *, COALESCE(presentation_kind = 'multipart_movie' AND presentation_part_total > 1, FALSE) AS multipart,
+				       CASE WHEN presentation_kind = 'multipart_movie' THEN presentation_part_index END AS part_index
+				FROM media_files
+				WHERE content_id = ANY($1) AND missing_since IS NULL
+			) file
+			GROUP BY 1, 2, 3, 4, 5, 6
+		)
+		SELECT content_id, COALESCE(MAX(duration), 0)
+		FROM (
+			SELECT content_id, SUM(duration) AS duration FROM part WHERE multipart GROUP BY content_id, media_folder_id, edition_key, presentation_group_key
+			UNION ALL
+			SELECT content_id, duration FROM part WHERE NOT multipart
+		) presentation
+		GROUP BY content_id
 	`
 
 func (r *PostgresRepository) UpsertHistoryExports(ctx context.Context, exports []HistoryExport) error {
@@ -1840,14 +1848,24 @@ func (r *PostgresRepository) updateListItemState(ctx context.Context, connection
 	return nil
 }
 
-func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, userID int, profileID string) ([]Connection, error) {
+func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, event ScrobbleEvent, confirm bool) ([]Connection, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+connectionColumns+`
-		FROM watch_provider_connections
+		FROM watch_provider_connections c
 		WHERE user_id = $1 AND profile_id = $2 AND scrobble_enabled = true
 			AND (rate_limited_until IS NULL OR rate_limited_until <= now())
+			-- A reconnect may reuse the connection ID. Never route later
+			-- playback to a different account, or overwrite an active lease
+			-- with an asynchronous pause or resume.
+			AND NOT EXISTS (
+				SELECT 1 FROM watch_provider_scrobble_sessions p
+				WHERE p.playback_session_id=$3 AND p.connection_id=c.id AND (
+					p.party_provider_account_id<>c.provider_account_id OR p.last_action='party_stop_abandoned'
+					OR (NOT $4 AND p.last_action IN (`+reservedScrobbleActions+`))
+				)
+			)
 		ORDER BY provider
-	`, userID, profileID)
+	`, event.UserID, event.ProfileID, event.PlaybackSessionID, confirm)
 	if err != nil {
 		return nil, fmt.Errorf("list scrobble connections: %w", err)
 	}
@@ -1866,8 +1884,28 @@ func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, userID
 	return conns, nil
 }
 
+// A target list may predate another worker's claim. Check the row again
+// in both writes so a late event cannot erase a lease or a terminal receipt.
+const reservedScrobbleActions = `'stop_confirming','stop_retry','stop_confirmed',
+	'party_start_pending','party_start_sending','party_stop_pending','party_stop_sending','party_stop_abandoned'`
+
+var errScrobbleSuperseded = errors.New("scrobble superseded by a pending or completed operation")
+
+func (r *PostgresRepository) canDispatchScrobble(ctx context.Context, sessionID string, conn Connection) (bool, error) {
+	var current bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM watch_provider_connections c
+		LEFT JOIN watch_provider_scrobble_sessions p ON p.connection_id=c.id AND p.playback_session_id=$1
+		WHERE c.id=$2 AND c.provider_account_id=$3 AND c.scrobble_enabled
+		  AND (c.rate_limited_until IS NULL OR c.rate_limited_until<=now())
+		  AND (p.party_provider_account_id IS NULL OR p.party_provider_account_id=c.provider_account_id)
+		  AND (p.last_action IS NULL OR p.last_action NOT IN (`+reservedScrobbleActions+`))
+	)`, sessionID, conn.ID, conn.ProviderAccountID).Scan(&current)
+	return current, err
+}
+
 func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event ScrobbleEvent, connectionID string, action string) error {
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		INSERT INTO watch_provider_scrobble_sessions (
 			playback_session_id, connection_id, media_item_id, provider_item_key, kind,
 			imdb_id, tmdb_id, tvdb_id, series_imdb_id, series_tmdb_id, series_tvdb_id,
@@ -1897,6 +1935,7 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 			last_action = EXCLUDED.last_action,
 			last_error = '',
 			updated_at = now()
+		WHERE watch_provider_scrobble_sessions.last_action NOT IN (`+reservedScrobbleActions+`)
 	`, event.PlaybackSessionID, connectionID, event.MediaItemID, event.ProviderItemKey, event.Kind,
 		event.IMDbID, event.TMDBID, event.TVDBID, event.SeriesIMDbID, event.SeriesTMDBID,
 		event.SeriesTVDBID, event.SeasonNumber, event.EpisodeNumber, event.HistoryID,
@@ -1904,11 +1943,14 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 	if err != nil {
 		return fmt.Errorf("upsert scrobble session: %w", err)
 	}
+	if tag.RowsAffected() == 0 {
+		return errScrobbleSuperseded
+	}
 	return nil
 }
 
 func (r *PostgresRepository) UpdateScrobbleSession(ctx context.Context, playbackSessionID string, connectionID string, action string, progress float64, historyID string, lastError string, stopSentAt *time.Time) error {
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE watch_provider_scrobble_sessions
 		SET last_action = $3,
 			last_progress = $4,
@@ -1917,9 +1959,25 @@ func (r *PostgresRepository) UpdateScrobbleSession(ctx context.Context, playback
 			stop_sent_at = COALESCE($7, stop_sent_at),
 			updated_at = now()
 		WHERE playback_session_id = $1 AND connection_id = $2::uuid
+			AND last_action NOT IN (`+reservedScrobbleActions+`)
+			-- The failure of an event says nothing about a later one, which
+			-- may be a finished play's stop.
+			AND ($6 = '' OR last_action = $3)
 	`, playbackSessionID, connectionID, action, progress, historyID, lastError, stopSentAt)
 	if err != nil {
 		return fmt.Errorf("update scrobble session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// Some clients only report a final event. Preserve delivery when
+		// no Start exists, but never send over a reserved operation.
+		var exists bool
+		if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM watch_provider_scrobble_sessions
+			WHERE playback_session_id=$1 AND connection_id=$2::uuid)`, playbackSessionID, connectionID).Scan(&exists); err != nil {
+			return fmt.Errorf("check scrobble session: %w", err)
+		}
+		if exists {
+			return errScrobbleSuperseded
+		}
 	}
 	return nil
 }

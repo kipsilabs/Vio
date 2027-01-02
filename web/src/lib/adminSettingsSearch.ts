@@ -19,6 +19,7 @@ import {
   Blocks,
   Database,
   Download,
+  Flag,
   KeyRound,
   Library,
   Mail,
@@ -33,6 +34,7 @@ import {
   Settings2,
   Shield,
   Sparkles,
+  Tv,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -662,6 +664,28 @@ export const ADMIN_SETTINGS_NAV: AdminSettingsSearchItem[] = [
     icon: Send,
   }),
   settingsPage({
+    id: "issues",
+    labelKey: "web.admin.settings.search.issues.label",
+    descriptionKey: "web.admin.settings.search.issues.description",
+    keywords: [
+      "problem reports",
+      "issues",
+      "issue tracker",
+      "seerr",
+      "jellyseerr",
+      "overseerr",
+      "report a problem",
+    ],
+    settings: [
+      "web.admin.issues.settings.general.label",
+      "web.admin.issues.settings.general.enabled",
+      "web.admin.issues.settings.general.destination",
+      "web.admin.issues.trackers.label",
+      "web.admin.issues.trackers.add",
+    ],
+    icon: Flag,
+  }),
+  settingsPage({
     id: "providers",
     labelKey: "web.admin.settings.search.providers.label",
     descriptionKey: "web.admin.settings.search.providers.description",
@@ -871,6 +895,33 @@ export const ADMIN_SETTINGS_NAV: AdminSettingsSearchItem[] = [
       "web.admin.settings.search.compatibility.setting.allowAudiobookshelfAppsToConnect",
     ],
     icon: Plug,
+  }),
+  settingsPage({
+    id: "live-tv",
+    labelKey: "web.tv.title",
+    descriptionKey: "web.admin.tv.settings.description",
+    keywords: [
+      "tv",
+      "channels",
+      "scheduled channels",
+      "guide",
+      "lineup",
+      "iptv",
+      "tuners",
+      "playlists",
+      "timeshift",
+      "access",
+      "permissions",
+      "who can watch",
+    ],
+    settings: [
+      "web.admin.tv.streamLimits.general",
+      "web.admin.tv.settings.live",
+      "web.admin.tv.access.settings.group",
+      "web.admin.tv.streamLimits.timeshift",
+      "web.admin.tv.streamLimits.window",
+    ],
+    icon: Tv,
   }),
 ];
 

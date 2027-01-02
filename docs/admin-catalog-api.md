@@ -434,9 +434,10 @@ submission with completion.
 
 `complete` clears the file links in the refresh scope and rescans it, so the
 files are matched again. A podcast library keeps its links: the podcast scanner
-finds a show through them and rewrites the show and its episodes from their tags
-on every scan, so clearing them would replace the show and episode IDs that
-favorites and progress refer to. An audiobook or ebook runs `complete` as
+finds a show through them, and a refresh in any mode rewrites the show and its
+episodes from their tags even when no file changed. Clearing them would replace
+the show and episode IDs that favorites and progress refer to. An audiobook or
+ebook runs `complete` as
 `reset`: the book scanners find a book only through its linked files, so
 clearing them would give the book a new content ID and leave its progress,
 favorites and provider IDs on the old one.
@@ -803,9 +804,10 @@ replay-safe across providers; the operation is non-retryable.
 A claim covers the provider item (show, season and episode, or movie), not the
 submitted times: providers accept one submission per account for each item and
 segment and cannot amend it, so a later payload for a claimed item is skipped.
-A file that is one part of a split movie or episode is also skipped because
-markers on it, whether timed or cleared, do not apply to the whole title. The
-outcome has `status` `skipped` with the explanation in `reason`.
+A file that is one part of a split movie or episode, or that combines several
+episodes, is also skipped because markers on it, whether timed or cleared, do
+not apply to one whole title. The outcome has `status` `skipped` with the
+explanation in `reason`.
 A provider refusal of the item itself, such as a season the provider's catalog
 does not list, is recorded with status `invalid` and holds the claim for 30 days
 before one more attempt. Retryable errors release the claim.

@@ -29,11 +29,14 @@ export interface PickerEntry {
   item: PickerItem;
   members: PickerMember[];
   next_up?: PickerNextUp;
+  resume_position_seconds?: number;
 }
 
 export interface RoomPickerResponse {
   members: components["schemas"]["WatchTogetherRoomMember"][];
   continue_together: PickerEntry[];
+  shared_history?: PickerEntry[];
+  hidden_personal?: string[];
   watchlist_union: PickerEntry[];
 }
 
@@ -55,6 +58,8 @@ function entryOf(entry: components["schemas"]["WatchTogetherPickerEntry"]): Pick
       duration_seconds: member.duration_seconds,
     })),
     next_up: entry.next_up,
+    resume_position_seconds: (entry as typeof entry & { resume_position_seconds?: number })
+      .resume_position_seconds,
   };
 }
 
@@ -79,6 +84,10 @@ export async function readRoomPicker(
   return {
     members: result.members,
     continue_together: result.continue_together.map(entryOf),
+    shared_history: (
+      result as typeof result & { shared_history?: (typeof result.continue_together)[number][] }
+    ).shared_history?.map(entryOf),
+    hidden_personal: (result as typeof result & { hidden_personal?: string[] }).hidden_personal,
     watchlist_union: result.watchlist_union.map(entryOf),
   };
 }

@@ -32,7 +32,9 @@ describe("PlayerMenuSurface", () => {
         Item
       </PlayerMenuSurface>,
     );
-    expect(screen.getByRole("menu")).toHaveClass("fixed", "bottom-0", "rounded-t-2xl");
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveTextContent("Item");
+    expect(menu.parentElement).toHaveClass("fixed", "bottom-0", "hud-sheet");
     fireEvent.click(screen.getByRole("button", { name: "Close menu" }));
     expect(onClose).toHaveBeenCalledOnce();
   });

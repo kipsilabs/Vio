@@ -6,6 +6,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/backup/userdata"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/notifications"
+	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/usercollections"
 	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 	"github.com/Silo-Server/silo-server/internal/watchlist"
@@ -22,6 +23,9 @@ var userDataTypes = []userdata.Type{
 	usercollections.BackupData{},
 	pgstore.DismissalsBackupData{},
 	pgstore.PreferencesBackupData{NormalizeSort: catalog.NormalizeCollectionSortPreference},
+	// After the preferences: an On Now row names the Home section it
+	// follows, which the preferences' section overrides bring in.
+	tv.HomeRowsBackupData{},
 	notifications.BackupData{},
 }
 
@@ -61,6 +65,7 @@ const (
 	excludedDashboard      = "administrator dashboard layout"
 	excludedDiscord        = "a Discord link is an external sign-in"
 	excludedAllowances     = "rating-limit exceptions, granted again by the household manager"
+	excludedTVState        = "TV guide state naming this server's channels and collections"
 )
 
 // excludedUserTables are the per-user tables neither a restore set nor a
@@ -70,6 +75,11 @@ const (
 var excludedUserTables = map[string]string{
 	// Sessions, credentials, devices, and links to outside accounts.
 	"auth_sessions":                    "login sessions",
+	"auth_person_keys":                 "app keys: a full restore carries them; an account restored from a restore set enrolls again",
+	"auth_device_keys":                 "app keys: a full restore carries them; an account restored from a restore set enrolls again",
+	"auth_grant_uses":                  "IDs of grants another app redeemed, kept until each grant expires",
+	"auth_app_codes":                   "one-time app codes, which live ten minutes",
+	"auth_sign_in_links":               "one-time sign-in links, which live a day",
 	tableAPIKeys:                       "API keys",
 	"oauth_completions":                excludedSignIn,
 	"oauth_link_tickets":               excludedSignIn,
@@ -80,6 +90,7 @@ var excludedUserTables = map[string]string{
 	"user_device_profiles":             "capabilities bound to device registrations",
 	"user_device_settings":             "settings bound to device registrations",
 	"push_devices":                     excludedPush,
+	"push_profile_set_wakes":           "when the account was last sent a profile set wake, a one-minute limit",
 	"apple_push_installations":         excludedPush,
 	"android_push_installations":       excludedPush,
 	"web_push_subscriptions":           excludedPush,
@@ -101,6 +112,18 @@ var excludedUserTables = map[string]string{
 	// grants them again rather than a single-account restore or a profile
 	// import bringing them in. A full restore carries them, checked by
 	// profileLimits.looserThan.
+	// TV favorites and hidden collections name this server's channels and
+	// collections. A Live allowance (a collection grant is a profile's
+	// allowance of a collection) widens what a profile reaches, so an
+	// administrator allows it again; a full restore carries it, checked by
+	// profileLimits.looserThan. An access group's allowances have no
+	// account column: they go and come with the group's table.
+	"tv_profile_favorites":          excludedTVState,
+	"tv_profile_hidden_collections": excludedTVState,
+	"tv_access_allowances":          "Live allowances, allowed again by an administrator",
+	// The grants of the build before allowances, kept equal to the
+	// profiles' collection allowances while servers of that build may run.
+	"tv_profile_collection_grants":         "TV collection grants, as the Live allowances",
 	"profile_title_allowances":             excludedAllowances,
 	"profile_collection_allowances":        excludedAllowances,
 	"profile_server_collection_allowances": excludedAllowances,
@@ -117,6 +140,14 @@ var excludedUserTables = map[string]string{
 	"playback_shuffles":                  excludedPlayback,
 	"playback_stop_commits":              excludedPlaybackLogs,
 	"playback_v3_attempts":               excludedPlaybackLogs,
+	"playback_plan_outcomes":             excludedPlaybackLogs,
+	"playback_remote_capacity":           excludedPlayback,
+	"playback_remote_history":            excludedPlaybackLogs,
+	"playback_remote_profiles":           "saved groups and control state bound to device logins on this server",
+	"playback_start_refusals":            excludedPlaybackLogs,
+	"tv_live_history":                    excludedPlaybackLogs,
+	"media_transfers":                    excludedLogs,
+	"download_transfers":                 excludedLogs,
 	"jellycompat_playback_sessions":      excludedPlayback,
 	"jellycompat_sessions":               "login sessions",
 	"admin_playback_history":             excludedPlaybackLogs,
@@ -140,6 +171,8 @@ var excludedUserTables = map[string]string{
 	"user_taste_clusters":                      excludedRecommendation,
 	"user_taste_profiles":                      excludedRecommendation,
 	"profile_series_interest":                  "derived from watch progress and history",
+	"profile_set_detached_overrides":           "retained owner edits follow the local profile on full restore, and restore sets carry no sync IDs",
+	"profile_set_edits":                        "edits to profiles from a profile set; a full restore carries them, and a restore set carries no sync IDs",
 	"user_personal_collection_poster_variants": excludedCollage,
 	"user_personal_collection_smart_collages":  excludedCollage,
 	"user_collection_revisions":                excludedRevision,
@@ -147,6 +180,11 @@ var excludedUserTables = map[string]string{
 	"user_setting_mutations":                   "setting write idempotency records",
 	"user_setting_migration_rejects":           "settings migration records",
 	// Data that names this server, or that the 1.0 restore does not cover.
+	// Full backups preserve these records and the identities they refer to.
+	// A single profile moving to a new household must choose its controls again.
+	"watch_party_host_options":         "the host grants control to guests on this server",
+	"watch_together_dismissals":        "picker dismissals reference this server's catalog",
+	"watch_together_history":           "group bookmarks bind the original profile group and file timeline",
 	"jellycompat_displayprefs":         "Jellyfin client display state",
 	"user_profile_onboarding":          "a restored profile repeats onboarding tours",
 	"media_request_follows":            "media requests are not restored",

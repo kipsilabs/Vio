@@ -10,6 +10,8 @@
   "max_content_rating": "",
   "max_advisory_age": null,
   "require_advisory_age": false,
+  "requests_allowed": true,
+  "excluded_tags": [],
   "quality_preference": "auto",
   "language": "en",
   "preferred_metadata_language": "",

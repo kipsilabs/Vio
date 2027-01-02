@@ -135,6 +135,9 @@ var apiKeyScopeRoutes = map[string][]scopeRoute{
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/playback-history$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/playback-history/capabilities$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/playback-history/[^/]+$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/insights/(capabilities|activity|people|devices|bandwidth|titles|library|problems|ai)$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/insights/problems/page$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/insights/titles/[^/]+$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/stats/(timeseries|playback-activity|top-activity|downloads)$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/users$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/users/capabilities$`)},
@@ -153,19 +156,44 @@ var apiKeyScopeRoutes = map[string][]scopeRoute{
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/requests$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/requests/(counts|capabilities)$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/requests/[^/]+/(events|poster)$`)},
+		// Problem counts only: the queue carries reporters' words and
+		// tracker errors.
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/issues/counts$`)},
 	},
 	// The catalog listing with file paths, which the listing handler gives
 	// only to unscoped callers and keys holding this scope.
 	auth.ScopeAdminCatalogPaths: {
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/catalog/(items|capabilities)$`)},
+		{http.MethodPost, regexp.MustCompile(`^/api/v2/admin/catalog/items/lookup$`)},
 	},
 	auth.ScopeAdminSessionsControl: {
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/sessions/command-capabilities$`)},
 		{http.MethodPost, regexp.MustCompile(`^/api/v2/admin/sessions/[^/]+/(pause|resume|stop|message|terminate)$`)},
 	},
+	// The two refreshes and the job they start. A source's id comes from an
+	// administrator: the scope lists nothing.
+	auth.ScopeAdminTVRefresh: {
+		{http.MethodPost, regexp.MustCompile(`^/api/v2/admin/tv/(sources|guide-sources)/[^/]+/refresh$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/tv/jobs/[^/]+$`)},
+	},
 	auth.ScopeAdminAccessGroupsRead: {
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/access-groups$`)},
 		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/access-groups/[0-9]+$`)},
+	},
+	auth.ScopeAdminOverlays: {
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/overlays/capabilities$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/overlays$`)},
+		{http.MethodPost, regexp.MustCompile(`^/api/v2/admin/overlays$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}$`)},
+		{http.MethodPut, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}$`)},
+		{http.MethodPatch, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}$`)},
+		{http.MethodDelete, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}/items$`)},
+		{http.MethodPut, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}/items$`)},
+		{http.MethodPatch, regexp.MustCompile(`^/api/v2/admin/overlays/[a-z0-9][a-z0-9-]{0,47}/items$`)},
+		{http.MethodGet, regexp.MustCompile(`^/api/v2/admin/overlay-images$`)},
+		{http.MethodPost, regexp.MustCompile(`^/api/v2/admin/overlay-images$`)},
+		{http.MethodDelete, regexp.MustCompile(`^/api/v2/admin/overlay-images/[0-9a-f]{64}\.webp$`)},
 	},
 }
 

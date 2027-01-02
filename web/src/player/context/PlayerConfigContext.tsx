@@ -18,7 +18,9 @@ export interface PlayerConfig {
   /** Sync getter for that profile's verified token, when one exists. */
   getProfileToken?: () => string | null;
   /** Stable device identity used for device-scoped playback settings. */
-  getDeviceId: () => string;
+  getDeviceId?: () => string;
+  /** Device headers a player request carries (device id, name, platform). */
+  getDeviceHeaders?: () => Record<string, string>;
   /** Optional callback after the player's session stop request settles. */
   onSessionStopped?: () => void;
   /** Optional async token refresh callback on 401 response. */

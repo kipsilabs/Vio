@@ -45,7 +45,7 @@ function playbackSummary(
 ): string | undefined {
   if (!transcodeEnabled) return "Video transcoding off";
   if (hwAccel === "none") return "Software";
-  if (hardwareVerified(probed)) return formatResolved(probed.resolved);
+  if (probed && hardwareVerified(probed)) return formatResolved(probed.resolved);
   return hwAccel === "auto" ? undefined : formatResolved(hwAccel);
 }
 

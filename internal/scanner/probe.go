@@ -229,7 +229,7 @@ func probeMediaFile(ctx context.Context, ffprobePath string, filePath string, li
 			return nil, err
 		}
 	}
-	if isLocalMatroskaTrackPath(filePath) && !fspath.IsRelayed(filePath) {
+	if isLocalMatroskaTrackPath(filePath) && !fspath.IsRelayed(filePath) && !fspath.IsRemoteURL(filePath) {
 		if err := checkMediaReachesEnd(ctx, ffprobePath, filePath, raw, limits, preverified); err != nil {
 			return nil, err
 		}
@@ -293,11 +293,11 @@ func probeStreamMetadata(ctx context.Context, ffprobePath, filePath string, limi
 	// Virtual and relayed sources need a deeper analysis window; local files
 	// keep FFprobe's defaults so a delayed track's missing facts are recovered
 	// from the track itself.
-	if !isLocalMatroskaTrackPath(filePath) || fspath.IsRelayed(filePath) {
+	if !isLocalMatroskaTrackPath(filePath) || fspath.IsRelayed(filePath) || fspath.IsRemoteURL(filePath) {
 		args = append(args, probeSizeFlag, probeSizeLimit, probeAnalyzeDurationFlag, probeAnalyzeDuration)
 	}
 	args = append(args, limits.inputOptions...)
-	if !fspath.IsRelayed(filePath) {
+	if !fspath.IsRelayed(filePath) && !fspath.IsRemoteURL(filePath) {
 		args = append(args, "-protocol_whitelist", "file", "-format_whitelist", mediacontainer.FormatWhitelist())
 	}
 	args = append(args, filePath)

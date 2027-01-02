@@ -68,7 +68,7 @@ func TestSheetsDiscardsAnAbandonedListAfterTheAttemptEnds(t *testing.T) {
 	run := attemptRun{runner: Runner{Exec: exec}, ctx: t.Context(), attemptCtx: attemptCtx, decoder: softwareDecoder, keyframes: []float64{0, 10, 20}}
 	req := sheetsRequest(secondsFrom(5, 10, 3), 3, 1)
 	result, failure := run.sheets(req, req.Samples.Seconds, 0)
-	if failure == nil || failure.Reason != ReasonTimeout || len(result.Sheets) != 0 || len(*calls) != 1 {
-		t.Fatalf("frames %+v failure %v after %d runs, want the abandoned list alone, timed out without sheets", result.SheetFrames, failure, len(*calls))
+	if failure == nil || failure.Reason != ReasonTimeout || len(result.Sheets) != 0 || len(*calls) != 0 {
+		t.Fatalf("frames %+v failure %v after %d runs, want no run and timed-out without sheets", result.SheetFrames, failure, len(*calls))
 	}
 }

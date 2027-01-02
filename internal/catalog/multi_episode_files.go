@@ -19,15 +19,16 @@ import (
 const MaxEpisodeSpan = 10
 
 // spannedEpisodeJoinSQL joins episodes "covered" to the present multi-episode
-// files "mf" spanning it, linked to an earlier episode "first" of its season.
-var spannedEpisodeJoinSQL = fmt.Sprintf(`
-	JOIN episodes first ON first.series_id = covered.series_id
-	     AND first.season_number = covered.season_number
-	     AND first.episode_number BETWEEN covered.episode_number - %d AND covered.episode_number - 1
-	JOIN media_files mf ON mf.episode_id = first.content_id
-	     AND mf.missing_since IS NULL
-	     AND mf.multi_episode_end > mf.multi_episode_start
-	     AND covered.episode_number BETWEEN mf.multi_episode_start AND mf.multi_episode_end`, MaxEpisodeSpan)
+// files "mf" spanning it, linked to an earlier episode "first" of its season,
+// all in the numbers the files are named with.
+var spannedEpisodeJoinSQL = spannedEpisodeJoinFileNumbers("AND mf.missing_since IS NULL")
+
+// spannedEpisodeJoin is spannedEpisodeJoinSQL with fileCondition, an SQL
+// condition on media_files mf starting with AND, in place of its presence
+// check.
+func spannedEpisodeJoin(fileCondition string) string {
+	return spannedEpisodeJoinFileNumbers(fileCondition)
+}
 
 // ServedEpisodeFilesSQL selects (episode_id, media_file_id) for every present
 // file serving an episode in $1::text[]: a file linked to it, or a
@@ -101,11 +102,15 @@ func episodeServingFileExistsSQL(episodeExpr, fileCondition string) string {
 		" OR " + SpanningEpisodeFileExistsSQL(episodeExpr, fileCondition) + ")"
 }
 
-// SpannedEpisodesSQL selects (content_id, season_number, episode_number) of
-// the later episodes that the present multi-episode files matching
-// filePredicate, an SQL condition on media_files mf, serve.
+// SpannedEpisodesSQL selects (content_id, file_season_number,
+// file_episode_number) of the later episodes that the present multi-episode
+// files matching filePredicate, an SQL condition on media_files mf, serve.
+// The numbers are the ones the files are named with, which a series shown in
+// another order does not show.
 func SpannedEpisodesSQL(filePredicate string) string {
-	return `SELECT DISTINCT covered.content_id, covered.season_number, covered.episode_number
+	return `SELECT DISTINCT covered.content_id,
+		       ` + EpisodeFileSeasonSQL("covered") + ` AS file_season_number,
+		       ` + EpisodeFileEpisodeSQL("covered") + ` AS file_episode_number
 		FROM episodes covered` + spannedEpisodeJoinSQL + `
 		WHERE ` + filePredicate
 }
@@ -118,12 +123,14 @@ func SpanReachSQL(param string) string {
 		SELECT later.content_id
 		FROM episodes listed
 		JOIN episodes later ON later.series_id = listed.series_id
-		     AND later.season_number = listed.season_number
-		     AND later.episode_number BETWEEN listed.episode_number AND listed.episode_number + %d
-		WHERE listed.content_id = ANY(%s)
+		     AND %[3]s = %[4]s
+		     AND %[5]s BETWEEN %[6]s AND %[6]s + %[1]d
+		WHERE listed.content_id = ANY(%[2]s)
 		UNION
-		SELECT unnest(%s)
-	)`, MaxEpisodeSpan, param, param)
+		SELECT unnest(%[2]s)
+	)`, MaxEpisodeSpan, param,
+		EpisodeFileSeasonSQL("later"), EpisodeFileSeasonSQL("listed"),
+		EpisodeFileEpisodeSQL("later"), EpisodeFileEpisodeSQL("listed"))
 }
 
 // InsertSpannedEpisodeMemberships adds the missing memberships of episodes

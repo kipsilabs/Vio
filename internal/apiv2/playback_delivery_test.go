@@ -463,7 +463,7 @@ func TestPlaybackSubtitleDeliveryV2(t *testing.T) {
 	fonts := do(t, h, http.MethodGet, Prefix+"/stream/"+deliveryTestSession+"/subtitles/1/fonts?file_id=42&st=opaque", "", viewerHeaders())
 	var bundle Collection[PlaybackSubtitleFont]
 	decodeBody(t, fonts.Body, &bundle)
-	if fonts.Code != 200 || len(bundle.Items) != 1 || bundle.Items[0].Name != "synthetic.ttf" || bundle.Items[0].Data != "AAEC" || fonts.Header().Get("Cache-Control") != "private, max-age=600" || fonts.Header().Get("Access-Control-Allow-Origin") != "" {
+	if fonts.Code != 200 || len(bundle.Items) != 1 || bundle.Items[0].Name != "synthetic.ttf" || bundle.Items[0].Data != "AAEC" || fonts.Header().Get("Cache-Control") != "private, max-age=600" || fonts.Header().Get("Access-Control-Allow-Origin") != "*" {
 		t.Fatalf("fonts: %d %+v %v", fonts.Code, bundle, fonts.Header())
 	}
 	emptyFonts = true

@@ -58,7 +58,7 @@ var itemLockableAssignments = func() string {
 		columns []string
 	}{
 		{fieldNameLocked, []string{childColumnTitle, childColumnSortTitle, childColumnOriginalTitle}},
-		{fieldOverviewLocked, []string{childColumnOverview, childColumnTagline}},
+		{fieldOverviewLocked, []string{childColumnOverview, childColumnOverviewLanguage, childColumnTagline, columnTaglineLanguage}},
 		{fieldGenresLocked, []string{columnGenres}},
 		{fieldStudiosLocked, []string{columnStudios, columnNetworks}},
 		{fieldRatingLocked, []string{columnRatingIMDB, columnRatingTMDB, columnRatingRTCritic, columnRatingRTAudience}},
@@ -70,9 +70,8 @@ var itemLockableAssignments = func() string {
 		}},
 	} {
 		for _, column := range group.columns {
-			assignments = append(assignments, column+" = CASE WHEN "+
-				itemFieldLockedSQL(group.field)+" THEN media_items."+column+
-				" ELSE EXCLUDED."+column+" END")
+			assignments = append(assignments, column+" = "+
+				lockedExpression(artworkItemsTable, childLockedColumn{column: column, field: group.field}))
 		}
 	}
 	return strings.Join(assignments, ",\n\t\t\t")

@@ -15,6 +15,7 @@ import (
 // (*handlers.AdminHandler).
 type AdminAccountDeviceService interface {
 	ReadAdminUserDevices(context.Context, int) ([]handlers.AdminUserDeviceView, error)
+	ReadAdminPeerNames(context.Context, []int) (map[int]handlers.AdminAccountPeerNames, error)
 }
 
 // AdminWatchSummaryService totals one account's finalized playback attempts

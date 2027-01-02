@@ -38,7 +38,8 @@ resolve its findings. For non-trivial changes, describe its scope and method;
 
 Report real observations and check results, including required checks that failed
 or were not run. Keep validation summaries concise; include short output excerpts
-only when they explain a failure.
+only when they explain a failure. Screenshots and recordings are not required;
+attach them only when explicitly requested.
 
 Reproduce bugs on a real deployment before filing. Separate observations from
 suspected causes, include relevant raw logs, and put AI-generated analysis under

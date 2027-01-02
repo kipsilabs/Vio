@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   updateCatalogItemDetail: vi.fn(),
+  refreshUnlinkedEpisodeFiles: vi.fn(async (..._args: unknown[]) => {}),
   useMutation: vi.fn(),
   useQueryClient: vi.fn(),
 }));
@@ -64,6 +65,7 @@ vi.mock("./mediaSurfaceRefresh", () => ({
   scheduleMediaSurfaceInvalidation: (...args: unknown[]) =>
     mocks.scheduleMediaSurfaceInvalidation(...args),
   updateCatalogItemDetail: (...args: unknown[]) => mocks.updateCatalogItemDetail(...args),
+  refreshUnlinkedEpisodeFiles: (...args: unknown[]) => mocks.refreshUnlinkedEpisodeFiles(...args),
 }));
 
 vi.mock("@/pages/homeSurfaceRefresh", () => ({
@@ -197,7 +199,10 @@ describe("item query helpers", () => {
 
   it("warns when the refresh succeeded but artwork caching did not finish", async () => {
     const invalidateQueries = vi.fn().mockResolvedValue(undefined);
-    mocks.useQueryClient.mockReturnValue({ invalidateQueries });
+    mocks.useQueryClient.mockReturnValue({
+      invalidateQueries,
+      resetQueries: vi.fn().mockResolvedValue(undefined),
+    });
 
     useRefreshItemMetadata();
     const options = mocks.useMutation.mock.calls[

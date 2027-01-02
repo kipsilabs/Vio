@@ -36,6 +36,9 @@ export interface VersionInfo {
   label: string;
   releaseName?: string;
   providerText?: string;
+  /** Compact display label for AltMount-style virtual releases; the raw
+   *  provider label stays available as a tooltip. */
+  shortLabel?: string;
   /** Release + structured size + source hint, shared with the item-page picker.
    *  Preferred over `releaseName` when present so both menus show the same. */
   detail?: string;
@@ -346,14 +349,14 @@ export function QualityMenu({
       >
         <Settings className="h-[18px] w-[18px]" />
         {sourceLabel && (
-          <span className="player-quality-label hidden text-[11px] font-medium tracking-wide sm:inline">
+          <span className="player-quality-label hidden text-[0.6875rem] font-medium tracking-wide sm:inline">
             {sourceLabel}
           </span>
         )}
         {changedSpeed && (
           <span
             aria-hidden="true"
-            className="player-speed-badge pointer-events-none absolute top-0.5 left-6 rounded-full bg-white px-1 text-[9px] leading-[13px] font-semibold text-black tabular-nums shadow-[0_0_0_2px_rgba(0,0,0,0.65)] sm:static"
+            className="player-speed-badge pointer-events-none absolute top-0.5 left-6 rounded-full bg-white px-1 text-[0.5625rem] leading-[13px] font-semibold text-black tabular-nums shadow-[0_0_0_2px_rgba(0,0,0,0.65)] sm:static"
           >
             {changedSpeed}
           </span>
@@ -435,7 +438,7 @@ export function QualityMenu({
                           />
                           <span className="min-w-0">
                             <span className="block truncate">Auto</span>
-                            <span className="block truncate text-[11px] text-white/50">
+                            <span className="block truncate text-[0.6875rem] text-white/50">
                               Best playable version; fall back if this one dies
                             </span>
                           </span>
@@ -504,10 +507,19 @@ export function QualityMenu({
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             <span className="min-w-0">
-                              {v.providerText && <ProviderResultText text={v.providerText} />}
+                              {v.providerText && v.shortLabel ? (
+                                <span
+                                  className="block text-sm font-medium break-words"
+                                  title={v.providerText}
+                                >
+                                  {v.shortLabel}
+                                </span>
+                              ) : (
+                                v.providerText && <ProviderResultText text={v.providerText} />
+                              )}
                               {showDetails && <span className="block truncate">{v.label}</span>}
                               {detailLine && (
-                                <span className="block truncate text-[11px] text-white/50">
+                                <span className="block truncate text-[0.6875rem] text-white/50">
                                   {detailLine}
                                 </span>
                               )}
@@ -516,7 +528,7 @@ export function QualityMenu({
                               <span className="flex flex-wrap gap-1">
                                 {hasScore && (
                                   <span
-                                    className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 text-[10px] leading-none text-white/60"
+                                    className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 text-[0.625rem] leading-none text-white/60"
                                     title={formatScoreTitle(v.formatScore!, v.profileLabel)}
                                   >
                                     {formatScoreBadgeLabel(v.formatScore!)}
@@ -525,7 +537,7 @@ export function QualityMenu({
                                 {playability && (
                                   <span
                                     title={playability.title}
-                                    className="rounded border border-red-500/30 bg-red-500/20 px-1.5 py-0.5 text-[10px] leading-none text-red-300"
+                                    className="rounded border border-red-500/30 bg-red-500/20 px-1.5 py-0.5 text-[0.625rem] leading-none text-red-300"
                                   >
                                     {playability.label}
                                   </span>
@@ -536,7 +548,7 @@ export function QualityMenu({
                                     title={
                                       health && health.label === status ? health.title : undefined
                                     }
-                                    className={`rounded border border-white/15 px-1.5 py-0.5 text-[10px] leading-none ${
+                                    className={`rounded border border-white/15 px-1.5 py-0.5 text-[0.625rem] leading-none ${
                                       health && health.label === status && health.tone === "danger"
                                         ? "border-red-500/30 bg-red-500/20 text-red-400"
                                         : health &&
@@ -552,7 +564,7 @@ export function QualityMenu({
                                 {audioLanguages.map((language) => (
                                   <span
                                     key={`audio-${language}`}
-                                    className="rounded border border-blue-500/20 bg-blue-500/10 px-1.5 py-0.5 text-[10px] leading-none text-blue-400"
+                                    className="rounded border border-blue-500/20 bg-blue-500/10 px-1.5 py-0.5 text-[0.625rem] leading-none text-blue-400"
                                   >
                                     <span className="mr-0.5 opacity-70">🔊</span>
                                     {language}
@@ -561,7 +573,7 @@ export function QualityMenu({
                                 {subtitleLanguages.map((language) => (
                                   <span
                                     key={`subtitle-${language}`}
-                                    className="rounded border border-amber-500/20 bg-amber-500/10 px-1.5 py-0.5 text-[10px] leading-none text-amber-400"
+                                    className="rounded border border-amber-500/20 bg-amber-500/10 px-1.5 py-0.5 text-[0.625rem] leading-none text-amber-400"
                                   >
                                     <span className="mr-0.5 opacity-70">CC</span>
                                     {language}
@@ -724,7 +736,7 @@ function VersionRefreshRow({
       )}
       <span className="flex min-w-0 flex-col">
         <span>{refreshing && cancelable ? "Cancel refresh" : "Refresh List"}</span>
-        {error && <span className="text-[11px] leading-tight text-red-400">{error}</span>}
+        {error && <span className="text-[0.6875rem] leading-tight text-red-400">{error}</span>}
       </span>
     </button>
   );

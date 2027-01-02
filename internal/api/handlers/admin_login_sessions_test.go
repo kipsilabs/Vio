@@ -20,6 +20,27 @@ func (fakeAdminLoginSessionStore) RevokeAsAdmin(context.Context, int, int, *stri
 	return 1, nil
 }
 
+type recordedDirectRevocation struct {
+	userID    int
+	sessionID string
+}
+
+type recordingDirectRevoker struct{ sessions []recordedDirectRevocation }
+
+func (r *recordingDirectRevoker) RevokeSession(_ context.Context, userID int, sessionID string) {
+	r.sessions = append(r.sessions, recordedDirectRevocation{userID, sessionID})
+}
+
+func (r *recordingDirectRevoker) RevokeSessions(_ context.Context, userID int, sessionIDs []string) {
+	for _, id := range sessionIDs {
+		r.sessions = append(r.sessions, recordedDirectRevocation{userID, id})
+	}
+}
+
+func (r *recordingDirectRevoker) RevokeProfileDevice(context.Context, int, string, string) {}
+
+func (r *recordingDirectRevoker) RevokeProfile(context.Context, int, string) {}
+
 // Signing an account out everywhere ends its Jellyfin-compatible sessions
 // too, as a password reset or disable does; signing out one login session
 // leaves them alone, since they are not tied to a login session.

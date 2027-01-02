@@ -3,11 +3,8 @@ package handlers
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/metadata"
@@ -100,20 +97,4 @@ func TestAdminImagesCheckChildAgainstSeriesSnapshotDB(t *testing.T) {
 	})
 	check(season, "200 S1", nil)
 	check(season, "", func() { exec(`DELETE FROM seasons WHERE content_id=$1`, season) })
-}
-
-// matchTestPool opens the migrated test database; the check runs its own
-// committed correction inside one database.
-func matchTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("SILO_TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(t.Context(), dsn)
-	if err != nil {
-		t.Fatalf("connect test database: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
 }

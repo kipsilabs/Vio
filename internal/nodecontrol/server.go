@@ -24,6 +24,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/opslog"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
+	"github.com/Silo-Server/silo-server/internal/streamtoken"
 )
 
 // NodeDirectory reads stream node rows. *nodepool.Repository implements it.
@@ -75,6 +76,12 @@ type StreamEndNoter interface {
 // one, that needs it when nil.
 type Options struct {
 	Nodes NodeDirectory
+	// Pairing checks the addresses nodes report and answers pairing reads;
+	// nil answers both routes 503.
+	Pairing Pairing
+	// Proxy holds the authorities of the routes only proxies call
+	// (self/proxy/); each nil one answers its route 501.
+	Proxy ProxyOptions
 	// Identities answers the calling node's name and URL for reports and log
 	// batches without a database read, so a Postgres outage does not drop
 	// them; a node it misses is read from Nodes.
@@ -95,6 +102,13 @@ type Options struct {
 	// answers 503 to a request that needs a token verified while it is nil or
 	// returns "".
 	StreamSecret func() string
+	// StreamTokens verifies the stream tokens nodes pass through, in the
+	// shared-secret and the Ed25519 format. Nil verifies the shared-secret
+	// format alone, with StreamSecret.
+	StreamTokens streamtoken.Verifier
+	// StreamTokenKeys returns the public Ed25519 stream token keys a proxy's
+	// configuration document carries; nil, or an empty set, carries none.
+	StreamTokenKeys func() streamtoken.KeySet
 	// Recipes is the transport recipe store resolve reads; nil holds none.
 	Recipes RecipeSource
 	// Deny is the playback deny marker store resolve checks; nil denies
@@ -140,6 +154,14 @@ type Server struct {
 	registrationLimiter *nodeLimiter
 	// logBytes is the byte budget of log batches.
 	logBytes *nodeLimiter
+	// authorizeLimiter is the per-proxy budget of self/proxy/authorize.
+	authorizeLimiter *nodeLimiter
+	// syncLimiter is the per-proxy budget of self/proxy/sync.
+	syncLimiter *nodeLimiter
+	// budgetLimiter is the per-proxy budget of self/proxy/download-budget.
+	budgetLimiter *nodeLimiter
+	// deliveryKeys is the budget of delivery keys proxies' reports create.
+	deliveryKeys *nodeLimiter
 	// warnings throttles the per-node report warnings: a node reports every
 	// second, and during a Redis outage each report would log, and this
 	// server's warnings are captured into the operational log.
@@ -167,8 +189,12 @@ func NewServer(opts Options) *Server {
 	s := &Server{opts: opts, now: time.Now,
 		limiter:             newNodeLimiter(nodeWriteRate, nodeWriteBurst),
 		playbackLimiter:     newNodeLimiter(nodePlaybackRate, nodePlaybackBurst),
+		authorizeLimiter:    newNodeLimiter(proxyAuthorizeRate, proxyAuthorizeBurst),
+		syncLimiter:         newNodeLimiter(proxySyncRate, proxySyncBurst),
+		budgetLimiter:       newNodeLimiter(proxyDownloadBudgetRate, proxyDownloadBudgetBurst),
 		registrationLimiter: newNodeLimiter(nodeRegistrationRate, nodeRegistrationBurst),
 		logBytes:            newNodeLimiter(nodeLogBytesRate, nodeLogBytesBurst),
+		deliveryKeys:        newNodeLimiter(nodeDeliveryKeyRate, nodeDeliveryKeyBurst),
 		warnings:            logthrottle.New[reportWarning](reportWarnInterval),
 		sourceStreamLimit:   maxSourceStreamsPerNode}
 	s.warnings.SetClock(func() time.Time { return s.now() })
@@ -176,6 +202,10 @@ func NewServer(opts Options) *Server {
 	s.playbackLimiter.now = func() time.Time { return s.now() }
 	s.registrationLimiter.now = func() time.Time { return s.now() }
 	s.logBytes.now = func() time.Time { return s.now() }
+	s.authorizeLimiter.now = func() time.Time { return s.now() }
+	s.syncLimiter.now = func() time.Time { return s.now() }
+	s.budgetLimiter.now = func() time.Time { return s.now() }
+	s.deliveryKeys.now = func() time.Time { return s.now() }
 	return s
 }
 

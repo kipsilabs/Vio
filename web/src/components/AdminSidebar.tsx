@@ -13,6 +13,7 @@ import ViewTransitionLink from "@/components/ViewTransitionLink";
 import {
   buildAdminNavSections,
   buildAdminPluginNavItems,
+  isAdminNavItemActive,
   isAdminNavTopic,
   type AdminNavItem,
 } from "@/lib/adminNavigation";
@@ -20,13 +21,17 @@ import { adminSettingsHref } from "@/lib/adminSettingsSearch";
 import { navigateToPluginRoute } from "@/lib/buildPluginHref";
 import { SEARCH_SHORTCUT_LABEL } from "@/lib/keyboardShortcut";
 import { useSettingsAttention } from "@/hooks/admin/useSettingsHealth";
+import { useLiveTvAttention } from "@/hooks/admin/useLiveTvAttention";
+import { counted, SOURCES_HREF } from "@/pages/admin-tv/live/liveText";
+import { useStreamCount } from "@/pages/admin-insights/liveTvViewers";
 import { useAdminNavTopics } from "@/hooks/useAdminNavTopics";
 import { useAdminPluginInstallations } from "@/hooks/queries/admin/plugins";
 import { usePolicyCapability } from "@/hooks/queries/admin/policy";
-import { useAdminSessions } from "@/hooks/queries/admin/stats";
 import { useBuildInfo } from "@/hooks/queries/admin/system";
 import { useAdminRequestCounts } from "@/hooks/queries/admin/requests";
+import { useAdminIssueCounts } from "@/hooks/queries/admin/issues";
 import { usePrefetchAdminServerSettings } from "@/hooks/queries/admin/settings";
+import { preloadAdminSettingsPage } from "@/pages/admin-settings/adminSettingsRoutes";
 import { cn } from "@/lib/utils";
 import { numberText, useT } from "@/i18n";
 
@@ -43,13 +48,11 @@ interface AdminSidebarProps {
 
 const SETTINGS_PREFIX = "/admin/settings/";
 
-function preloadSettingsPages() {
-  void import("@/pages/admin-settings/AdminSettingsLayout");
-}
-
-function useSessionCount() {
-  const { data: sessions = [] } = useAdminSessions();
-  return sessions.length;
+function preloadSettingsPage(href: string): Promise<unknown> {
+  return Promise.all([
+    import("@/pages/admin-settings/AdminSettingsLayout").catch(() => undefined),
+    preloadAdminSettingsPage(href.slice(SETTINGS_PREFIX.length)),
+  ]);
 }
 
 /**
@@ -62,7 +65,7 @@ function useBrokenSettingsBadges(): Record<string, ReactNode> {
   const t = useT();
   const badges: Record<string, ReactNode> = {};
   for (const item of useSettingsAttention()) {
-    if (item.state !== "warn" || !item.action) continue;
+    if (item.state !== "warn" || !item.action || !("page" in item.action)) continue;
     badges[adminSettingsHref(item.action.page)] = (
       <SideNavAttentionDot
         label={t("web.admin.shell.sidebar.settingAttention", {
@@ -83,7 +86,7 @@ export default function AdminSidebar({
   const t = useT();
   const location = useLocation();
   const prefetchSettings = usePrefetchAdminServerSettings();
-  const sessionCount = useSessionCount();
+  const streamCount = useStreamCount();
   const buildInfo = useBuildInfo();
   const policyCapability = usePolicyCapability();
   // Falls back to "dev build" when the binary carries no VCS/ldflags revision
@@ -101,18 +104,18 @@ export default function AdminSidebar({
   }
 
   const activityBadge =
-    sessionCount > 0 ? (
+    streamCount > 0 ? (
       <span className="live-badge">
         {t("web.admin.shell.sidebar.liveSessions", {
-          count: sessionCount,
-          count_text: sessionCount,
+          count: streamCount,
+          count_text: streamCount,
         })}
       </span>
     ) : undefined;
   const pendingRequests = useAdminRequestCounts().data?.needs_approval ?? 0;
   const requestsBadge =
     pendingRequests > 0 ? (
-      <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-px text-[10px] font-semibold tabular-nums">
+      <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-px text-[0.625rem] font-semibold tabular-nums">
         <span aria-hidden="true">{numberText(pendingRequests)}</span>
         <span className="sr-only">
           {t("web.admin.shell.sidebar.pendingRequests", {
@@ -122,10 +125,28 @@ export default function AdminSidebar({
         </span>
       </span>
     ) : undefined;
+  const openIssues = useAdminIssueCounts().data?.open ?? 0;
+  const issuesBadge =
+    openIssues > 0 ? (
+      <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-px text-[0.625rem] font-semibold tabular-nums">
+        <span aria-hidden="true">{numberText(openIssues)}</span>
+        <span className="sr-only">
+          {t("web.admin.issues.nav.openBadge", { count: openIssues, count_text: openIssues })}
+        </span>
+      </span>
+    ) : undefined;
+  const liveTv = useLiveTvAttention();
   const badges: Record<string, ReactNode> = {
     ...useBrokenSettingsBadges(),
-    "/admin/activity": activityBadge,
+    [SOURCES_HREF]:
+      liveTv.length > 0 ? (
+        <SideNavAttentionDot
+          label={t("web.admin.tv.live.attention.menu", counted(liveTv.length))}
+        />
+      ) : undefined,
+    "/admin/insights": activityBadge,
     "/admin/requests": requestsBadge,
+    "/admin/issues": issuesBadge,
   };
   const sections = buildAdminNavSections({
     policyEditorAvailable: policyCapability.data?.editor_available === true,
@@ -139,10 +160,7 @@ export default function AdminSidebar({
   const { data: adminInstallations } = useAdminPluginInstallations();
   const adminPluginItems = buildAdminPluginNavItems(adminInstallations);
 
-  function isActive(item: AdminNavItem) {
-    if (item.exact) return location.pathname === item.href;
-    return location.pathname === item.href || location.pathname.startsWith(`${item.href}/`);
-  }
+  const isActive = (item: AdminNavItem) => isAdminNavItemActive(item, location.pathname);
 
   const activeTopic = sections
     .flatMap((section) => section.entries)
@@ -178,13 +196,10 @@ export default function AdminSidebar({
   }
 
   // A settings page draws from the settings form: fetch its code and values
-  // while the pointer is on the link, so the click lands on a filled page.
+  // once the pointer settles on the link, so the click lands on a filled page.
   function intentFor(item: AdminNavItem) {
     if (!item.href.startsWith(SETTINGS_PREFIX)) return undefined;
-    return () => {
-      preloadSettingsPages();
-      prefetchSettings();
-    };
+    return () => Promise.all([prefetchSettings(), preloadSettingsPage(item.href)]);
   }
 
   return (
@@ -215,11 +230,11 @@ export default function AdminSidebar({
             onClick={onSearch}
             aria-label={t("web.admin.shell.search.label")}
             title={t("web.admin.shell.search.title", { shortcut: SEARCH_SHORTCUT_LABEL })}
-            className="border-border/70 bg-surface/70 text-muted-foreground hover:text-foreground hover:bg-accent/60 focus-visible:ring-ring/60 flex h-10 w-full items-center gap-2.5 rounded-xl border px-3 text-[13px] transition-colors focus-visible:ring-[3px] focus-visible:outline-none"
+            className="border-border/70 bg-surface/70 text-muted-foreground hover:text-foreground hover:bg-accent/60 focus-visible:ring-ring/60 flex h-10 w-full items-center gap-2.5 rounded-xl border px-3 text-[0.8125rem] transition-colors focus-visible:ring-[3px] focus-visible:outline-none"
           >
             <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t("web.admin.shell.sidebar.search")}</span>
-            <kbd className="border-border/70 pointer-events-none ms-auto rounded border px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap select-none">
+            <kbd className="border-border/70 pointer-events-none ms-auto rounded border px-1.5 py-0.5 font-mono text-[0.625rem] whitespace-nowrap select-none">
               {SEARCH_SHORTCUT_LABEL}
             </kbd>
           </button>
@@ -230,10 +245,10 @@ export default function AdminSidebar({
         aria-label={t("web.admin.shell.sidebar.navigation")}
         className="sidebar-scroll flex-1 space-y-5 overflow-y-auto px-3"
       >
-        {sections.map((section, sectionIndex) => (
+        {sections.map((section) => (
           <SideNavSection
-            key={`${section.label}-${sectionIndex}`}
-            id={`admin-nav-${sectionIndex}`}
+            key={section.id}
+            id={section.id}
             label={section.label}
             idPrefix="admin-nav"
           >
@@ -293,11 +308,11 @@ export default function AdminSidebar({
       {/* Footer */}
       <div className="space-y-3 px-3 pb-4">
         <div className="border-sidebar-border/70 bg-sidebar-accent/40 rounded-xl border px-3 py-2">
-          <div className="text-muted-foreground text-[10px] font-semibold tracking-[0.18em] uppercase">
+          <div className="text-muted-foreground text-[0.625rem] font-semibold tracking-[0.18em] uppercase">
             {t("web.admin.shell.sidebar.build.heading")}
           </div>
           <div
-            className="text-sidebar-foreground mt-1 font-mono text-[12px] leading-5"
+            className="text-sidebar-foreground mt-1 font-mono text-[0.75rem] leading-5"
             title={
               buildInfo.data?.built_at
                 ? t("web.admin.shell.sidebar.build.builtAt", { built_at: buildInfo.data.built_at })
@@ -313,7 +328,7 @@ export default function AdminSidebar({
           to="/"
           up
           onClick={onNavigate}
-          className="text-muted-foreground hover:text-foreground hover:bg-accent/70 flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-colors duration-150"
+          className="text-muted-foreground hover:text-foreground hover:bg-accent/70 flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[0.8125rem] font-medium transition-colors duration-150"
         >
           <ArrowLeft className="h-[18px] w-[18px]" />
           <span>{t("web.admin.shell.sidebar.backToApp")}</span>

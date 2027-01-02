@@ -13,6 +13,7 @@ import {
   type useNotifications,
 } from "@/hooks/queries/notifications";
 import { preferredDateLocale } from "@/lib/datetime";
+import { episodeOwnTitle } from "@/lib/episodeCardLabels";
 import { requestDetailHref } from "@/lib/mediaRequests";
 import { cn } from "@/lib/utils";
 import { useT, type MessageKey, type Translate } from "@/i18n";
@@ -86,7 +87,7 @@ function notificationTitle(t: Translate, notification: AppNotification): string 
 function notificationDescription(t: Translate, notification: AppNotification): string {
   if (notification.type === "episode.available") {
     const code = formatEpisodeCode(notification);
-    const title = notification.episode_title;
+    const title = episodeOwnTitle(notification.episode_number, notification.episode_title);
     if (code && title) return t("web.notifications.inbox.episodeLine", { code, title });
     return code || title || t("web.notifications.inbox.newEpisode");
   }
@@ -131,7 +132,8 @@ function notificationDescription(t: Translate, notification: AppNotification): s
 /** The episodes a series entry announces, from first to last: "S5E2 – S5E4 ·
  * latest “Valentine’s Day”". */
 function episodeRange(t: Translate, notifications: AppNotification[]): string {
-  const order = (n: AppNotification) => (n.season_number ?? 0) * 100_000 + (n.episode_number ?? 0);
+  const order = (n: AppNotification) =>
+    (n.season_number ?? 0) * 1_000_000 + (n.episode_number ?? 0);
   const sorted = [...notifications].sort((a, b) => order(a) - order(b));
   const [earliest] = sorted;
   const last = sorted.at(-1);
@@ -141,11 +143,12 @@ function episodeRange(t: Translate, notifications: AppNotification[]): string {
     const count = notifications.length;
     return t("web.notifications.inbox.episodeCount", { count, count_text: String(count) });
   }
-  return last.episode_title
+  const title = episodeOwnTitle(last.episode_number, last.episode_title);
+  return title
     ? t("web.notifications.inbox.episodeRangeLatest", {
         first,
         last: lastCode,
-        title: last.episode_title,
+        title,
       })
     : t("web.notifications.inbox.episodeRange", { first, last: lastCode });
 }
@@ -270,7 +273,7 @@ function InboxEntryRow({
             {notificationTitle(t, newest)}
           </span>
           {grouped && unread.length > 0 && (
-            <span className="bg-secondary text-foreground shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold">
+            <span className="bg-secondary text-foreground shrink-0 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold">
               {t("web.notifications.inbox.newCount", {
                 count: unread.length,
                 count_text: String(unread.length),
@@ -278,13 +281,13 @@ function InboxEntryRow({
             </span>
           )}
           {isRequest && (
-            <span className="bg-secondary text-muted-foreground hidden shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium sm:inline-flex">
+            <span className="bg-secondary text-muted-foreground hidden shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium sm:inline-flex">
               <Film className="h-3 w-3" />
               {t("web.notifications.inbox.requestTag")}
             </span>
           )}
         </div>
-        <div className="text-muted-foreground mt-0.5 truncate text-[13px]">
+        <div className="text-muted-foreground mt-0.5 truncate text-[0.8125rem]">
           {grouped ? episodeRange(t, entry.notifications) : notificationDescription(t, newest)}
         </div>
       </div>
@@ -389,7 +392,8 @@ function InboxEntryRow({
                     lineUnread ? "font-semibold" : "text-muted-foreground",
                   )}
                 >
-                  {notification.episode_title || t("web.notifications.inbox.newEpisode")}
+                  {episodeOwnTitle(notification.episode_number, notification.episode_title) ??
+                    t("web.notifications.inbox.newEpisode")}
                 </span>
                 <span className="text-muted-foreground shrink-0 text-xs">
                   {formatNotificationTime(t, notification.created_at)}
@@ -398,7 +402,7 @@ function InboxEntryRow({
               </>
             );
             const lineClass =
-              "hover:bg-muted/60 flex h-9 items-center gap-3 rounded-lg px-2 text-[13px]";
+              "hover:bg-muted/60 flex h-9 items-center gap-3 rounded-lg px-2 text-[0.8125rem]";
             return (
               <li key={notification.id} className="relative">
                 {lineHref ? (

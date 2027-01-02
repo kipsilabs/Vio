@@ -181,3 +181,32 @@ func TestValidateSeriesMatchByEpisodesKeepsTheYearGuard(t *testing.T) {
 		}
 	}
 }
+
+// episodeSearchProvider layers a canned Search over a numberingProvider.
+type episodeSearchProvider struct {
+	*numberingProvider
+	results     map[string]SearchResult
+	err         error
+	episodesErr error
+}
+
+func (p episodeSearchProvider) Search(_ context.Context, query SearchQuery) ([]SearchResult, error) {
+	if result, ok := p.results[query.Title]; ok {
+		return []SearchResult{result}, p.err
+	}
+	return nil, p.err
+}
+
+func (p episodeSearchProvider) GetMetadata(ctx context.Context, req MetadataRequest) (*MetadataResult, error) {
+	if req.ProviderIDs[p.slug] == "" {
+		return &MetadataResult{}, nil
+	}
+	return p.numberingProvider.GetMetadata(ctx, req)
+}
+
+func (p episodeSearchProvider) GetEpisodes(ctx context.Context, req EpisodesRequest) ([]EpisodeResult, error) {
+	if p.episodesErr != nil {
+		return nil, p.episodesErr
+	}
+	return p.numberingProvider.GetEpisodes(ctx, req)
+}

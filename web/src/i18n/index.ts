@@ -17,6 +17,8 @@ export {
   codeNumber,
   createAppIntl,
   englishText,
+  ensureExtraMessages,
+  extraMessagesReady,
   exactAmount,
   messageNumberingSystem,
   numberText,
@@ -28,4 +30,5 @@ export {
   type TextValues,
 } from "./format";
 export { useAdminMessages, useAppLanguage, useServerText, useT, type Translate } from "./hooks";
+export { lazyWithExtraMessages } from "./lazy";
 export { AppIntlProvider } from "./provider";

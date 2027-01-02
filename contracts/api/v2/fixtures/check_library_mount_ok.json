@@ -1,7 +1,7 @@
 {
   "status": "healthy",
   "library_id": "1",
-  "library_name": "Movies",
+  "library_name": "Films",
   "healthy": true,
   "checked_at": "2026-01-02T03:04:05.678Z",
   "summary": "All 1 roots reachable",

@@ -28,7 +28,7 @@ describe("detectHLSSupport", () => {
       createElement: () => ({ canPlayType: () => "maybe" }),
     });
 
-    expect(detectHLSSupport()).toEqual({ supported: true, native: true });
+    expect(detectHLSSupport()).toEqual({ supported: true, native: true, mse: false });
   });
 
   it("falls back to the hls.js Media Source Extensions probe", () => {
@@ -37,7 +37,7 @@ describe("detectHLSSupport", () => {
     });
     vi.stubGlobal("MediaSource", { isTypeSupported: () => true });
 
-    expect(detectHLSSupport()).toEqual({ supported: true, native: false });
+    expect(detectHLSSupport()).toEqual({ supported: true, native: false, mse: true });
   });
 });
 
@@ -141,7 +141,9 @@ describe("structured HDR capabilities", () => {
     });
     // A player without the reopen (audiobooks) would take the refusal as a
     // failed route.
-    expect(buildDeliveriesV3(probe, chromeUA).progressive?.features).toEqual([]);
+    expect(buildDeliveriesV3(probe, chromeUA).progressive?.features).toEqual([
+      "explicit_codec_lists_v1",
+    ]);
   });
 
   it("keeps Chromium native-HLS evidence scoped to its hls.js engine", () => {
@@ -224,7 +226,7 @@ describe("browser decode engine capabilities", () => {
     hdr: true,
   };
 
-  it("widens only original_http and claims track selection, managed range and supported DV ids", () => {
+  it("widens only original_http and claims track selection and supported DV ids, never the blanket managed-range claim", () => {
     const deliveries = buildDeliveriesV3(probe, "test", engine);
     expect(deliveries.original_http).toMatchObject({
       containers: ["mp4", "webm", "mkv"],
@@ -232,7 +234,6 @@ describe("browser decode engine capabilities", () => {
       audio_decode_codecs: ["aac", "opus", "ac3", "eac3", "dts", "truehd"],
       validated_claims: [
         "client_selected_audio_track_v1",
-        "client_managed_dynamic_range_v1",
         "client_managed_dv_bl_compat_1_v1",
         "client_managed_dv_bl_compat_6_v1",
         "client_managed_dv_bl_compat_4_v1",
@@ -247,6 +248,30 @@ describe("browser decode engine capabilities", () => {
   it("claims managed range only when WebGPU can tone-map", () => {
     const deliveries = buildDeliveriesV3(probe, "test", { ...engine, hdr: false });
     expect(deliveries.original_http?.validated_claims).toEqual(["client_selected_audio_track_v1"]);
+  });
+
+  it.each([
+    ["Chrome/114.0.0.0 Safari/537.36", false],
+    ["Chrome/115.0.0.0 Safari/537.36 Edg/115.0.0.0", true],
+    ["Web0S; Linux/SmartTV Chrome/120.0.0.0 Safari/537.36", false],
+  ])("claims MP4 default audio only where the browser honors it: %s", (userAgent, claims) => {
+    for (const engineCapabilities of [engine, null]) {
+      const original = buildDeliveriesV3(probe, userAgent, engineCapabilities).original_http;
+      expect(original?.validated_claims.includes("native_mp4_default_audio_v1")).toBe(claims);
+    }
+  });
+
+  it("restricts managed HDR on a high-range display to a verified graphics output and tested codecs", () => {
+    const high = { ...probe, hdr: true, graphicsHDR: true };
+    const gpu = { ...engine, hdrOutput: true, hdrVideoCodecs: ["av1"] };
+    expect(buildDeliveriesV3(high, "test", gpu).original_http?.validated_claims).toEqual([
+      "client_selected_audio_track_v1",
+      "client_managed_dynamic_range_av1_v1",
+    ]);
+    expect(
+      buildDeliveriesV3({ ...high, graphicsHDR: false }, "test", gpu).original_http
+        ?.validated_claims,
+    ).toEqual(["client_selected_audio_track_v1"]);
   });
 
   it("leaves HDR to HDR-preserving routes on an HDR display", () => {
@@ -264,7 +289,7 @@ describe("browser decode engine capabilities", () => {
     expect(buildClientCapabilitiesV3(probe).codecs_audio).toEqual(["aac", "opus"]);
     expect(
       buildClientPlaybackContextV3(probe, engine).deliveries.original_http?.validated_claims,
-    ).toHaveLength(6);
+    ).toHaveLength(5);
   });
 
   it("claims exactly the Dolby Vision ids routing can present", () => {
@@ -275,7 +300,14 @@ describe("browser decode engine capabilities", () => {
     );
     for (const id of ENGINE_DV_BL_COMPAT_IDS) {
       const plan = fixturePlanV3();
-      plan.source = { ...plan.source, dynamic_range: "dolby_vision", dv_bl_compat_id: id };
+      plan.source = {
+        ...plan.source,
+        dynamic_range: "dolby_vision",
+        dv_bl_compat_id: id,
+        dv_base_layer_proven: true,
+        dolby_vision_profile: id === 6 ? 7 : 8,
+        video_codec: "hevc",
+      };
       expect(engineTransferForPlan(plan)).not.toBeNull();
     }
     for (const absent of [0, 3, 5]) {

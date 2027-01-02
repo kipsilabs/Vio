@@ -53,7 +53,7 @@ func TestMergeMarksMovedProfilesStalePostgres(t *testing.T) {
 	}
 	recs := recommendations.NewRepo(pool)
 	for _, profile := range []string{"admin-merge", "untouched"} {
-		if err := recs.UpsertTasteProfile(ctx, userID, profile, make([]float32, dims), map[string]int{}, "", time.Now().Add(-time.Hour)); err != nil {
+		if err := recs.UpsertTasteProfile(ctx, userID, profile, make([]float32, dims), recommendations.EmptyTasteTerms(), map[string]int{}, "", time.Now().Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}

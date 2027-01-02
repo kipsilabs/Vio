@@ -543,6 +543,9 @@ type CacheImageRequest struct {
 	// content ID and the image type (e.g. the 8-hex content hash of a local
 	// sidecar file) so re-cached art rotates to a fresh key.
 	KeyDiscriminator string
+	// Background encodes the image on the calling goroutine's thread alone.
+	// For a caller that lowered the priority of that thread.
+	Background bool
 }
 
 // CacheImageResult is returned by ImageCacher on success.
@@ -645,6 +648,9 @@ type SeasonResult struct {
 	// persisting writes the poster of the stored season it names, when two
 	// libraries share the season, and no other column but updated_at.
 	artworkOnly bool
+	// originalLanguage is set when the only text is in the show's original
+	// language, which takes no other language's place (markOriginalText).
+	originalLanguage string
 }
 
 // EpisodeResult carries episode data from a provider.
@@ -682,6 +688,12 @@ type EpisodeResult struct {
 	ProviderSeasonNumber  int
 	ProviderEpisodeNumber int
 
+	// Providers with the same slug share a result list. Keep each answer's
+	// installation until the numbering provider's date has been selected.
+	installationID int
+	// refreshAirDate is the date from the numbering provider or local NFO.
+	// AirDate may also come from a provider that numbers the show differently.
+	refreshAirDate string
 	// stillFallback is the remote still a local one displaced while results
 	// merged; the episode shows it until the local copy is cached.
 	stillFallback string
@@ -690,4 +702,6 @@ type EpisodeResult struct {
 	titleLocal bool
 	// artworkOnly is SeasonResult.artworkOnly for an episode's still.
 	artworkOnly bool
+	// originalLanguage is SeasonResult.originalLanguage.
+	originalLanguage string
 }

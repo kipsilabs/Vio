@@ -209,6 +209,8 @@ interface CommonOptions {
    * the account or server has changed underneath it.
    */
   profileContext?: ProfileRequestContextSnapshot;
+  /** For a captured profile, defer deselection until its inline PIN prompt closes. */
+  pinPrompt?: AbortSignal;
   /** Let the browser finish the request after navigation or tab close. */
   keepalive?: boolean;
   /** Disable refresh-and-replay for a mutation that must be sent only once. */
@@ -602,7 +604,7 @@ export async function withV2Deadline<T>(
 ): Promise<T> {
   const deadline = startRequestDeadline(
     timeoutMs,
-    () => new V2TimeoutError(v2Operations[key], timeoutMs),
+    () => new V2TimeoutError(key, timeoutMs),
     callerSignal,
   );
   try {
@@ -653,7 +655,7 @@ async function sendV2<K extends V2OperationKey>(
       err.status === 403 &&
       err.problemType === "profile_verification_required"
     ) {
-      reportProfileUnverified(requestProfileId, requestProfileToken, snapshot);
+      reportProfileUnverified(requestProfileId, requestProfileToken, snapshot, options.pinPrompt);
     }
     throw err;
   }
@@ -669,7 +671,7 @@ export async function decodeV2Response<K extends V2OperationKey>(
   key: K,
   res: Response,
 ): Promise<V2Result<K>> {
-  const operationId: string = v2Operations[key];
+  const operationId: string = key;
   if (res.ok) {
     const decoded = await readBody(res, operationId);
     return brand(decoded as SuccessOf<OperationOf<K>>);

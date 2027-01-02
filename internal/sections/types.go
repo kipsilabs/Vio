@@ -48,10 +48,12 @@ const (
 
 	SectionAdminCuratedList SectionType = "admin_curated_list"
 
-	SectionReturningShows SectionType = "returning_shows"
-	SectionGenreRoulette  SectionType = "genre_roulette"
-	SectionAnniversaries  SectionType = "anniversaries"
-	SectionShortWatches   SectionType = "short_watches"
+	SectionReturningShows    SectionType = "returning_shows"
+	SectionGenreRoulette     SectionType = "genre_roulette"
+	SectionAnniversaries     SectionType = "anniversaries"
+	SectionShortWatches      SectionType = "short_watches"
+	SectionRequestedByYou    SectionType = "requested_by_you"
+	SectionRecentlyRequested SectionType = "recently_requested"
 )
 
 // ValidSectionTypes is the set of all valid section type values.
@@ -90,6 +92,8 @@ var ValidSectionTypes = map[SectionType]bool{
 	SectionGenreRoulette:       true,
 	SectionAnniversaries:       true,
 	SectionShortWatches:        true,
+	SectionRequestedByYou:      true,
+	SectionRecentlyRequested:   true,
 }
 
 // PageSection is an admin-defined section stored in PostgreSQL.

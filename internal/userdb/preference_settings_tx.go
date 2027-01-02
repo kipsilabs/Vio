@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/settingscontract"
+	"github.com/Silo-Server/silo-server/internal/settingsresolve"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
 
@@ -25,7 +27,8 @@ type preferenceSettingsExecutor interface {
 }
 
 type preferenceSettingsTx struct {
-	exec preferenceSettingsExecutor
+	exec            preferenceSettingsExecutor
+	profileDefaults settingsresolve.ServerSettings
 }
 
 var _ userstore.PreferenceSettingsTransactioner = (*SQLiteUserStore)(nil)
@@ -35,7 +38,7 @@ func (s *SQLiteUserStore) WithPreferenceSettingsTransaction(
 	fn func(userstore.PreferenceSettingsWriter) error,
 ) error {
 	return s.withImmediateSettingsTransaction(ctx, func(exec preferenceSettingsExecutor) error {
-		return fn(&preferenceSettingsTx{exec: exec})
+		return fn(&preferenceSettingsTx{exec: exec, profileDefaults: s.profileDefaults})
 	})
 }
 
@@ -44,7 +47,7 @@ func (tx *preferenceSettingsTx) ListProfileIDs(_ context.Context) ([]string, err
 	if err != nil {
 		return nil, fmt.Errorf("listing profile ids: %w", err)
 	}
-	defer rows.Close() //nolint:errcheck
+	defer rows.Close() //nolint:errcheck // read-only query rows close without a meaningful error
 	var ids []string
 	for rows.Next() {
 		var id string
@@ -54,6 +57,30 @@ func (tx *preferenceSettingsTx) ListProfileIDs(_ context.Context) ([]string, err
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func (tx *preferenceSettingsTx) ListProfileNames(_ context.Context) ([]userstore.ProfileName, error) {
+	rows, err := tx.exec.Query("SELECT id, name FROM profiles ORDER BY created_at, id")
+	if err != nil {
+		return nil, fmt.Errorf("listing profile names: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query rows close without a meaningful error
+	var out []userstore.ProfileName
+	for rows.Next() {
+		var p userstore.ProfileName
+		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, fmt.Errorf("scanning profile name: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (tx *preferenceSettingsTx) NewProfileSubtitles(ctx context.Context) (string, error) {
+	if tx.profileDefaults == nil {
+		return "", nil
+	}
+	return tx.profileDefaults.Get(ctx, settingscontract.NewProfileSubtitlesKey)
 }
 
 func (tx *preferenceSettingsTx) CreateProfile(_ context.Context, profile userstore.Profile) error {
