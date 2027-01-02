@@ -117,9 +117,9 @@
       "middleware": [
         "httpstream.NoSniff",
         "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
         "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
-        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "apimw.RequestLogger(deps.NodeID)",
         "middleware.Recoverer",
         "apimw.Metrics",
@@ -134,18 +134,271 @@
       "middleware": [
         "httpstream.NoSniff",
         "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
         "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
-        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "apimw.RequestLogger(deps.NodeID)",
         "middleware.Recoverer",
         "apimw.Metrics",
         "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
         "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
         "profileedits.Middleware(deps.ProfileEditsWaker)",
+<<<<<<< HEAD
         "apimw.ProvideActingAdmin(actingAdmin)",
         "live.coordinator.requireTVPeer"
       ]
+=======
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)"
+      ]
+    },
+    {
+      "id": 8,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "live.coordinator.requireTVPeer"
+      ]
+    },
+    {
+      "id": 9,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodeControl.LimitNode"
+      ]
+    },
+    {
+      "id": 10,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodeControl.LimitNodeRegistration"
+      ]
+    },
+    {
+      "id": 11,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeProxy)",
+        "nodeControl.LimitNode"
+      ]
+    },
+    {
+      "id": 12,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeProxy)",
+        "nodeControl.LimitNodePlayback"
+      ]
+    },
+    {
+      "id": 13,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeProxy)",
+        "nodeControl.LimitProxyAuthorize"
+      ]
+    },
+    {
+      "id": 14,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeProxy)",
+        "nodeControl.LimitProxyDownloadBudget"
+      ]
+    },
+    {
+      "id": 15,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeProxy)",
+        "nodeControl.LimitProxySync"
+      ]
+    },
+    {
+      "id": 16,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeTranscode)"
+      ]
+    },
+    {
+      "id": 17,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeTranscode)",
+        "nodeControl.LimitNode"
+      ]
+    },
+    {
+      "id": 18,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeTranscode)",
+        "nodeControl.LimitNodePlayback"
+      ]
+    },
+    {
+      "id": 19,
+      "middleware": [
+        "httpstream.NoSniff",
+        "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
+        "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
+        "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
+        "apimw.RequestLogger(deps.NodeID)",
+        "middleware.Recoverer",
+        "apimw.Metrics",
+        "httpstream.CompressWithExclusions(skipNativeMediaCompression, skipNativeResponseCompression, nativeCompressibleTypes...)",
+        "activitylog.NewMiddleware(deps.ActivityLogWriter, deps.NodeID, deps.LogStreamHub) [when deps.ActivityLogWriter != nil]",
+        "profileedits.Middleware(deps.ProfileEditsWaker)",
+        "apimw.Recoverer",
+        "apimw.ProvideActingAdmin(actingAdmin)",
+        "nodecontrol.RequireNode(deps.NodeKeyRegistry)",
+        "nodecontrol.RequireNodeType(deps.NodeKeyRegistry, nodepool.NodeTypeTranscode)",
+        "nodeControl.LimitNodeRegistration"
+      ]
+>>>>>>> 4c3f8c828b (fix(network): keep viewers' addresses when trusted proxies leave out loopback (#7280))
     }
   ],
   "routes": [
