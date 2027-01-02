@@ -284,7 +284,7 @@ func (reg *Registry) getAdminTaskSchedule(ctx context.Context, in *AdminTaskInpu
 	if err != nil {
 		return nil, taskProblem(err)
 	}
-	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, s.Revision).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(s.Triggers)}}, nil
+	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, s).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(s.Triggers)}}, nil
 }
 func (reg *Registry) updateAdminTaskSchedule(ctx context.Context, in *AdminTaskScheduleInput) (*AdminTaskScheduleOutput, error) {
 	if _, err := reg.taskInfo(in.Key); err != nil {
@@ -294,7 +294,7 @@ func (reg *Registry) updateAdminTaskSchedule(ctx context.Context, in *AdminTaskS
 	if err != nil {
 		return nil, taskProblem(err)
 	}
-	tag := taskScheduleTag(ctx, in.Key, s.Revision)
+	tag := taskScheduleTag(ctx, in.Key, s)
 	if p := EvaluateGuardedPreconditions(in.IfMatch, in.IfNoneMatch, tag); p != nil {
 		return nil, p
 	}
@@ -346,7 +346,7 @@ func (reg *Registry) updateAdminTaskSchedule(ctx context.Context, in *AdminTaskS
 	if err != nil {
 		return nil, taskProblem(err)
 	}
-	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, saved.Revision).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(saved.Triggers)}}, nil
+	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, saved).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(saved.Triggers)}}, nil
 }
 func (reg *Registry) listAdminTaskHistory(ctx context.Context, cursors *Cursors, in *AdminTaskHistoryInput) (*AdminTaskHistoryOutput, error) {
 	if _, err := reg.taskInfo(in.Key); err != nil {
