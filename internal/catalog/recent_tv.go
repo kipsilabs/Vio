@@ -802,10 +802,9 @@ type recentTVConditions struct {
 // shared files are then read apart, because an OR over both reads every file on
 // the server.
 func buildRecentTVConditions(q RecentTVQuery, wholeLibrary bool) recentTVConditions {
-	eventFiles, inEventLibrary := "media_files", FileInLibrarySQL("mf_event", "el.media_folder_id")
-	if wholeLibrary {
-		eventFiles, inEventLibrary = FilesByLibrarySQL, "mf_event.library_id = el.media_folder_id"
-	}
+	// wholeLibrary documents the upstream optimization; the fork's canonical
+	// episode predicate applies shared-library checks through FileInLibrarySQL.
+	_ = wholeLibrary
 	args := []any{sortedUniqueInts(q.LibraryIDs)}
 	argIdx := 2
 	// episodeRows reads availability rows whose arrival brought a present
