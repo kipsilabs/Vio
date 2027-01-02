@@ -289,9 +289,9 @@ func (c *liveCoordinator) control(ctx context.Context, owner *liveOwner, message
 	return counts, nil
 }
 
-type liveControlKey struct{} //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+type liveControlKey struct{}
 
-func (c *liveCoordinator) requireTVPeer(next http.Handler) http.Handler { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+func (c *liveCoordinator) requireTVPeer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c.origin == "" || r.Header.Get(livePeerHeader) == "" {
 			w.WriteHeader(http.StatusNotFound)
@@ -310,7 +310,7 @@ func (c *liveCoordinator) requireTVPeer(next http.Handler) http.Handler { //noli
 	})
 }
 
-func (c *liveCoordinator) serveControl(w http.ResponseWriter, r *http.Request) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
+func (c *liveCoordinator) serveControl(w http.ResponseWriter, r *http.Request) {
 	m, ok := r.Context().Value(liveControlKey{}).(liveControl)
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)

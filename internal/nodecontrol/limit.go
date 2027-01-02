@@ -144,18 +144,6 @@ func (l *nodeLimiter) allowN(nodeID, n int) bool {
 	return bucket.AllowN(l.now(), n)
 }
 
-// available is how many whole tokens nodeID's bucket holds now, taking none.
-func (l *nodeLimiter) available(nodeID int) int { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	l.mu.Lock()
-	bucket, ok := l.buckets[nodeID]
-	if !ok {
-		bucket = rate.NewLimiter(l.limit, l.burst)
-		l.buckets[nodeID] = bucket
-	}
-	l.mu.Unlock()
-	return max(int(bucket.TokensAt(l.now())), 0)
-}
-
 // LimitNode answers 429 to a node that spends its background budget on this
 // replica. It runs after RequireNode, which supplies the node's id; a request
 // without one is refused as RequireNode would.

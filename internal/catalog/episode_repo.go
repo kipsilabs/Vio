@@ -302,12 +302,6 @@ const episodeAvailabilityPredicate = `(EXISTS (
 		WHERE ea.canonical_episode_id = episodes.content_id
 	))`
 
-// episodeAvailabilityPredicateFor is episodeAvailabilityPredicate for a query
-// whose episodes table is aliased. The alias argument is package-owned.
-func episodeAvailabilityPredicateFor(episodesAlias string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return EpisodeAvailabilitySQL(episodesAlias + ".content_id")
-}
-
 // EpisodeAvailabilitySQL is the canonical availability rule for an episode
 // content-id expression: a direct episode_libraries link, or a present file
 // owned by one of the episode's alias rows. The expression is built from

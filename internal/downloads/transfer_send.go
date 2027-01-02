@@ -32,12 +32,6 @@ func WithoutTransferLimits(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unlimitedTransfersContextKey{}, true)
 }
 
-// directTransferKey is the key of the download ctx names the client of.
-func directTransferKey(ctx context.Context, userID, fileID int) TransferKey { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	client, _ := ctx.Value(transferClientContextKey{}).(transferClient)
-	return TransferKey{UserID: userID, ProfileID: client.profileID, ClientKey: client.key, MediaFileID: fileID}
-}
-
 // HoldTransfer is AdmitTransfer under the current settings.
 func (s *Service) HoldTransfer(ctx context.Context, key TransferKey) (TransferHold, error) {
 	if s.limiter == nil {
@@ -71,30 +65,6 @@ type TransferSlots interface {
 	Take(ctx context.Context) (TransferHold, error)
 	Renew(ctx context.Context, id string) (TransferHold, error)
 	Release(ctx context.Context, id string, end TransferEnd) error
-}
-
-type serviceSlots struct { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	service *Service
-	key     TransferKey
-}
-
-func (s serviceSlots) Take(ctx context.Context) (TransferHold, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return s.service.HoldTransfer(ctx, s.key)
-}
-
-func (s serviceSlots) Renew(ctx context.Context, id string) (TransferHold, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return s.service.ContinueTransfer(ctx, id)
-}
-
-func (s serviceSlots) Release(ctx context.Context, id string, end TransferEnd) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return s.service.ReleaseTransfer(ctx, id, end)
-}
-
-func (s *Service) sendHeld(ctx context.Context, w http.ResponseWriter, r *http.Request, key TransferKey, send func(http.ResponseWriter) error) error { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if ctx.Value(unlimitedTransfersContextKey{}) != nil {
-		return send(w)
-	}
-	return SendHeld(ctx, w, r, serviceSlots{s, key}, send)
 }
 
 // SendHeld runs send, which answers r with a file, while it holds a slot. It

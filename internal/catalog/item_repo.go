@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -18,8 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"net/url"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
@@ -234,10 +233,6 @@ const (
 // episodeLabelsColumn is the series' episode-label choice, shared by the item
 // and browse select lists.
 const episodeLabelsColumn = "episode_labels"
-
-// releaseDateTextColumn selects the release date as text, the form
-// models.MediaItem.ReleaseDate scans from.
-const releaseDateTextColumn = columnReleaseDate + "::text" //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
 
 // Served-path columns of the banner, thumb, clear art and disc slots, shared
 // by the item select lists in this package.
@@ -2662,18 +2657,6 @@ func buildEnsureAccessibleSQL(contentID string, filter AccessFilter) (string, []
 	argIdx := 2
 	conditions := append([]string{"mi.content_id = $1"}, itemAccessConditions(filter, &args, &argIdx)...)
 	return "SELECT 1 FROM media_items mi WHERE " + strings.Join(conditions, " AND ") + " LIMIT 1", args
-}
-
-// Read the row and authorize it in one statement, including for unrestricted viewers.
-func (r *ItemRepository) getAccessibleByID(ctx context.Context, contentID string, filter AccessFilter) (*models.MediaItem, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	items, err := r.GetByIDsWithAccess(ctx, []string{contentID}, filter)
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 {
-		return nil, ErrItemNotFound
-	}
-	return items[0], nil
 }
 
 // EnsureAccessibleIDs is the batch form of EnsureAccessible: it returns the set

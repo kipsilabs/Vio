@@ -1,10 +1,5 @@
 package nodecontrol
 
-import (
-	"github.com/Silo-Server/silo-server/internal/config"
-	"github.com/Silo-Server/silo-server/internal/nodepool"
-)
-
 // ProxyConfig is the part of a proxy's configuration document only a proxy
 // reads, beyond what the document's shared sections carry. The shared
 // sections give a proxy its
@@ -34,29 +29,4 @@ type ProxyConfig struct {
 type ProxyDownloadConfig struct {
 	ServerBandwidthBPS int64 `json:"server_bandwidth_bps"`
 	UserBandwidthBPS   int64 `json:"user_bandwidth_bps"`
-}
-
-// buildProxyConfig is the proxy section of a proxy's document.
-func buildProxyConfig(cfg *config.Config) *ProxyConfig { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return &ProxyConfig{
-		TrustedProxies: cfg.ClientIP.TrustedProxies,
-		Download: ProxyDownloadConfig{
-			ServerBandwidthBPS: cfg.Download.ServerBandwidthBPS,
-			UserBandwidthBPS:   cfg.Download.UserBandwidthBPS,
-		},
-	}
-}
-
-// applyTo writes the section's settings into cfg, where a proxy's code reads
-// them.
-func (p *ProxyConfig) applyTo(cfg *config.Config) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	cfg.ClientIP.TrustedProxies = p.TrustedProxies
-	cfg.Download.ServerBandwidthBPS = p.Download.ServerBandwidthBPS
-	cfg.Download.UserBandwidthBPS = p.Download.UserBandwidthBPS
-}
-
-// servesConfig reports whether a node of nodeType has a configuration
-// document: transcode nodes and proxies.
-func servesConfig(nodeType string) bool { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	return nodeType == nodepool.NodeTypeTranscode || nodeType == nodepool.NodeTypeProxy
 }

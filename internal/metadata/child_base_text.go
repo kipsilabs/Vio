@@ -190,35 +190,6 @@ func yieldBaseText(stored, provider childBaseText, storedLanguage, language stri
 	return language
 }
 
-// markOriginalText sets originalLanguage on the seasons and episodes that have
-// no text in requested or in the fallback language, only in the show's original
-// one. With the fallback off the original language is wanted, so none is set.
-func (s *MetadataService) markOriginalText(seasons []SeasonResult, episodes []EpisodeResult, requested string) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	fallback := s.FallbackLanguage()
-	if fallback == "" {
-		return
-	}
-	for i := range seasons {
-		if season := &seasons[i]; !seasonAnswered(*season, requested) && !seasonAnswered(*season, fallback) {
-			season.originalLanguage = originalTextLanguage(season.Title, season.TitleLanguage, season.OverviewLanguage, requested)
-		}
-	}
-	for i := range episodes {
-		if episode := &episodes[i]; !episodeAnswered(*episode, requested) && !episodeAnswered(*episode, fallback) {
-			episode.originalLanguage = originalTextLanguage(episode.Title, episode.TitleLanguage, episode.OverviewLanguage, requested)
-		}
-	}
-}
-
-// originalTextLanguage is the title's language, or the overview's when the
-// title is empty or only a stand-in, which providers don't mark.
-func originalTextLanguage(title, titleLanguage, overviewLanguage, requested string) string { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if isForeignText(title, titleLanguage, requested) {
-		return titleLanguage
-	}
-	return overviewLanguage
-}
-
 // keepSeasonText stores a season's text in language in its localization row,
 // for a base row that is changing language. It reports whether that worked.
 func (s *MetadataService) keepSeasonText(ctx context.Context, contentID, language, title, overview string) bool {

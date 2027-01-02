@@ -9,36 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// recordPlanOutcomeSQL folds one route event into its plan's row. Every merge
-// is order-free, so replicas may fold one session's events in any order:
-// flags OR, counts and numbers add, the failure class and device model keep
-// the least non-null value, and a route sets the row's route only when it has
-// none. A second, different route marks a conflict instead of replacing the
-// first. Every right-hand side reads the row as it was before the update.
-//
-//nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-const recordPlanOutcomeSQL = `
-INSERT INTO playback_plan_outcomes AS p (
-	session_id, plan_id, user_id, play_method, adaptation_reasons, device_model,
-	first_frame, failed, failure_classification,
-	summaries, unverified_summaries, played_ms, stall_count, stall_total_ms
-) VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''), $7, $8, NULLIF($9, ''), $10, $11, $12, $13, $14)
-ON CONFLICT (session_id, plan_id) DO UPDATE SET
-	play_method = COALESCE(p.play_method, EXCLUDED.play_method),
-	adaptation_reasons = CASE WHEN p.play_method IS NULL THEN EXCLUDED.adaptation_reasons ELSE p.adaptation_reasons END,
-	route_conflict = p.route_conflict OR (
-		p.play_method IS NOT NULL AND EXCLUDED.play_method IS NOT NULL
-		AND (p.play_method <> EXCLUDED.play_method OR p.adaptation_reasons IS DISTINCT FROM EXCLUDED.adaptation_reasons)),
-	device_model = LEAST(NULLIF(p.device_model, ''), NULLIF(EXCLUDED.device_model, '')),
-	first_frame = p.first_frame OR EXCLUDED.first_frame,
-	failed = p.failed OR EXCLUDED.failed,
-	failure_classification = LEAST(p.failure_classification, EXCLUDED.failure_classification),
-	summaries = p.summaries + EXCLUDED.summaries,
-	unverified_summaries = p.unverified_summaries + EXCLUDED.unverified_summaries,
-	played_ms = p.played_ms + EXCLUDED.played_ms,
-	stall_count = p.stall_count + EXCLUDED.stall_count,
-	stall_total_ms = p.stall_total_ms + EXCLUDED.stall_total_ms`
-
 const (
 	// outcomeRetentionDays is how long a refusal row, and a plan row whose
 	// session has no history row, are kept.

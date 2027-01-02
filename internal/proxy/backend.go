@@ -2,16 +2,11 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/downloads"
-	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
 	"github.com/Silo-Server/silo-server/internal/nodesessions"
 	"github.com/Silo-Server/silo-server/internal/playback"
@@ -250,37 +245,4 @@ func (s *Server) SetArtifactMissCallback(report func(ctx context.Context, downlo
 // download under those limits answers 503.
 func (s *Server) SetDownloadSlots(slots func(downloadToken string) downloads.TransferSlots) {
 	s.downloadSlots = slots
-}
-
-// errNoRelayAuthority refuses a relay on a server that was given no
-// authority for it.
-var errNoRelayAuthority = errors.New("this proxy has no relay authority") //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-
-// prepareRelay asks the relay authority for target's relay.
-func (s *Server) prepareRelay(ctx context.Context, target RelayTarget) (PreparedRelay, error) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	if s.relays == nil {
-		return PreparedRelay{}, errNoRelayAuthority
-	}
-	return s.relays.Prepare(ctx, target)
-}
-
-// writeRelayPrepareError answers a relay its authority would not prepare:
-// the status of a *RelayError, or 502 with unavailable as the message.
-func writeRelayPrepareError(w http.ResponseWriter, r *http.Request, err error, unavailable string) { //nolint:unused // upstream sync left this declaration unreferenced; retained for call-site port
-	status, retryAfter := http.StatusBadGateway, 0
-	if refusal, ok := errors.AsType[*RelayError](err); ok && refusal.Status >= http.StatusBadRequest && refusal.Status != http.StatusUnauthorized {
-		status, retryAfter = refusal.Status, refusal.RetryAfter
-	}
-	if r.Context().Err() == nil {
-		slog.WarnContext(r.Context(), "relay to a transcode node not prepared", "component", "proxy",
-			"status", status, "error", logredact.SanitizeText(err.Error()))
-	}
-	if status == http.StatusGone {
-		writeStreamDenied(w)
-		return
-	}
-	if retryAfter > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	}
-	http.Error(w, unavailable, status)
 }
