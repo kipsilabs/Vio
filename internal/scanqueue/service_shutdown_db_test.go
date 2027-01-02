@@ -738,17 +738,3 @@ func TestScanProgressIsStoredByTheClockDB(t *testing.T) {
 		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // polls the stored row; the write follows a real clock
 	}
 }
-
-func activeLibraryRun(t *testing.T, repo *Repository, folderID int) *models.ScanRun {
-	t.Helper()
-	runs, err := repo.ListActive(t.Context())
-	if err != nil {
-		t.Fatalf("list active runs: %v", err)
-	}
-	for _, run := range runs {
-		if run.MediaFolderID == folderID && run.Mode == ModeLibrary {
-			return run
-		}
-	}
-	return nil
-}
