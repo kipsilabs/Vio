@@ -752,6 +752,22 @@ func allowsEventForClaims(claims *auth.Claims, boundProfileID string, env evt.En
 			env.ProfileID == boundProfileID
 	}
 	switch env.Channel {
+	case evt.ChannelTVAdmin:
+		// Admin-only whatever the envelope says of itself.
+		if claims.Role != "admin" {
+			return false
+		}
+	case evt.ChannelTV:
+		// A cue is checked against one profile's lineup, so it needs a
+		// profile-bound connection. A cue about one profile's own TV state
+		// names that profile and reaches its connections only: not the
+		// account's other profiles, and not an administrator's.
+		if boundProfileID == "" {
+			return false
+		}
+		if (env.UserID != 0 || env.ProfileID != "") && (env.UserID <= 0 || env.UserID != claims.UserID || env.ProfileID != boundProfileID) {
+			return false
+		}
 	case evt.ChannelUserState:
 		// Personal state never inherits the administrator's account-wide reach.
 		if env.UserID <= 0 || env.UserID != claims.UserID || boundProfileID == "" || env.ProfileID != boundProfileID {
