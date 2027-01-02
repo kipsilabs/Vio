@@ -197,15 +197,18 @@ type AdminHandler struct {
 	RealtimeHub                  *notifications.Hub
 	AccessGroups                 AccessGroupValidator
 	BootstrapSensitiveConfigured map[string]bool
+	BootstrapSensitiveValues     map[string]string
 	// BootstrapEnvVars names, for each key the environment sets, the variable
-	// that supplied it (REDIS_URL, SILO_MEILISEARCH_URL, …).
-	BootstrapEnvVars         map[string]string
-	BootstrapSensitiveValues map[string]string
-	RedisBootstrapAvailable  bool
-	OnUserSessionsRevoked    func(ctx context.Context, userID int)
-	OnServerSettingUpdated   func(ctx context.Context, key, value string)
-	RestartStatus            *ServerRestartStatusTracker
-	CatalogSearchStatus      catalog.CatalogSearchStatusProvider
+	// that supplied it (REDIS_URL, SILO_MEILISEARCH_URL, …), and for the admin
+	// UI, which key in BootstrapSensitiveConfigured it sets. A key there
+	// without a BootstrapSensitiveValues entry is stored for the whole
+	// cluster: it is locked here, and the settings show its stored row.
+	BootstrapEnvVars        map[string]string
+	RedisBootstrapAvailable bool
+	OnUserSessionsRevoked   func(ctx context.Context, userID int)
+	OnServerSettingUpdated  func(ctx context.Context, key, value string)
+	RestartStatus           *ServerRestartStatusTracker
+	CatalogSearchStatus     catalog.CatalogSearchStatusProvider
 	// BeforeServerSettingCommit runs inside the settings transaction for each
 	// setting whose effective value changes. An error rolls the save back. tx
 	// is nil when the settings store has no transactional update.
@@ -2698,9 +2701,10 @@ func (h *AdminHandler) environmentRefusesSave(key, value string) bool {
 	return key != config.RedisDBSettingKey || strings.TrimSpace(value) != ""
 }
 
-// EnvironmentSetting is the value the process environment supplies for key;
-// set is false when it supplies none. A save of such a key is refused
-// (environmentRefusesSave), and a selective restore keeps it.
+// EnvironmentSetting reports whether the process environment sets key, and
+// the value it overrides the stored one with: empty when the setting is stored
+// for the whole cluster, so its row is in effect. A save of such a key is
+// refused (environmentRefusesSave), and a selective restore keeps it.
 func (h *AdminHandler) EnvironmentSetting(key string) (value string, set bool) {
 	if !h.BootstrapSensitiveConfigured[key] {
 		return "", false
