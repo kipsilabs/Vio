@@ -8,8 +8,10 @@ interfaces such as metadata, subtitles and watch tracking.
 
 ## What Silo is
 
-Silo serves read-only media libraries from a single node or a cluster. Design for large
-libraries, retries, partial streams and node loss. Movies and Series are the 1.0 focus. Keep
+Vio is Silo with Stremio-backed virtual-library and virtual-playback features baked in
+(especially the altmount NZB Stremio path), alongside traditional Silo libraries. Design for
+large libraries, retries, partial streams and node loss. Adopt upstream changes fork-shaped and
+never defer them. Movies and Series are the 1.0 focus. Keep
 audiobooks, ebooks and Audiobookshelf compatibility available as beta. Preserve their current
 scope through 1.0. See
 [scope](docs/architecture/v1-scope.md#library-scope-books-deferred).

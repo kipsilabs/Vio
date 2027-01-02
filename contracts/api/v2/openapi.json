@@ -69143,6 +69143,9 @@
           "audio_track_id": {
             "type": "string"
           },
+          "channel_id": {
+            "type": "string"
+          },
           "content_id": {
             "type": "string"
           },
@@ -69211,6 +69214,18 @@
         "properties": {
           "audio_track_id": {
             "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "channel_name": {
+            "type": "string"
+          },
+          "channel_number": {
+            "type": "string"
+          },
+          "channels": {
+            "type": "boolean"
           },
           "content_id": {
             "type": "string"
@@ -69326,6 +69341,7 @@
               "play",
               "pause",
               "seek",
+              "tune",
               "save_group",
               "delete_group"
             ],
@@ -69333,6 +69349,11 @@
           },
           "audio_track_id": {
             "maxLength": 256,
+            "type": "string"
+          },
+          "channel_id": {
+            "description": "The TV channel a launch plays, instead of content_id and file_id, or the one a tune changes to. Requires remote_channels_v1.",
+            "maxLength": 64,
             "type": "string"
           },
           "content_id": {
@@ -69400,6 +69421,14 @@
             "format": "double",
             "minimum": 0,
             "type": "number"
+          },
+          "reason": {
+            "description": "Why a start failed. The operation reports it. Only with failed. Requires remote_channels_v1.",
+            "enum": [
+              "stream_limit_reached",
+              "channel_unavailable"
+            ],
+            "type": "string"
           },
           "result": {
             "enum": [
@@ -69484,6 +69513,11 @@
         "properties": {
           "audio_track_id": {
             "maxLength": 256,
+            "type": "string"
+          },
+          "channel_id": {
+            "description": "The TV channel this device plays. session_id is then the viewing ID, and content_id, position, sampled_at_ms and the tracks are left out. Requires remote_channels_v1.",
+            "maxLength": 64,
             "type": "string"
           },
           "content_id": {

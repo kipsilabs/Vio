@@ -6,22 +6,27 @@ an upstream change that looks innocent can silently undo one of these. The
 merge procedure below plus `scripts/check-fork-invariants.sh` exist so both
 humans and AI agents catch that before it ships.
 
-## Product principle (2026-12-28)
+## Product principle (2026-12-28, reaffirmed 2027-01-02)
 
-Vio is **virtual-library-first through Stremio** (especially the altmount
-Stremio path); traditional Silo libraries are second. Both paths must keep
-working: every upstream change lands for virtual playback and traditional
-file playback alike, verified by the playback matrix gate on the branch
+Vio is **Silo with virtual-library and virtual-playback features baked in by
+Stremio** (especially the altmount NZB Stremio path); traditional Silo
+libraries must keep working alongside them. Because virtual sources and
+playback are core fork behavior rather than a bolt-on, upstream work never
+needs to be deferred for fork compatibility: every upstream change is ported
+into the fork's shape so virtual library, virtual playback and traditional
+libraries all stay working, verified by the playback matrix gate on the branch
 image before merge.
 
-There are no deferred upstream features. "Deferred" in older revisions of
-this document recorded merge-time shortcuts (subsystems dropped by the
-sync-restore, planner/session machinery not yet ported), not product
-decisions. Remaining gaps are tracked as named backlog items below with
-reasons and next steps; an upstream commit that cannot land in a sync is
-ported fork-shaped in the same sync or scheduled as its own tracked slice —
-never dropped silently, and never merged ancestry-only while claiming the
-behavior arrived.
+**No upstream feature may be deferred.** "Deferred" in older revisions of this
+document recorded merge-time shortcuts (subsystems dropped by the sync-restore,
+planner/session machinery not yet ported), not product decisions. Those
+entries are adoption backlog items with reasons and next steps: adopt them in
+fork shape in follow-up PRs. Every new sync adopts the upstream window in the
+same merge/PR or opens the named fork-shaped adoption PR immediately; an
+upstream commit is never dropped silently, never parked on a "sync-owned" or
+"contract" excuse, and never merged ancestry-only while claiming the behavior
+arrived. Contract/fixture/schema/locale updates move with the adoption, as
+done for the Admin Insights, Wrapped and #2065 contract ports.
 
 Upstream subsystems adopted wholesale in the 2026-12-28 sync include Live
 TV (`internal/livetv`, `internal/tv`, admin TV surfaces) and dialogue /
@@ -136,13 +141,12 @@ land as tracked slices with the same both-paths gate as a sync.
 
 
 
-Upstream work is no longer parked: everything upstream ships is adopted, either
-
+Upstream work is never parked: everything upstream ships is adopted, either
 wired into the fork's shape or synced into the fork's version of a file when the
-
-two conflict. Vio stays virtual-library-first and keeps working traditional
-
-libraries, so a port is only done when both paths work on the adopted code.
+two conflict. Vio is Silo with Stremio-backed virtual library and virtual
+playback baked in (especially altmount NZB Stremio), and keeps working
+traditional Silo libraries, so a port is only done when all three paths work on
+the adopted code.
 
 
 
@@ -531,3 +535,14 @@ deferrals). Git history preserves the earlier text.
 - Merged upstream `Silo-Server/silo-server` main `94e0a08149` into `edge` with a real merge commit, preserving fork playback/remote shapes and contracts.
 - Adopted #7565 in fork shape: remote-playback handoff credentials may read the profile's Live TV guide/channels and tune/watch/stop TV live sessions, with the `home_rows` capability check disabled for handoffs and middleware tests updated; kept fork OpenAPI/schema doc strings unchanged.
 - Deferred #7566 cross-device TV channel move/share/control and #7568 room-wide channel changes to a dedicated remote-playback E4/E8 port because they add new remote playback channel/tune protocol and sync-owned OpenAPI/fixtures/web schema. Kept fork files across those surfaces and recorded both named follow-ups.
+
+
+## 2027-01-02 deferred-window adoption: remote TV channels (#7566, #7568)
+
+- Adopted #7566 (move, share and control TV channels across devices) and #7568
+  (change the channel in every room at once) in fork shape: remote playback
+  channels protocol, `remote_channels_v1` capability, OpenAPI/fixtures/web
+  schema and DB contracts all updated with the fork's own contract files;
+  remote sync stays untimed while mutations are timed.
+- No upstream work is deferred from this window; the earlier #7566/#7568
+  deferral note is superseded by this adoption.

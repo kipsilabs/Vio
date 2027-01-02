@@ -2174,3 +2174,7 @@
 
 # Reporting a phase of a scan does not write it to the database at once.
 ./internal/scanqueue TestScanProgressIsStoredByTheClockDB
+
+./internal/playback/remote TestBusyChannelScreenTakesNoStreamFromTheInvitedDB
+./internal/playback/remote TestChannelMovesOnAOneStreamAccountDB
+./internal/playback/remote TestTuneStopsTheMovieOfAnEarlierAddDB

@@ -22,10 +22,16 @@ func (r *room) groupMembers(src *device) []string {
 
 func (r *room) detach(d *device, now int64) {
 	group, was := d.GroupID, r.wanted(d, now)
+	for _, op := range r.Operations {
+		if id, _ := op.source(); id == d.ID && op.State.Status == statusPending && op.Request.Action == actionTune && op.fansOut() {
+			op.Joined-- // The source no longer plays what the rooms come for.
+		}
+	}
 	r.release(d.ID, nil, now)
 	r.excuse(d.ID)
 	d.RemotePlayback = RemotePlayback{}
-	d.Duration, d.Unconfirmed = 0, false
+	d.Duration, d.Unconfirmed, d.Opening = 0, false, nil
+	d.show(nil)
 	d.GroupID = ""
 	d.Leader = false
 	if group == "" {
@@ -52,13 +58,13 @@ func (r *room) detach(d *device, now int64) {
 	}
 	r.preferTV(group, now)
 	// Screens still joining follow one that keeps playing the same title.
-	remaining = slices.DeleteFunc(remaining, func(m *device) bool { return m.ContentID != was.ContentID })
+	remaining = slices.DeleteFunc(remaining, func(m *device) bool { return !m.title().is(was.title()) })
 	if len(remaining) == 0 {
 		return
 	}
 	next := remaining[max(slices.IndexFunc(remaining, func(m *device) bool { return m.Leader }), 0)]
 	for _, op := range r.Operations {
-		if id, _ := op.source(); op.State.Status == statusPending && op.Request.Action == actionAdd && id == d.ID {
+		if id, _ := op.source(); op.State.Status == statusPending && (op.Request.Action == actionAdd || op.Request.Action == actionTune && op.fansOut()) && id == d.ID {
 			op.From = &origin{next.ID, next.SessionID}
 		}
 	}
@@ -79,7 +85,7 @@ func compareBool(a, b bool) int {
 }
 
 func inStep(a, b RemotePlayback) bool {
-	return a.ContentID == b.ContentID && a.Paused == b.Paused && math.Abs(a.Position-b.Position) < inStepSeconds
+	return a.title().is(b.title()) && a.Paused == b.Paused && math.Abs(a.Position-b.Position) < inStepSeconds
 }
 
 // preferTV gives the group a TV to follow. A phone can change its speed by
@@ -121,13 +127,13 @@ func (r *room) preferTV(group string, now int64) bool {
 // that frame and track it independently, without attaching the new title.
 func (r *room) join(op *operation, d *device, now int64) bool {
 	src := r.playing(op)
-	if src == nil || src.ContentID != d.ContentID || r.outstanding(src.ID) == commandYield {
+	if src == nil || !src.title().is(d.title()) || r.outstanding(src.ID) == commandYield {
 		op.State.Reason = reasonSourceChanged
 		return false
 	}
 	if src.GroupID == "" {
 		group := cmp.Or(op.Group, op.Request.ID)
-		if was := src.Was; was != nil && was.Until > now && was.ContentID == src.ContentID {
+		if was := src.Was; was != nil && was.Until > now && was.is(src.title()) {
 			// A screen of its last group may still return to it.
 			group = was.GroupID
 		}
@@ -148,7 +154,7 @@ func (r *room) passLead(op *operation, now int64) {
 	state.elapse(op.At, now)
 	missed := slices.IndexFunc(op.Missed, func(id string) bool {
 		d := r.Devices[id]
-		return d != nil && d.Leader && d.ContentID == state.ContentID && !transport(r.outstanding(id)) && !r.waits(id) && !inStep(r.commanded(d, now), state)
+		return d != nil && d.Leader && d.title().is(state.title()) && !transport(r.outstanding(id)) && !r.waits(id) && !inStep(r.commanded(d, now), state)
 	})
 	if missed < 0 {
 		return
