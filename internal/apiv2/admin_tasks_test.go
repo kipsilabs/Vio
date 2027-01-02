@@ -32,7 +32,7 @@ func (f *fakeAdminTasks) ListRelevantTasks(context.Context) []taskmanager.TaskIn
 	return f.ListTasks(false)
 }
 func (f *fakeAdminTasks) GetTaskInfo(key string) taskmanager.TaskInfo {
-	if key != "fixture" && key != "refresh_metadata" {
+	if key != "fixture" && key != "refresh_metadata" && key != "cleanup_operational_log" {
 		return taskmanager.TaskInfo{}
 	}
 	return taskmanager.TaskInfo{Key: key, Name: "Fixture task", Category: taskmanager.TaskCategorySystem, State: taskmanager.TaskStateIdle, Triggers: f.schedule.Triggers}
@@ -376,7 +376,7 @@ func TestAdminTaskGuardAndLocalAcknowledgment(t *testing.T) {
 	before := f.reads
 	stale := do(t, h, "PUT", base+"/triggers", `{"triggers":[]}`, with(bearer(adminToken), "If-Match", tag))
 	requireProblem(t, stale, TypePreconditionFailed)
-	if f.expected != 2 || f.writes != 1 || f.reads != before+1 || stale.Header().Get("ETag") == tag {
+	if f.expected != 2 || f.writes != 1 || f.reads != before+2 || stale.Header().Get("ETag") == "" {
 		t.Fatalf("guard re-read/retry: %+v", f)
 	}
 	f.mismatch = false
@@ -594,5 +594,34 @@ func TestTaskExecutionReadsMaxRuntimeFromSavedMessage(t *testing.T) {
 		if got["error_message"] != message || got["stop_reason"] != want[0] || got["max_runtime_ms"] != want[1] {
 			t.Errorf("want stop_reason %v and max_runtime_ms %v: %s", want[0], want[1], body)
 		}
+	}
+}
+
+// A cleanup task's generated schedule shows the interval setting from the last
+// server start, so a restart can change it without a new revision. An editor
+// opened before the restart must get 412 rather than save over the new one.
+func TestTaskScheduleTagCoversShownTriggers(t *testing.T) {
+	tasks := newFakeAdminTasks()
+	deps, _ := libraryDeps(t)
+	deps.AdminTasks = tasks
+	h := newTestHandler(t, deps)
+	path := Prefix + "/admin/tasks/cleanup_operational_log/triggers"
+	opened := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
+
+	tasks.schedule.Triggers = []taskmanager.TriggerConfig{{Type: taskmanager.TriggerTypeInterval, IntervalMs: 3_600_000}}
+	stale := do(t, h, http.MethodPut, path, `{"triggers":[]}`, with(bearer(adminToken), "If-Match", opened))
+	requireProblem(t, stale, TypePreconditionFailed)
+	current := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
+	if tasks.writes != 0 || stale.Header().Get("ETag") != current {
+		t.Fatalf("%d writes and ETag %s; want none and %s", tasks.writes, stale.Header().Get("ETag"), current)
+	}
+
+	// The tag a save returns must match the next read, which drops the fields
+	// the trigger type doesn't use.
+	saved := do(t, h, http.MethodPut, path, `{"triggers":[{"type":"daily","time_of_day":"03:30","day_of_week":2}]}`, with(bearer(adminToken), "If-Match", current))
+	tasks.schedule.Triggers = []taskmanager.TriggerConfig{{Type: taskmanager.TriggerTypeDaily, TimeOfDay: "03:30"}}
+	reread := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
+	if saved.Code != http.StatusOK || saved.Header().Get("ETag") != reread {
+		t.Fatalf("save answered %d with ETag %s; the next read has %s", saved.Code, saved.Header().Get("ETag"), reread)
 	}
 }

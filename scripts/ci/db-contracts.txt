@@ -2168,3 +2168,9 @@
 
 # Diagnostics report deletion returns the stored bundle location.
 ./internal/diagnostics TestDeleteByIDReturnsBlobLocationDB
+
+# An administrator's first save on an old cleanup schedule is dropped for the setting.
+./internal/taskmanager/repository TestFirstSaveOnOldScheduleIsKeptDB
+
+# Reporting a phase of a scan does not write it to the database at once.
+./internal/scanqueue TestScanProgressIsStoredByTheClockDB

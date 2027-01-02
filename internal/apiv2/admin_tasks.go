@@ -3,6 +3,8 @@ package apiv2
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -258,8 +260,21 @@ func (reg *Registry) cancelAdminTask(_ context.Context, in *AdminTaskInput) (*Ad
 	}
 	return &AdminTaskOutput{Body: taskOf(reg.deps.AdminTasks.GetTaskInfo(in.Key))}, nil
 }
-func taskScheduleTag(ctx context.Context, key string, revision int64) EntityTag {
-	return collectionEditorTag(ctx, "admin-task-schedule", key, revision)
+
+// taskScheduleTag names one schedule representation: its revision and the
+// triggers shown. Those can change without a revision, when an unsaved plugin
+// task's default changes or a cleanup task's interval setting applies at a
+// restart. An editor opened before that gets 412 rather than saving its stale
+// copy over the new schedule. The triggers are normalized because a save
+// returns fields its trigger type ignores, which the next read may not.
+func taskScheduleTag(ctx context.Context, key string, s taskmanager.Schedule) EntityTag {
+	triggers := make([]taskmanager.TriggerConfig, len(s.Triggers))
+	for i, trigger := range s.Triggers {
+		triggers[i] = trigger.Normalized()
+	}
+	encoded, _ := json.Marshal(triggers)
+	digest := sha256.Sum256(encoded)
+	return collectionEditorTag(ctx, "admin-task-schedule:"+hex.EncodeToString(digest[:12]), key, s.Revision)
 }
 func (reg *Registry) getAdminTaskSchedule(ctx context.Context, in *AdminTaskInput) (*AdminTaskScheduleOutput, error) {
 	if _, err := reg.taskInfo(in.Key); err != nil {
@@ -269,7 +284,7 @@ func (reg *Registry) getAdminTaskSchedule(ctx context.Context, in *AdminTaskInpu
 	if err != nil {
 		return nil, taskProblem(err)
 	}
-	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, s.Revision).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(s.Triggers)}}, nil
+	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, s).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(s.Triggers)}}, nil
 }
 func (reg *Registry) updateAdminTaskSchedule(ctx context.Context, in *AdminTaskScheduleInput) (*AdminTaskScheduleOutput, error) {
 	if _, err := reg.taskInfo(in.Key); err != nil {
@@ -279,7 +294,7 @@ func (reg *Registry) updateAdminTaskSchedule(ctx context.Context, in *AdminTaskS
 	if err != nil {
 		return nil, taskProblem(err)
 	}
-	tag := taskScheduleTag(ctx, in.Key, s.Revision)
+	tag := taskScheduleTag(ctx, in.Key, s)
 	if p := EvaluateGuardedPreconditions(in.IfMatch, in.IfNoneMatch, tag); p != nil {
 		return nil, p
 	}
@@ -319,13 +334,19 @@ func (reg *Registry) updateAdminTaskSchedule(ctx context.Context, in *AdminTaskS
 		configs = append(configs, taskmanager.TriggerConfig{Type: taskmanager.TriggerType(c.Type), IntervalMs: c.IntervalMs, TimeOfDay: c.TimeOfDay, DayOfWeek: c.DayOfWeek, MaxRuntimeMs: c.MaxRuntimeMs})
 	}
 	saved, err := reg.deps.AdminTasks.UpdateSchedule(ctx, in.Key, expected, configs)
-	if mismatch, ok := errors.AsType[*taskmanager.ScheduleConflict](err); ok {
-		return nil, StaleVersionProblem(taskScheduleTag(ctx, in.Key, mismatch.Actual))
+	if _, conflict := errors.AsType[*taskmanager.ScheduleConflict](err); conflict {
+		// The tag depends on the triggers. Without them it would match no
+		// later read, so send none.
+		current, readErr := reg.deps.AdminTasks.GetSchedule(ctx, in.Key)
+		if readErr != nil {
+			return nil, StaleVersionProblem(EntityTag{})
+		}
+		return nil, StaleVersionProblem(taskScheduleTag(ctx, in.Key, current))
 	}
 	if err != nil {
 		return nil, taskProblem(err)
 	}
-	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, saved.Revision).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(saved.Triggers)}}, nil
+	return &AdminTaskScheduleOutput{ETag: taskScheduleTag(ctx, in.Key, saved).String(), Body: AdminTaskSchedule{TaskKey: in.Key, Triggers: taskTriggersOf(saved.Triggers)}}, nil
 }
 func (reg *Registry) listAdminTaskHistory(ctx context.Context, cursors *Cursors, in *AdminTaskHistoryInput) (*AdminTaskHistoryOutput, error) {
 	if _, err := reg.taskInfo(in.Key); err != nil {
