@@ -46343,6 +46343,7 @@ export interface components {
     RemoteCommand: {
       action: string;
       audio_track_id?: string;
+      channel_id?: string;
       content_id?: string;
       /** Format: int64 */
       execute_at_ms?: number;
@@ -46365,6 +46366,10 @@ export interface components {
     };
     RemoteDevice: {
       audio_track_id?: string;
+      channel_id?: string;
+      channel_name?: string;
+      channel_number?: string;
+      channels?: boolean;
       content_id?: string;
       file_id?: string;
       group_id?: string;
@@ -46403,9 +46408,12 @@ export interface components {
         | "play"
         | "pause"
         | "seek"
+        | "tune"
         | "save_group"
         | "delete_group";
       audio_track_id?: string;
+      /** @description The TV channel a launch plays, instead of content_id and file_id, or the one a tune changes to. Requires remote_channels_v1. */
+      channel_id?: string;
       content_id?: string;
       file_id?: string;
       group_id?: string;
@@ -46425,6 +46433,11 @@ export interface components {
       command_id: string;
       /** Format: double */
       position?: number;
+      /**
+       * @description Why a start failed. The operation reports it. Only with failed. Requires remote_channels_v1.
+       * @enum {string}
+       */
+      reason?: "stream_limit_reached" | "channel_unavailable";
       /** @enum {string} */
       result: "ready" | "declined" | "failed" | "ended" | "started" | "applied";
       /**
@@ -46447,6 +46460,8 @@ export interface components {
     };
     RemoteSyncRequest: {
       audio_track_id?: string;
+      /** @description The TV channel this device plays. session_id is then the viewing ID, and content_id, position, sampled_at_ms and the tracks are left out. Requires remote_channels_v1. */
+      channel_id?: string;
       content_id?: string;
       features?: string[];
       name: string;

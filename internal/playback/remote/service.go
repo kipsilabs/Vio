@@ -221,6 +221,7 @@ func (s *Service) change(ctx context.Context, a Actor, register bool, mutate mut
 }
 
 func (r *room) expire(now int64) {
+	r.settleChannels(now)
 	// A screen that stays after all can lead again.
 	for _, op := range r.Operations {
 		if op.State.Status == statusPending && op.Stage == commandStop {
@@ -234,13 +235,18 @@ func (r *room) expire(now int64) {
 		if transport(op.Request.Action) {
 			r.expireControl(op, now)
 		}
-		if op.Request.Action == actionLaunch {
-			// Nobody else waits for this screen, so nothing is left to do once it is gone.
+		if op.awaitsTarget() {
+			// Nothing is left to do once this screen is gone. It may play a channel
+			// out of reach, so the source of that move stays off.
 			if d := r.Devices[op.Request.TargetIDs[0]]; d == nil || d.Until <= now {
 				r.Revision++
 				r.skip(op, op.Request.TargetIDs[0], reasonTimeout)
 				op.finish(reasonTimeout, now)
 			}
+		}
+		if src := r.Devices[op.Request.SourceID]; op.Request.Action == actionTune && op.Stage == commandTune && (src == nil || src.Until <= now) {
+			r.Revision++
+			r.endTune(op, reasonTimeout, now)
 		}
 		if !op.fansOut() {
 			continue
@@ -284,6 +290,7 @@ func (r *room) expire(now int64) {
 			}
 			continue
 		}
+		r.leaveTunes(d)
 		r.detach(d, now)
 		d.Until = 0
 		if !saved {
@@ -301,7 +308,7 @@ func (r *room) dropEnded(ctx context.Context, tx pgx.Tx, self string, now int64)
 	sessions := make(map[string]*device)
 	for id, d := range r.Devices {
 		// The reply to a yield or stop still needs the session.
-		if pending := r.outstanding(id); id != self && canonical(d.SessionID) && pending != commandYield && pending != commandStop {
+		if pending := r.outstanding(id); id != self && d.ChannelID == "" && canonical(d.SessionID) && pending != commandYield && pending != commandStop {
 			sessions[d.SessionID] = d
 		}
 	}
@@ -328,6 +335,15 @@ func (r *room) dropEnded(ctx context.Context, tx pgx.Tx, self string, now int64)
 // expireStops gives up on each screen by itself. One can have much longer to
 // answer than the others.
 func (r *room) expireStops(op *operation, now int64) {
+	if op.Request.Action == actionTune {
+		for _, id := range slices.Sorted(maps.Keys(op.Commands)) {
+			if cmd := op.Commands[id]; cmd.Action == commandStop && cmd.ExpiresAtMS <= now {
+				r.Revision++
+				r.dropRoom(op, id, reasonTimeout, now)
+			}
+		}
+		return
+	}
 	pending := len(op.Commands)
 	maps.DeleteFunc(op.Commands, func(_ string, cmd RemoteCommand) bool { return cmd.ExpiresAtMS <= now })
 	if len(op.Commands) == pending {
@@ -344,8 +360,8 @@ func (r *room) expireStops(op *operation, now int64) {
 // Playback must not end because a screen lost power or a reply was lost.
 func (r *room) recoverMoves(ctx context.Context, tx pgx.Tx, a Actor, now int64) error {
 	for _, op := range r.Operations {
-		if op.State.Status != statusPending || op.Request.Action != actionMove {
-			continue
+		if op.State.Status != statusPending || op.Request.Action != actionMove || op.Playback.ChannelID != "" {
+			continue // settleChannels recovers a channel.
 		}
 		var err error
 		switch op.Stage {
@@ -433,8 +449,11 @@ func playbackFor(ctx context.Context, tx pgx.Tx, a Actor, session, content strin
 }
 
 func (s *Service) Sync(ctx context.Context, a Actor, req SyncRequest) (Snapshot, error) {
-	if !validLabel(req.Name, 120) || !validPosition(&req.Position) || len(req.SubtitleTrackID) > 256 || len(req.AudioTrackID) > 256 || req.WaitMS < 0 || req.WaitMS > 15000 || req.Revision < 0 || req.SampledAtMS < 0 {
+	if !validLabel(req.Name, 120) || !validPosition(&req.Position) || len(req.SubtitleTrackID) > 256 || len(req.AudioTrackID) > 256 || req.WaitMS < 0 || req.WaitMS > 15000 || req.Revision < 0 || req.SampledAtMS < 0 || !req.validChannel() {
 		return Snapshot{}, ErrInvalid
+	}
+	if !visible(req.ChannelID, req.Channel) {
+		return Snapshot{}, ErrChannelNotFound
 	}
 	switch req.Platform {
 	case "tvos", "ios", "android_tv", "android", "roku":
@@ -456,6 +475,10 @@ func (s *Service) Sync(ctx context.Context, a Actor, req SyncRequest) (Snapshot,
 			r.Revision++
 		}
 		d.Direct = slices.Contains(req.Features, "direct_start")
+		if channels := slices.Contains(req.Features, featureChannels); d.Channels != channels {
+			d.Channels = channels
+			r.Revision++
+		}
 		return r.report(ctx, tx, a, d, req, now)
 	})
 	if err != nil || ch == nil || req.Revision != result.Revision || len(result.Commands) > 0 {
@@ -494,8 +517,20 @@ func (s *Service) wait(ctx context.Context, a Actor, ch <-chan struct{}, req Syn
 }
 
 func (r *room) report(ctx context.Context, tx pgx.Tx, a Actor, d *device, req SyncRequest, now int64) error {
+	d.see(sighting{req.SessionID, req.ChannelID, req.Revision}, r.pending(d.ID))
+	if req.Revision < d.Settled && req.SessionID != d.SessionID {
+		return nil // Overtaken. The next one says what the screen plays now.
+	}
+	if req.Revision < d.Settled && req.ChannelID != "" {
+		req.Paused = d.Paused
+	}
 	// Player disposal can reach Sync before its yield response. Keep the
 	// outgoing identity until the transaction that acknowledges the stop.
+	// A channel change that was replaced can still show its picture. What the
+	// screen ends up with is in its answer to the newer command.
+	if _, opened := d.opening(req.SessionID); opened {
+		return nil
+	}
 	for _, op := range r.Operations {
 		if cmd, ok := op.Commands[d.ID]; ok {
 			// It can also pause on its way out. The others would follow that.
@@ -503,6 +538,14 @@ func (r *room) report(ctx context.Context, tx pgx.Tx, a Actor, d *device, req Sy
 				return nil
 			}
 			if (cmd.Action == commandStart || cmd.Action == commandRestore) && req.SessionID != "" {
+				return nil
+			}
+			// An overtaken sync can name what the screen played before. The next one
+			// that knows of the command says whether its viewer chose that.
+			if (cmd.Action == commandStop || cmd.Action == commandTune) && cmd.ChannelID != "" && (d.Carried == 0 || req.Revision < d.Carried) {
+				return nil
+			}
+			if cmd.Action == commandTune && (req.SessionID == "" || req.SessionID == cmd.SessionID || req.SessionID == cmd.PlaybackAttemptID) {
 				return nil
 			}
 		}
@@ -514,9 +557,12 @@ func (r *room) report(ctx context.Context, tx pgx.Tx, a Actor, d *device, req Sy
 		}
 		return nil
 	}
-	p, _, err := playbackFor(ctx, tx, a, req.SessionID, req.ContentID)
-	if err != nil {
-		return err
+	p := RemotePlayback{SessionID: req.SessionID, ChannelID: req.ChannelID}
+	if req.ChannelID == "" {
+		var err error
+		if p, _, err = playbackFor(ctx, tx, a, req.SessionID, req.ContentID); err != nil {
+			return err
+		}
 	}
 	if req.ContentID != "" && p.ContentID != req.ContentID {
 		return ErrConflict
@@ -528,9 +574,10 @@ func (r *room) report(ctx context.Context, tx pgx.Tx, a Actor, d *device, req Sy
 	p.SubtitlesOff = req.SubtitlesOff
 	sample := sampled(req.SampledAtMS, now)
 	previous := d.at(sample)
-	replaced := previous.SessionID != p.SessionID
+	replaced := previous.SessionID != p.SessionID || previous.ChannelID != p.ChannelID
 	if replaced {
 		r.forget(d, p.SessionID, now)
+		r.leaveTunes(d)
 	}
 	if replaced || previous.FileID != p.FileID {
 		// A quality change can play another version of the same title under
@@ -538,12 +585,18 @@ func (r *room) report(ctx context.Context, tx pgx.Tx, a Actor, d *device, req Sy
 		if d.SessionID != "" && (replaced || previous.ContentID != p.ContentID) {
 			r.leave(d, now)
 		}
-		if d.Duration, err = duration(ctx, tx, p.FileID); err != nil {
-			return err
+		d.Duration = 0
+		if p.ChannelID == "" {
+			var err error
+			if d.Duration, err = duration(ctx, tx, p.FileID); err != nil {
+				return err
+			}
 		}
 	}
 	previous.Position = p.Position
-	if previous != p || d.strayed(p.Position, sample) {
+	named := d.RemoteDevice
+	d.show(req.Channel)
+	if previous != p || named != d.RemoteDevice || d.strayed(p.Position, sample) {
 		r.Revision++
 	}
 	d.RemotePlayback = p
@@ -563,6 +616,9 @@ func (r *room) report(ctx context.Context, tx pgx.Tx, a Actor, d *device, req Sy
 // strayed reports whether a new position is off from where the others believe
 // this screen to be. Reports that each move it by little add up, as in a load.
 func (d *device) strayed(position float64, at int64) bool {
+	if d.ChannelID != "" {
+		return false
+	}
 	told := RemotePlayback{Position: d.Told, Paused: d.Paused}
 	told.elapse(d.ToldMS, at)
 	return d.ToldMS == 0 || math.Abs(told.Position-position) >= strayTolerance
@@ -575,6 +631,9 @@ func duration(ctx context.Context, tx pgx.Tx, file string) (float64, error) {
 }
 
 func (s *Service) Operate(ctx context.Context, a Actor, req OperationRequest) (Snapshot, error) {
+	if !visible(req.ChannelID, req.Channel) {
+		return Snapshot{}, ErrChannelNotFound
+	}
 	var allowed allowance
 	if req.Action == actionMove || req.Action == actionAdd || req.Action == actionLaunch {
 		var err error
@@ -585,7 +644,7 @@ func (s *Service) Operate(ctx context.Context, a Actor, req OperationRequest) (S
 	}
 	return s.change(ctx, a, false, func(tx pgx.Tx, r *room, self string, now int64) error {
 		before := r.Revision
-		if req.Action == actionRemove || req.Action == actionStopAll {
+		if req.Action == actionRemove || req.Action == actionStopAll || req.Action == actionTune {
 			if err := r.findAdmitted(ctx, tx, a); err != nil {
 				return err
 			}
@@ -597,20 +656,23 @@ func (s *Service) Operate(ctx context.Context, a Actor, req OperationRequest) (S
 			return nil
 		}
 		if req.Action == actionLaunch {
-			if err := canLaunch(ctx, tx, req); err != nil {
-				return err
+			if req.ChannelID == "" {
+				if err := canLaunch(ctx, tx, req); err != nil {
+					return err
+				}
 			}
 			return r.checkCapacity(ctx, tx, a, allowed, now)
 		}
-		d := r.Devices[req.SourceID]
-		owner := a
-		owner.LoginID = d.Login
-		current, _, err := playbackFor(ctx, tx, owner, d.SessionID, d.ContentID)
-		if err != nil {
-			return err
-		}
-		if current.FileID != d.FileID || current.ContentID != d.ContentID {
-			return ErrConflict
+		if d := r.Devices[req.SourceID]; d.ChannelID == "" {
+			owner := a
+			owner.LoginID = d.Login
+			current, _, err := playbackFor(ctx, tx, owner, d.SessionID, d.ContentID)
+			if err != nil {
+				return err
+			}
+			if current.FileID != d.FileID || current.ContentID != d.ContentID {
+				return ErrConflict
+			}
 		}
 		if req.Action == actionMove || req.Action == actionAdd {
 			return r.checkCapacity(ctx, tx, a, allowed, now)
@@ -620,7 +682,7 @@ func (s *Service) Operate(ctx context.Context, a Actor, req OperationRequest) (S
 }
 
 func (s *Service) Respond(ctx context.Context, a Actor, req ResponseRequest) (Snapshot, error) {
-	if !canonical(req.CommandID) {
+	if !canonical(req.CommandID) || req.Reason != "" && req.Result != statusFailed {
 		return Snapshot{}, ErrInvalid
 	}
 	var allowed allowance
@@ -639,6 +701,9 @@ func (s *Service) Respond(ctx context.Context, a Actor, req ResponseRequest) (Sn
 			}
 			if req.Result == resultReady && cmd.Action == commandOffer {
 				return r.acceptOffer(ctx, tx, a, op, self, req, now, allowed)
+			}
+			if cmd.ChannelID != "" {
+				break // No attempt to check. The screen's word counts.
 			}
 			if (req.Result == statusFailed || req.Result == resultDeclined) && cmd.PlaybackAttemptID != "" {
 				if err := canAbandon(ctx, tx, a, cmd); err != nil {
@@ -720,18 +785,20 @@ func (r *room) rejectOffer(op *operation, self string, req ResponseRequest, now 
 func (r *room) acceptOffer(ctx context.Context, tx pgx.Tx, a Actor, op *operation, self string, req ResponseRequest, now int64, allowed allowance) error {
 	if op.Request.Action != actionLaunch {
 		source := r.playing(op)
-		if source == nil {
+		if source == nil || source.ChannelID != op.Playback.ChannelID {
 			return r.rejectOffer(op, self, req, now, reasonSourceChanged)
 		}
-		owner := a
-		owner.LoginID = source.Login
-		current, _, err := playbackFor(ctx, tx, owner, source.SessionID, source.ContentID)
-		// The start follows the source to another version, never to another title.
-		if errors.Is(err, ErrConflict) || err == nil && (current.FileID != source.FileID || current.ContentID != op.Playback.ContentID) {
-			return r.rejectOffer(op, self, req, now, reasonSourceChanged)
-		}
-		if err != nil {
-			return err
+		if source.ChannelID == "" {
+			owner := a
+			owner.LoginID = source.Login
+			current, _, err := playbackFor(ctx, tx, owner, source.SessionID, source.ContentID)
+			// The start follows the source to another version, never to another title.
+			if errors.Is(err, ErrConflict) || err == nil && (current.FileID != source.FileID || current.ContentID != op.Playback.ContentID) {
+				return r.rejectOffer(op, self, req, now, reasonSourceChanged)
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if fits, err := op.fits(ctx, tx, a.UserID, allowed, 1); err != nil {

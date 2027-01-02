@@ -389,6 +389,7 @@ func Register[I, O any](reg *Registry, op Operation, handler func(context.Contex
 	op.Metadata[metaConditional] = op.Conditional
 	op.Metadata[metaCreateOnly] = op.CreateOnly
 	op.Metadata[metaRetrySafety] = string(op.RetrySafety)
+	op.Metadata[metaUntimed] = op.Untimed
 	op.Metadata[metaBlankBodyAbsent] = op.BlankBodyIsAbsent
 	op.Metadata[metaBodyNoMediaType] = op.BodyMayLackMediaType
 	if op.Deprecation != nil {
