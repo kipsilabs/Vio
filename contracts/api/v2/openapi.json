@@ -55646,6 +55646,13 @@
             ],
             "type": "boolean"
           },
+          "create_with_enabled": {
+            "description": "This build accepts enabled and auto_translate_metadata in createLibrary; an older build rejects them",
+            "examples": [
+              true
+            ],
+            "type": "boolean"
+          },
           "episode_ordering": {
             "description": "This build supports the library episode_order_provider setting and the series episode order and custom season operations (getAdminEpisodeOrder, getAdminCustomSeasons)",
             "examples": [
@@ -55920,6 +55927,13 @@
       "LibraryCreate": {
         "additionalProperties": false,
         "properties": {
+          "auto_translate_metadata": {
+            "description": "Translate descriptions when providers lack the language; omitted means false",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
           "box_set_min_movies": {
             "description": "The fewest of a collection's movies that form a box set; default 2",
             "examples": [
@@ -55958,6 +55972,13 @@
             ],
             "type": "boolean"
           },
+          "enabled": {
+            "description": "Omitted means true. A library created with false is hidden from browsing and not scanned until it is enabled.",
+            "examples": [
+              true
+            ],
+            "type": "boolean"
+          },
           "intro_detection_enabled": {
             "examples": [
               false
@@ -55980,7 +56001,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "Root directories the library scans",
+            "description": "Root directories the library scans; each must be an absolute path",
             "examples": [
               [
                 "/media/movies"
@@ -56793,6 +56814,7 @@
             "type": "boolean"
           },
           "enabled": {
+            "description": "Turning a library on queues a scan",
             "examples": [
               true
             ],
@@ -56828,7 +56850,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "Replaces every root; a changed set queues a rescan",
+            "description": "Replaces every root. A changed set queues a scan, or is scanned once the library is enabled if it is off. A new path must be absolute; a relative path the library already has is accepted.",
             "examples": [
               [
                 "/media/movies"
@@ -253910,7 +253932,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Create a library, seed its sections and provider chain, and queue its first scan.",
+        "summary": "Create a library, seed its sections and provider chain, and queue its first scan. A library created with enabled false is not scanned until it is enabled.",
         "tags": [
           "libraries"
         ],
@@ -257057,7 +257079,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Update a library; omitted members are unchanged. A changed path set queues a rescan and a changed language a quick metadata refresh.",
+        "summary": "Update a library; omitted members are unchanged. Enabling a library or changing its path set queues a scan; while the library is off, a changed path set waits until it is enabled. A changed language queues a quick metadata refresh.",
         "tags": [
           "libraries"
         ],
