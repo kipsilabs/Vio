@@ -1014,6 +1014,7 @@ func wirePageTargets(f *selectiveFixture, failSync *bool, synced *[]string) {
 		return nil
 	}
 	targets.CheckSection = (&handlers.SectionHandler{}).CheckRestoredSection
+	targets.CheckCollection = collections.CheckRestoredCollection
 	f.svc.SetRestoreTargets(targets)
 }
 
@@ -1042,9 +1043,11 @@ func seedPages(t *testing.T, f *selectiveFixture) pagesSeed {
 		}
 		return created.ID
 	}
+	never := "0 0 31 2 *"
 	s.customized = fromTemplate("tmdb_popular_movies", func(in *catalog.CreateLibraryCollectionInput) {
 		in.Title, in.Featured, in.SortOrder, in.Visibility = "My popular "+s.suffix, !in.Featured, 7, "hidden"
 		in.LibraryIDs = []int{s.library, s.library2}
+		in.SyncSchedule = &never
 	})
 	s.plain = fromTemplate("tmdb_top_rated_movies", func(in *catalog.CreateLibraryCollectionInput) {
 		in.Description, in.LibraryIDs = "Backup description", []int{s.library, s.library2}
@@ -1061,7 +1064,7 @@ func seedPages(t *testing.T, f *selectiveFixture) pagesSeed {
 	}
 	dbExec(t, pool, `UPDATE library_collection_libraries SET group_id = $2 WHERE collection_id = $1 AND library_id = $3`, s.customized, group.ID, s.library)
 	managed, err := repo.Create(ctx, catalog.CreateLibraryCollectionInput{LibraryID: s.library, Slug: "managed-" + s.suffix, Title: "Managed " + s.suffix,
-		ManagementMode: managementSection, ManagementSource: "sections", ManagementKey: "managed-" + s.suffix})
+		ManagementMode: managementSection, ManagementSource: "sections", ManagementKey: "managed-" + s.suffix, SyncSchedule: &never})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1175,6 +1178,9 @@ func TestTemplateCollectionsAndHomeSectionsDB(t *testing.T) {
 		}
 	}
 	recreated := f.checkRestoredPages(t, s, report)
+	if n := countRows(t, f.pool, `SELECT count(*) FROM library_collections WHERE library_id = $1 AND sync_schedule = $2 AND next_sync_at IS NULL`, s.library, "0 0 31 2 *"); n != 2 {
+		t.Fatalf("%d collections came back paused on the schedule that never runs, want 2", n)
+	}
 	if n := countRows(t, f.pool, `SELECT count(*) FROM backup_restore_followups WHERE kind = 'collection_created' AND target_id::text = $1`, recreated); n != 1 {
 		t.Fatalf("a failed sync left %d follow-ups, want it kept", n)
 	}

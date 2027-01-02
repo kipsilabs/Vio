@@ -2314,3 +2314,4 @@
 ./internal/api/handlers TestTVAdminSwitchTriesAFailedBatchAChannelAtATimeDB
 ./internal/api/handlers TestTurningASourceOnHandsItsChannelsOnDB
 ./internal/api/handlers TestShowingTimeWithoutAListingDropsCachedLineupsDB
+./internal/catalog TestCollectionSyncPausesScheduleThatNeverRunsDB
