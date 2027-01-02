@@ -190,11 +190,14 @@ func TestQueueSamplerImagesReportsDueQueuedAgeDB(t *testing.T) {
 	if !afterDeferred.available {
 		t.Fatal("images queue query failed after seeding deferred rows")
 	}
-	if len(afterDeferred.states) != 2 {
+	if len(afterDeferred.states) != 3 {
 		t.Fatalf("unbounded images queue states: %+v", afterDeferred.states)
 	}
-	if got := afterDeferred.states[stateQueued]; got.count != before.states[stateQueued].count+1 {
-		t.Errorf("deferred queued count = %v, want %v", got.count, before.states[stateQueued].count+1)
+	if got := afterDeferred.states[stateDeferred]; got.count != before.states[stateDeferred].count+1 || got.oldest != nil {
+		t.Errorf("deferred state = %+v, want count=%v oldest=nil", got, before.states[stateDeferred].count+1)
+	}
+	if got := afterDeferred.states[stateQueued]; got.count != before.states[stateQueued].count {
+		t.Errorf("deferred queued count = %v, want %v", got.count, before.states[stateQueued].count)
 	}
 	if before.states[stateQueued].oldest == nil {
 		if got := afterDeferred.states[stateQueued].oldest; got != nil {
@@ -204,8 +207,11 @@ func TestQueueSamplerImagesReportsDueQueuedAgeDB(t *testing.T) {
 			t.Errorf("deferred-only queued oldest metric unexpectedly exported: %v", got)
 		}
 	}
-	if got, ok := findQueueGauge(t, registry, "silo_queue_items", workloadImages, stateQueued); !ok || got != before.states[stateQueued].count+1 {
-		t.Errorf("deferred queued depth metric = (%v, %v), want (%v, true)", got, ok, before.states[stateQueued].count+1)
+	if got, ok := findQueueGauge(t, registry, "silo_queue_items", workloadImages, stateDeferred); !ok || got != before.states[stateDeferred].count+1 {
+		t.Errorf("deferred depth metric = (%v, %v), want (%v, true)", got, ok, before.states[stateDeferred].count+1)
+	}
+	if got, ok := findQueueGauge(t, registry, "silo_queue_items", workloadImages, stateQueued); !ok || got != before.states[stateQueued].count {
+		t.Errorf("queued depth metric = (%v, %v), want (%v, true)", got, ok, before.states[stateQueued].count)
 	}
 	wantRunning := runningCreated
 	if prev := before.states[stateRunning].oldest; prev != nil && prev.Before(wantRunning) {
@@ -229,8 +235,8 @@ func TestQueueSamplerImagesReportsDueQueuedAgeDB(t *testing.T) {
 	if prev := before.states[stateQueued].oldest; prev != nil && prev.Before(wantDue) {
 		wantDue = *prev
 	}
-	if got := afterDue.states[stateQueued]; got.count != before.states[stateQueued].count+3 || got.oldest == nil || !got.oldest.Equal(wantDue) {
-		t.Errorf("due queued state = %+v, want count=%v oldest=%v", got, before.states[stateQueued].count+3, wantDue)
+	if got := afterDue.states[stateQueued]; got.count != before.states[stateQueued].count+2 || got.oldest == nil || !got.oldest.Equal(wantDue) {
+		t.Errorf("due queued state = %+v, want count=%v oldest=%v", got, before.states[stateQueued].count+2, wantDue)
 	}
 	if got, ok := findQueueGauge(t, registry, "silo_queue_oldest_requested_timestamp_seconds", workloadImages, stateQueued); !ok || got != float64(wantDue.Unix()) {
 		t.Errorf("due queued oldest metric = (%v, %v), want (%v, true)", got, ok, float64(wantDue.Unix()))
