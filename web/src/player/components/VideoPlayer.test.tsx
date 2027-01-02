@@ -170,6 +170,10 @@ vi.mock("../hooks/useSubtitleDelay", async () => {
   const { useState } = await import("react");
   return { useSubtitleDelay: () => useState(0) };
 });
+const publicServer = vi.hoisted(() => ({ url: null as string | null }));
+vi.mock("@/hooks/queries/serverConnections", () => ({
+  usePublicServerURL: () => ({ data: publicServer.url }),
+}));
 vi.mock("../hooks/useSubtitleAppearance", () => ({
   useSubtitleAppearance: () => ({
     settings: { position: "bottom", fontSize: "large" },
@@ -7370,6 +7374,37 @@ describe("VideoPlayer progressive remux after a long pause", () => {
       onConnectionLost,
     };
   }
+
+  it("keeps the controls while the host picks an invite address, and only then", async () => {
+    publicServer.url = "https://silo.example.com";
+    onTestFinished(() => void (publicServer.url = null));
+    const connection = roomConnection();
+    const { container } = renderPlayer({
+      watchTogetherRoomId: "room-1",
+      watchTogetherConnection: {
+        ...connection,
+        room: {
+          ...connection.room!,
+          self_can_manage_room: true,
+          invite_path: "/rooms/join?token=t",
+        },
+      },
+    });
+    const video = container.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.play(video);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.click(screen.getByRole("button", { name: "Copy invite link" }));
+
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(screen.getByRole("menuitem", { name: "silo.example.com" })).toBeInTheDocument();
+    expect(controls.current?.visible, "the controls with the addresses open").toBe(true);
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(controls.current?.visible, "the controls once they are closed").toBe(false);
+  });
 
   it("reopens the stream at the paused position when playback resumes", () => {
     const { video, onReanchorSeek, onPlaybackStateChange, onConnectionLost } = playThenPause();

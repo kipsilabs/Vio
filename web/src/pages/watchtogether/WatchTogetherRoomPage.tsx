@@ -10,11 +10,7 @@ import { useOptionalAuth } from "@/hooks/useAuth";
 import { useCatalogItemDetail } from "@/hooks/queries/catalogRead";
 import { englishText, useT, type Translate } from "@/i18n";
 import { episodeName } from "@/lib/episodeCardLabels";
-import {
-  copyWatchTogetherInvite,
-  endWatchTogetherRoom,
-  setWatchTogetherGuestControl,
-} from "@/lib/watchTogetherActions";
+import { endWatchTogetherRoom, setWatchTogetherGuestControl } from "@/lib/watchTogetherActions";
 import { isRoomStaged, type WatchTogetherSuggestion } from "@/lib/watchTogether";
 import { storage } from "@/utils/storage";
 import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
@@ -360,11 +356,6 @@ export default function WatchTogetherRoomPage() {
         onDelete={(id) => void handleDelete(id)}
       />
     ) : null;
-  const handleCopyInvite = useCallback(() => {
-    void copyWatchTogetherInvite(room?.invite_path, room?.code).then((copied) => {
-      if (!copied) toast.error(t("web.watchTogether.room.inviteNotReady"));
-    });
-  }, [room?.code, room?.invite_path, t]);
   const handleEnd = useCallback(async () => {
     setEnding(true);
     try {
@@ -425,7 +416,6 @@ export default function WatchTogetherRoomPage() {
         onLeave={() => navigate("/rooms")}
         onEnd={handleEnd}
         ending={ending}
-        onCopyInvite={room?.invite_path ? handleCopyInvite : undefined}
       />
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -480,7 +470,6 @@ export default function WatchTogetherRoomPage() {
                       onVoteToggle={(s) => void handleVoteToggle(s)}
                       onPromote={(id) => void actions.promote(id)}
                       onDelete={(id) => void handleDelete(id)}
-                      onCopyInvite={handleCopyInvite}
                       onSetPolicy={(policy) =>
                         void setWatchTogetherGuestControl(connection.updatePolicy, policy)
                       }
@@ -494,7 +483,6 @@ export default function WatchTogetherRoomPage() {
                         onStart={() => void actions.start()}
                         onChange={() => setShelfOpen(true)}
                         onSetReady={(ready) => actions.setReady(ready)}
-                        onCopyInvite={handleCopyInvite}
                         onSetPolicy={(policy) =>
                           void setWatchTogetherGuestControl(connection.updatePolicy, policy)
                         }

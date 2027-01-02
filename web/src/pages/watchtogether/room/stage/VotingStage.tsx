@@ -26,7 +26,6 @@ export function VotingStage({
   onVoteToggle,
   onPromote,
   onDelete,
-  onCopyInvite,
   onSetPolicy,
 }: {
   room: WatchTogetherRoomSnapshot;
@@ -39,7 +38,6 @@ export function VotingStage({
   onVoteToggle: (suggestion: WatchTogetherSuggestion) => void;
   onPromote: (id: string) => void;
   onDelete: (id: string) => void;
-  onCopyInvite: () => void;
   onSetPolicy: (policy: GuestControlPolicy) => void;
 }) {
   const t = useT();
@@ -122,7 +120,6 @@ export function VotingStage({
       <InviteBar
         room={room}
         isHost={isHost}
-        onCopyInvite={onCopyInvite}
         onSetPolicy={onSetPolicy}
       />
     </div>
