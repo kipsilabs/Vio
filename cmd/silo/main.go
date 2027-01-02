@@ -1297,6 +1297,8 @@ func main() {
 		switch event.Type {
 		case cache.EventScanComplete:
 			sections.InvalidateResolvedListCache()
+		case cache.EventMetadataUpdated:
+			sections.EvictResolvedLists()
 		case cache.EventCatalogItemChanged:
 			sections.EvictResolvedListItems(event.Payload)
 		}
