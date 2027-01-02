@@ -2165,3 +2165,6 @@
 ./internal/sections TestHomeRankingsCountCompletedPlaysPostgres
 ./internal/scanqueue TestScanResultStoragePreservesZeroOutcomeDB
 ./internal/scanqueue TestCreateOutlastsRepeatedlyEndingRunsDB
+
+# Diagnostics report deletion returns the stored bundle location.
+./internal/diagnostics TestDeleteByIDReturnsBlobLocationDB
