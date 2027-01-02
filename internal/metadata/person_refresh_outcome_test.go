@@ -230,11 +230,3 @@ type photoRefresh struct {
 	before, during *bool
 	queued         bool
 }
-
-func (s *PersonRefreshService) refreshPersonWithProviders(
-	ctx context.Context,
-	id int64,
-	providers []Provider,
-) (*models.Person, error) {
-	return s.refreshPerson(ctx, id, func(context.Context) ([]Provider, error) { return providers, nil }, time.Time{})
-}
