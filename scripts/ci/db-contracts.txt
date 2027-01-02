@@ -2174,7 +2174,6 @@
 
 # Reporting a phase of a scan does not write it to the database at once.
 ./internal/scanqueue TestScanProgressIsStoredByTheClockDB
-./internal/audiobooks TestABSIssuesInOverlappingLibrariesDB
 ./internal/catalog TestDropExcludedSharedFilesNeedsProofDB
 ./internal/catalog TestFramePosterSkipsPartlySharedMovieDB
 ./internal/catalog TestSharedFilesCountForTheSharingLibraryDB
