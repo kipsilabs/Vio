@@ -25,7 +25,7 @@ func (f *fakeCollectionSyncRepo) ListDueForSync(context.Context) ([]*models.Libr
 	return f.due, f.err
 }
 
-func (f *fakeCollectionSyncRepo) UpdateNextSyncAt(_ context.Context, id string, next *time.Time) error {
+func (f *fakeCollectionSyncRepo) UpdateNextSyncAt(_ context.Context, id, _ string, next *time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.advanced == nil {

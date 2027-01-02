@@ -117,9 +117,9 @@
       "middleware": [
         "httpstream.NoSniff",
         "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
         "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
-        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "apimw.RequestLogger(deps.NodeID)",
         "middleware.Recoverer",
         "apimw.Metrics",
@@ -134,9 +134,9 @@
       "middleware": [
         "httpstream.NoSniff",
         "apimw.RequestID",
+        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "clientip.Middleware(deps.ClientIPResolver) [when deps.ClientIPResolver != nil]",
         "adoptLiveHop(deps.liveCore) [when deps.liveCore != nil]",
-        "netaccess.Middleware(deps.NetworkAccess.Registry) [when deps.NetworkAccess != nil]",
         "apimw.RequestLogger(deps.NodeID)",
         "middleware.Recoverer",
         "apimw.Metrics",

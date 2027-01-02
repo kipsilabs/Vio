@@ -178,9 +178,9 @@ func TestTokenHandlers_ScopeLibrariesToAuthenticatedProfile(t *testing.T) {
 	want := []AudiobookLibrary{{ID: 72, Name: "Kids"}}
 
 	t.Run("login", func(t *testing.T) {
-		h, _, _ := profileScopedHandler(t)
+		h, _, cfg := profileScopedHandler(t)
 		rec := httptest.NewRecorder()
-		h.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/login", nil), Principal{UserID: "42", ProfileID: "kid", DisplayName: "Kid", LoginSessionID: "login-kid"})
+		h.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/login", nil), cfg.secret, Principal{UserID: "42", ProfileID: "kid", DisplayName: "Kid", LoginSessionID: "login-kid"})
 		assertResponseLibraries(t, rec, want)
 	})
 

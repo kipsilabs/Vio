@@ -577,6 +577,51 @@ func TestRestoreRechecksAccessSettingsUnderTheLockDB(t *testing.T) {
 	}
 }
 
+// TestRestoreComparesLockedSettingsWithTheStoredValueDB: a setting the
+// environment stores for the whole cluster is compared with its stored value,
+// which another server may have written, and one it overrides for this process
+// with the override. Neither is ever restored.
+func TestRestoreComparesLockedSettingsWithTheStoredValueDB(t *testing.T) {
+	f := newSelectiveFixture(t)
+	ctx := t.Context()
+	const stored, process = "signup.enabled", "scanner.workers"
+	setSetting(t, f.pool, f.settings, stored, "false")
+	setSetting(t, f.pool, f.settings, process, "2")
+	source, err := backupUnderLock(t, f.svc, KindManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.targets.EnvironmentValue = func(key string) (string, bool) {
+		return map[string]string{process: "7"}[key], key == stored || key == process
+	}
+	check := func(key, status, current string) {
+		t.Helper()
+		preview, err := f.svc.Preview(ctx, source.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, section := range preview.Sections {
+			for _, item := range section.Items {
+				for _, s := range item.Settings {
+					if s.Key == key {
+						if s.Status != status || s.CurrentValue != current {
+							t.Fatalf("%s = %+v, want %s with current value %q", key, s, status, current)
+						}
+						return
+					}
+				}
+			}
+		}
+		t.Fatalf("%s is not in the preview", key)
+	}
+	check(stored, ItemOnThisServer, "false")
+	check(process, SettingManagedByEnvironment, "7")
+	if err := f.settings.Set(ctx, stored, "true"); err != nil {
+		t.Fatal(err)
+	}
+	check(stored, SettingManagedByEnvironment, "true")
+}
+
 // TestRestoreNeverSendsLiveSecretsToARestoredAddressDB: restoring a mail
 // server address the backup has no password for clears the password here
 // and turns email off, rather than sending this server's password to the
@@ -969,6 +1014,7 @@ func wirePageTargets(f *selectiveFixture, failSync *bool, synced *[]string) {
 		return nil
 	}
 	targets.CheckSection = (&handlers.SectionHandler{}).CheckRestoredSection
+	targets.CheckCollection = collections.CheckRestoredCollection
 	f.svc.SetRestoreTargets(targets)
 }
 
@@ -997,6 +1043,7 @@ func seedPages(t *testing.T, f *selectiveFixture) pagesSeed {
 		}
 		return created.ID
 	}
+	never := "0 0 31 2 *"
 	s.customized = fromTemplate("tmdb_popular_movies", func(in *catalog.CreateLibraryCollectionInput) {
 		in.Title, in.Featured, in.SortOrder, in.Visibility = "My popular "+s.suffix, !in.Featured, 7, "hidden"
 		in.LibraryIDs = []int{s.library, s.library2}
@@ -1016,7 +1063,7 @@ func seedPages(t *testing.T, f *selectiveFixture) pagesSeed {
 	}
 	dbExec(t, pool, `UPDATE library_collection_libraries SET group_id = $2 WHERE collection_id = $1 AND library_id = $3`, s.customized, group.ID, s.library)
 	managed, err := repo.Create(ctx, catalog.CreateLibraryCollectionInput{LibraryID: s.library, Slug: "managed-" + s.suffix, Title: "Managed " + s.suffix,
-		ManagementMode: managementSection, ManagementSource: "sections", ManagementKey: "managed-" + s.suffix})
+		ManagementMode: managementSection, ManagementSource: "sections", ManagementKey: "managed-" + s.suffix, SyncSchedule: &never})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1130,6 +1177,9 @@ func TestTemplateCollectionsAndHomeSectionsDB(t *testing.T) {
 		}
 	}
 	recreated := f.checkRestoredPages(t, s, report)
+	if n := countRows(t, f.pool, `SELECT count(*) FROM library_collections WHERE library_id = $1 AND sync_schedule = $2 AND next_sync_at IS NULL`, s.library, "0 0 31 2 *"); n != 1 {
+		t.Fatalf("%d collections came back paused on the schedule that never runs, want 1", n)
+	}
 	if n := countRows(t, f.pool, `SELECT count(*) FROM backup_restore_followups WHERE kind = 'collection_created' AND target_id::text = $1`, recreated); n != 1 {
 		t.Fatalf("a failed sync left %d follow-ups, want it kept", n)
 	}

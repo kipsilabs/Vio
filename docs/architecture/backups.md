@@ -925,9 +925,10 @@ meets the editor's own checks, run through restore targets so they are the
 editor's code: the library create command's (`CheckRestoredLibrary`), the
 admin collection create command's (`CheckRestoredCollection`), and the
 section editor's (`CheckRestoredSection`). One the editor would refuse is not
-offered, with its message. No entry may encode to more than the v2 API's
-request body cap (1 MiB; a collection's item list is not counted), as no
-editor request could write more for one.
+offered, with its message, except a collection whose sync schedule never runs:
+it keeps the schedule with no next sync. No entry may encode to more than the
+v2 API's request body cap (1 MiB; a collection's item list is not counted), as
+no editor request could write more for one.
 
 Any of those failures refuses the whole set. An entry whose own values no
 restore could write is left out instead, and the rest stays readable
@@ -1016,9 +1017,10 @@ grouped by the admin page that edits each key: a key or prefix with its class.
   one gets the environment's value back at the next start anyway; a
   process one (`scanner.workers`, `matcher.workers`) is never stored, so
   the row stays as other API servers read it. The preview compares the
-  backup with the environment's value (`RestoreTargets.EnvironmentValue`),
-  marks a difference `managed_by_environment`, and restores the rest of the
-  page. An outside-service connection the environment sets any setting of
+  backup with the stored value, or with the environment's value for a process
+  setting (`RestoreTargets.EnvironmentValue`), marks a difference
+  `managed_by_environment`, and restores the rest of the page. An
+  outside-service connection the environment sets any setting of
   (`outboundBundles`, the units the full restore carries) keeps every
   setting of it as it is (`keepEnvironmentBundles`), so a restore never
   pairs the environment's SMTP transport, address, or password with the

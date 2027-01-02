@@ -73,19 +73,19 @@ func (f *fakeServerSettingsStore) UpdateAtomic(
 
 func TestAdminGetEffectiveSettingsReturnsRuntimeDefaultsAndRedactsSecrets(t *testing.T) {
 	settings := &fakeServerSettingsStore{values: map[string]string{
-		"server.log_level":         "debug",
-		"tmdb.api_key":             "never-return-this",
-		"clientip.trusted_proxies": "10.0.0.0/8",
+		"server.log_level": "debug",
+		"tmdb.api_key":     "never-return-this",
+		"scanner.workers":  "2",
 	}}
 	handler := &AdminHandler{
 		SettingsRepo: settings,
 		BootstrapSensitiveConfigured: map[string]bool{
-			"clientip.trusted_proxies": true,
-			"redis.url":                true,
+			"scanner.workers": true,
+			"redis.url":       true,
 		},
 		BootstrapSensitiveValues: map[string]string{
-			"clientip.trusted_proxies": "192.0.2.0/24, 2001:db8::/32",
-			"redis.url":                "redis://private.example.invalid:6379",
+			"scanner.workers": "7",
+			"redis.url":       "redis://private.example.invalid:6379",
 		},
 	}
 	rec := httptest.NewRecorder()
@@ -111,8 +111,8 @@ func TestAdminGetEffectiveSettingsReturnsRuntimeDefaultsAndRedactsSecrets(t *tes
 	if _, leaked := values["tmdb.api_key"]; leaked {
 		t.Fatal("effective settings response leaked tmdb.api_key")
 	}
-	if got := values["clientip.trusted_proxies"]; got != "192.0.2.0/24, 2001:db8::/32" {
-		t.Fatalf("clientip.trusted_proxies = %q, want active environment value", got)
+	if got := values["scanner.workers"]; got != "7" {
+		t.Fatalf("scanner.workers = %q, want active environment value", got)
 	}
 	if _, leaked := values["redis.url"]; leaked {
 		t.Fatal("effective settings response leaked environment-managed redis.url")

@@ -9566,7 +9566,7 @@ export interface paths {
     };
     /**
      * Start an OAuth sign-in for a native app in the system browser.
-     * @description The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=<reason> instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead.
+     * @description The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy or a network access provider the server validated names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=<reason> instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead.
      */
     get: operations["startNativeOAuthLogin"];
     put?: never;
@@ -12533,7 +12533,7 @@ export interface paths {
     /** List every library in sort order, with its presigned poster URL. */
     get: operations["listLibraries"];
     put?: never;
-    /** Create a library, seed its sections and provider chain, and queue its first scan. */
+    /** Create a library, seed its sections and provider chain, and queue its first scan. A library created with enabled false is not scanned until it is enabled. */
     post: operations["createLibrary"];
     delete?: never;
     options?: never;
@@ -12555,7 +12555,7 @@ export interface paths {
     delete: operations["deleteLibrary"];
     options?: never;
     head?: never;
-    /** Update a library; omitted members are unchanged. A changed path set queues a rescan and a changed language a quick metadata refresh. */
+    /** Update a library; omitted members are unchanged. Enabling a library or changing its path set queues a scan; while the library is off, a changed path set waits until it is enabled. A changed language queues a quick metadata refresh. */
     patch: operations["updateLibrary"];
     trace?: never;
   };
@@ -40532,6 +40532,11 @@ export interface components {
        */
       box_sets: boolean;
       /**
+       * @description This build accepts enabled and auto_translate_metadata in createLibrary; an older build rejects them
+       * @example true
+       */
+      create_with_enabled?: boolean;
+      /**
        * @description This build supports the library episode_order_provider setting and the series episode order and custom season operations (getAdminEpisodeOrder, getAdminCustomSeasons)
        * @example true
        */
@@ -40652,6 +40657,11 @@ export interface components {
     };
     LibraryCreate: {
       /**
+       * @description Translate descriptions when providers lack the language; omitted means false
+       * @example false
+       */
+      auto_translate_metadata?: boolean;
+      /**
        * Format: int64
        * @description The fewest of a collection's movies that form a box set; default 2
        * @example 2
@@ -40677,6 +40687,11 @@ export interface components {
        * @example false
        */
       dialogue_processing_enabled?: boolean;
+      /**
+       * @description Omitted means true. A library created with false is hidden from browsing and not scanned until it is enabled.
+       * @example true
+       */
+      enabled?: boolean;
       /** @example false */
       intro_detection_enabled?: boolean;
       /**
@@ -40687,7 +40702,7 @@ export interface components {
       /** @example Movies */
       name: string;
       /**
-       * @description Root directories the library scans
+       * @description Root directories the library scans; each must be an absolute path
        * @example [
        *       "/media/movies"
        *     ]
@@ -41057,7 +41072,10 @@ export interface components {
        * @example false
        */
       dialogue_processing_enabled?: boolean;
-      /** @example true */
+      /**
+       * @description Turning a library on queues a scan
+       * @example true
+       */
       enabled?: boolean;
       /**
        * @description tvdb, tmdb, or empty for the library's provider order; a change queues a full metadata refresh that renumbers the library's shows
@@ -41074,7 +41092,7 @@ export interface components {
       /** @example Movies */
       name?: string;
       /**
-       * @description Replaces every root; a changed set queues a rescan
+       * @description Replaces every root. A changed set queues a scan, or is scanned once the library is enabled if it is off. A new path must be absolute; a relative path the library already has is accepted.
        * @example [
        *       "/media/movies"
        *     ]
@@ -48629,7 +48647,7 @@ export interface components {
       /** @description Stable links to the contract and to capability documents */
       links: components["schemas"]["SystemInfoLinks"];
       /**
-       * @description The origin this request reached, scheme://host[:port]: scheme and host in lower case, the scheme's default port omitted, IPv6 hosts in brackets, no path or trailing slash. It is the transport scheme and Host header, replaced by X-Forwarded-Proto and X-Forwarded-Host only when the request came from a configured trusted proxy, derived the same way as the OAuth iss. A client compares it with its configured server origin before sending credentials, to detect a redirect or a proxy that delivered the request elsewhere. Always present on servers that serve it; absent on older servers.
+       * @description The origin this request reached, scheme://host[:port]: scheme and host in lower case, the scheme's default port omitted, IPv6 hosts in brackets, no path or trailing slash. It is the transport scheme and Host header. X-Forwarded-Proto replaces the scheme only when the request came from a configured trusted proxy or through a network access provider the server validated; X-Forwarded-Host replaces the host only when it came from a configured trusted proxy. It is derived the same way as the OAuth iss. A client compares it with its configured server origin before sending credentials, to detect a redirect or a proxy that delivered the request elsewhere. Always present on servers that serve it; absent on older servers.
        * @example https://silo.example.com
        */
       request_origin?: string;

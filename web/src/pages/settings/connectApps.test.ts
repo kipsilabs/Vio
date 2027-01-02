@@ -5,12 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { AccountIdentity } from "@/hooks/queries/account";
 import type { AuthProviderOption } from "@/hooks/useAuth";
 
-import {
-  buildJellyfinUsername,
-  isLoopbackURL,
-  jellyfinUsernameIssue,
-  resolveSiloSignIn,
-} from "./connectApps";
+import { isLoopbackURL } from "@/lib/loopbackUrl";
+import { buildJellyfinUsername, jellyfinUsernameIssue, resolveSiloSignIn } from "./connectApps";
 
 describe("buildJellyfinUsername", () => {
   it("joins the account and profile with the separator the resolver expects", () => {

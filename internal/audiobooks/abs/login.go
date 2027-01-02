@@ -86,6 +86,15 @@ func (h *Handler) handleStandaloneLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Read before the credential check, which opens a login session: a sign-in
+	// that can't be signed must not leave one listed.
+	secret, err := h.deps.Config.JWTSecret(r.Context())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "abs login: signing key unavailable", "component", "audiobooks", "err", err)
+		http.Error(w, "jwt secret unavailable", http.StatusInternalServerError)
+		return
+	}
+
 	principal, err := h.deps.CredValidator.Validate(r.Context(), body.Username, body.Password)
 	if err != nil {
 		if throttled, ok := errors.AsType[*auth.SignInThrottledError](err); ok {
@@ -135,12 +144,12 @@ func (h *Handler) handleStandaloneLogin(w http.ResponseWriter, r *http.Request) 
 
 	slog.DebugContext(r.Context(), "abs standalone login: validator OK", "component", "audiobooks",
 		"username", body.Username, "user_id", principal.UserID, "profile_id", principal.ProfileID)
-	h.completeLogin(w, r, principal)
+	h.completeLogin(w, r, secret, principal)
 }
 
-// completeLogin mints ABS access + refresh JWTs for the validated user and
-// writes the login response.
-func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, principal Principal) {
+// completeLogin mints ABS access + refresh JWTs for the validated user, signed
+// with secret, and writes the login response.
+func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, secret []byte, principal Principal) {
 	userID, profileID, displayName := principal.UserID, principal.ProfileID, principal.DisplayName
 	var pinRevision *int64
 	if profileID != "" {
@@ -152,12 +161,6 @@ func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, principa
 	}
 	if h.deps.TokenStore == nil {
 		http.Error(w, "token store not available", http.StatusServiceUnavailable)
-		return
-	}
-
-	secret, err := h.deps.Config.JWTSecret(r.Context())
-	if err != nil {
-		http.Error(w, "jwt secret unavailable", http.StatusInternalServerError)
 		return
 	}
 
@@ -532,8 +535,9 @@ func setRefreshCookie(w http.ResponseWriter, r *http.Request, refresh string, tt
 
 // refreshCookieSecure reports whether the client reached the server over
 // HTTPS. A TLS-terminating proxy leaves r.TLS nil, so the scheme comes from
-// clientip.RequestScheme: X-Forwarded-Proto counts only from a trusted proxy,
-// and without clientip.Middleware only the connection's own TLS state does.
+// clientip.RequestScheme: X-Forwarded-Proto counts only from a trusted proxy
+// or a network access provider, and without clientip.Middleware only the
+// connection's own TLS state does.
 // Ambiguous proxy metadata (an empty scheme) falls back to the connection's
 // TLS state, so a TLS connection always gets a Secure cookie.
 // Login and logout share it so the deleting Set-Cookie carries the same Secure

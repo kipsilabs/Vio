@@ -28,11 +28,11 @@ import { useAuthProviders } from "@/hooks/queries/authProviders";
 import { useCompatConnectInfo } from "@/hooks/queries/compat";
 import { useProfiles } from "@/hooks/queries/profiles";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { isLoopbackURL } from "@/lib/loopbackUrl";
 import { cn } from "@/lib/utils";
 import {
   buildJellyfinPasswordHint,
   buildJellyfinUsername,
-  isLoopbackURL,
   jellyfinUsernameIssue,
   resolveSiloSignIn,
 } from "./connectApps";

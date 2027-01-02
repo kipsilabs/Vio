@@ -55,7 +55,6 @@ export function LobbyStagedStage({
   onStart,
   onChange,
   onSetReady,
-  onCopyInvite,
   onSetPolicy,
 }: {
   room: WatchTogetherRoomSnapshot;
@@ -64,7 +63,6 @@ export function LobbyStagedStage({
   onStart: () => void;
   onChange: () => void;
   onSetReady: (ready: boolean) => void;
-  onCopyInvite: () => void;
   onSetPolicy: (policy: GuestControlPolicy) => void;
 }) {
   const t = useT();
@@ -133,12 +131,7 @@ export function LobbyStagedStage({
         )}
       </StagedHero>
       <ReadyCheckRow room={room} />
-      <InviteBar
-        room={room}
-        isHost={isHost}
-        onCopyInvite={onCopyInvite}
-        onSetPolicy={onSetPolicy}
-      />
+      <InviteBar room={room} isHost={isHost} onSetPolicy={onSetPolicy} />
     </div>
   );
 }

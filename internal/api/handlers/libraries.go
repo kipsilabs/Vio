@@ -254,6 +254,10 @@ type createLibraryRequest struct {
 	BoxSetsEnabled  bool  `json:"-"`
 	BoxSetMinMovies int   `json:"-"`
 	BoxSetsInSearch *bool `json:"-"`
+	// Enabled and AutoTranslateMetadata are set only by the v2 createLibrary
+	// operation. Enabled nil means on.
+	Enabled               *bool `json:"-"`
+	AutoTranslateMetadata bool  `json:"-"`
 }
 
 // updateLibraryRequest represents the JSON body for PUT /libraries/{id}.
