@@ -626,6 +626,7 @@ type PersonCredit struct {
 type FileVersion struct {
 	providerOrder *int
 	FileID        int       `json:"file_id"`
+	LibraryID     int       `json:"library_id,omitempty"`
 	FileName      string    `json:"file_name,omitempty"`
 	FilePath      string    `json:"file_path,omitempty"`
 	Resolution    string    `json:"resolution"`
@@ -2439,7 +2440,7 @@ func (s *DetailService) episodeSubtitleDefaults(ctx context.Context, seriesCtx *
 	if seriesID != seriesCtx.series.ContentID {
 		return s.effectiveSubtitleDefaults(ctx, filter, seriesID, files)
 	}
-	libraryID := preferredPlayableLibraryID(files, filter.SelectedFileID)
+	libraryID := preferredPlayableLibraryID(files, filter)
 	if defaults, ok := seriesCtx.subtitleDefaults[libraryID]; ok {
 		return defaults
 	}
@@ -4525,7 +4526,7 @@ var subtitleSettingKeys = []string{
 // the series (or movie) the preference rows are stored under.
 func subtitleSettingsContext(filter AccessFilter, seriesID string, files []*models.MediaFile) settingsresolve.Context {
 	rc := settingsresolve.Context{ProfileID: filter.ProfileID, DeviceID: filter.DeviceID}
-	if libraryID := preferredPlayableLibraryID(files, filter.SelectedFileID); libraryID > 0 {
+	if libraryID := preferredPlayableLibraryID(files, filter); libraryID > 0 {
 		rc.LibraryIDs = []int{libraryID}
 	}
 	if seriesID != "" {
@@ -4664,6 +4665,7 @@ type audioPrefResolver struct {
 	svc       *DetailService
 	store     userstore.UserStore
 	valid     bool
+	filter    AccessFilter
 	profileID string
 	deviceID  string
 	contentID string
@@ -4696,6 +4698,7 @@ func (r *audioPrefResolver) profileLanguage(ctx context.Context) string {
 func (s *DetailService) newAudioPrefResolver(ctx context.Context, filter AccessFilter, audioPreferenceContentID string) *audioPrefResolver {
 	r := &audioPrefResolver{
 		svc:          s,
+		filter:       filter,
 		profileID:    filter.ProfileID,
 		deviceID:     filter.DeviceID,
 		contentID:    audioPreferenceContentID,
@@ -4828,7 +4831,7 @@ func (s *DetailService) effectiveAudioSelectionWith(
 	}
 
 	seriesPref := r.audioPreference(ctx)
-	preferredLang := r.audioLanguage(ctx, file.MediaFolderID)
+	preferredLang := r.audioLanguage(ctx, ViewerFileLibrary(file, r.filter))
 
 	originalLanguage := ""
 	resolveOriginalLanguage := func() string {
@@ -5322,11 +5325,11 @@ func intPtr(value int) *int {
 	return &value
 }
 
-func preferredPlayableLibraryID(files []*models.MediaFile, selectedFileID int) int {
-	if selectedFileID > 0 {
+func preferredPlayableLibraryID(files []*models.MediaFile, filter AccessFilter) int {
+	if filter.SelectedFileID > 0 {
 		for _, file := range files {
-			if file != nil && file.ID == selectedFileID {
-				return file.MediaFolderID
+			if file != nil && file.ID == filter.SelectedFileID {
+				return ViewerFileLibrary(file, filter)
 			}
 		}
 	}
@@ -5335,7 +5338,7 @@ func preferredPlayableLibraryID(files []*models.MediaFile, selectedFileID int) i
 	if best == nil {
 		return 0
 	}
-	return best.MediaFolderID
+	return ViewerFileLibrary(best, filter)
 }
 
 func bestPlayableFile(files []*models.MediaFile) *models.MediaFile {
@@ -5563,6 +5566,7 @@ func (s *DetailService) buildPlaybackInfoWith(
 		fileName := fspath.Display(filepath.Base(f.FilePath))
 		versions = append(versions, FileVersion{
 			FileID:                   f.ID,
+			LibraryID:                ViewerFileLibrary(f, filter),
 			FileName:                 fileName,
 			FilePath:                 f.FilePath,
 			Resolution:               f.Resolution,

@@ -2938,7 +2938,7 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 	serverAudio := false
 	if req.AudioTrackID == "" && req.AudioTrackIndex == nil {
 		var saved bool
-		audioIndex, saved, err = h.preferredAudioTrackIndexV3(r.Context(), userID, profileID, deviceID, requestedFile)
+		audioIndex, saved, err = h.preferredAudioTrackIndexV3(r.Context(), userID, profileID, deviceID, requestedFile, catalog.ViewerFileLibrary(requestedFile, requestAccessFilter(r)))
 		if err != nil {
 			return playback.DecisionResponseV3{}, playbackOperationError(http.StatusInternalServerError, "internal_error", "Failed to load the saved audio preference")
 		}
@@ -7293,7 +7293,7 @@ func intentForCommittedStartV3(ctx context.Context, h *PlaybackHandler, userID i
 //
 // The client sends a track identity only when the viewer picked one. Defaulting
 // to ordinal zero instead would silently play the first track on the reel.
-func (h *PlaybackHandler) preferredAudioTrackIndexV3(ctx context.Context, userID int, profileID, deviceID string, file *models.MediaFile) (index int, saved bool, err error) {
+func (h *PlaybackHandler) preferredAudioTrackIndexV3(ctx context.Context, userID int, profileID, deviceID string, file *models.MediaFile, libraryID int) (index int, saved bool, err error) {
 	if file == nil || len(file.AudioTracks) == 0 || h.StoreProvider == nil {
 		return 0, false, nil
 	}
@@ -7318,7 +7318,7 @@ func (h *PlaybackHandler) preferredAudioTrackIndexV3(ctx context.Context, userID
 	rc := settingsresolve.Context{
 		ProfileID:  profileID,
 		DeviceID:   deviceID,
-		LibraryIDs: []int{file.MediaFolderID},
+		LibraryIDs: []int{libraryID},
 	}
 	if contentID != "" {
 		rc.SeriesIDs = []string{contentID}

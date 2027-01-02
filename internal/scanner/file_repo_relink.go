@@ -45,6 +45,17 @@ const movedFileFence = `
 		  AND episode_id IS NOT DISTINCT FROM $31
 		  AND extra_id IS NULL`
 
+// sharedAfterMoveTo keeps, for a file moved to path, a text SQL expression, the
+// claims of the libraries whose folders contain it. Every write of file_path
+// must apply it, or viewers of the folder the file left could still open it.
+func sharedAfterMoveTo(path string) string {
+	return `shared_library_ids = ARRAY(
+			SELECT DISTINCT p.media_folder_id FROM media_folder_paths p
+			WHERE p.media_folder_id = ANY(media_files.shared_library_ids)
+			  AND p.path NOT IN ('', '.')
+			  AND (` + path + ` = p.path OR starts_with(` + path + `, rtrim(p.path, '/') || '/')))`
+}
+
 // movedFileArgs returns the arguments for a relink write: identityArgs, the
 // new path ($25), and the fence ($26 to $31).
 func movedFileArgs(moved *scanStateFile, mf models.MediaFile) ([]any, error) {
@@ -88,6 +99,7 @@ func (r *FileRepository) RelinkMovedFile(ctx context.Context, moved *scanStateFi
 	// dropped every one before.
 	tag, err := r.pool.Exec(ctx, `UPDATE media_files SET `+identityAssignments+`,
 		file_path = $25,
+		`+sharedAfterMoveTo("$25::text")+`,
 		missing_since = NULL,
 		marker_thumbnails = CASE WHEN marker_thumbnails = $32::jsonb THEN $33::jsonb ELSE '[]'::jsonb END,
 		updated_at = NOW()
@@ -289,6 +301,7 @@ func moveRowToTitle(ctx context.Context, tx pgx.Tx, moved *scanStateFile, mf mod
 			episode_number = COALESCE($35::int, $13::int),
 			`+identityVariantColumns+`,
 			file_path = $25,
+			`+sharedAfterMoveTo("$25::text")+`,
 			missing_since = NULL,
 			content_id = $32::text,
 			episode_id = $33::text,

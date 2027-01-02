@@ -70,12 +70,15 @@ const (
 
 // MediaFile represents a row in the media_files table.
 type MediaFile struct {
-	ID                          int
-	ContentID                   string // Sonyflake ID (nullable until matched)
-	EpisodeID                   string // FK to episodes.content_id (nullable)
-	ExtraID                     string // FK to media_extras.content_id (nullable); set only for local extras files, which keep ContentID/EpisodeID empty
-	SeasonNumber                int    // parsed from filename (nullable)
-	EpisodeNumber               int    // parsed from filename (nullable)
+	ID            int
+	ContentID     string // Sonyflake ID (nullable until matched)
+	EpisodeID     string // FK to episodes.content_id (nullable)
+	ExtraID       string // FK to media_extras.content_id (nullable); set only for local extras files, which keep ContentID/EpisodeID empty
+	SeasonNumber  int    // parsed from filename (nullable)
+	EpisodeNumber int    // parsed from filename (nullable)
+	// SharedLibraryIDs are the other libraries that scanned this file, when
+	// library folders overlap. MediaFolderID is the last one to scan it.
+	SharedLibraryIDs            []int
 	MediaFolderID               int
 	VirtualOwnerInstallationID  int  // owner for zero-storage virtual files; zero for local files
 	VirtualOwnerInstallationSet bool // distinguishes legacy virtual owner 0 from local NULL

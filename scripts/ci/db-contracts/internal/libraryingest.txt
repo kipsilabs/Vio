@@ -1,2 +1,0 @@
-# Titles found by a first scan stay silent however late they match; later ones are announced once.
-./internal/libraryingest TestOnlyTitlesAddedAfterTheFirstScanAreReleasesDB

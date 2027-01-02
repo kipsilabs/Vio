@@ -54,7 +54,7 @@ func TestPreferredAudioTrackIndexScopesMovieByContentID(t *testing.T) {
 		},
 	}
 
-	index, _, err := handler.preferredAudioTrackIndexV3(context.Background(), 1, "profile-1", "device-1", file)
+	index, _, err := handler.preferredAudioTrackIndexV3(context.Background(), 1, "profile-1", "device-1", file, file.MediaFolderID)
 	if err != nil {
 		t.Fatalf("preferredAudioTrackIndexV3: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestPreferredAudioTrackIndexUsesBackfilledLanguages(t *testing.T) {
 	if backfilled[1].Language != "en" {
 		t.Fatalf("backfilled language = %q, want en", backfilled[1].Language)
 	}
-	index, _, err := handler.preferredAudioTrackIndexV3(context.Background(), 1, "profile-1", "", file)
+	index, _, err := handler.preferredAudioTrackIndexV3(context.Background(), 1, "profile-1", "", file, file.MediaFolderID)
 	if err != nil {
 		t.Fatalf("preferredAudioTrackIndexV3: %v", err)
 	}

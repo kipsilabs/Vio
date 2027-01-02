@@ -2174,3 +2174,13 @@
 
 # Reporting a phase of a scan does not write it to the database at once.
 ./internal/scanqueue TestScanProgressIsStoredByTheClockDB
+./internal/audiobooks TestABSIssuesInOverlappingLibrariesDB
+./internal/catalog TestDropExcludedSharedFilesNeedsProofDB
+./internal/catalog TestFramePosterSkipsPartlySharedMovieDB
+./internal/catalog TestSharedFilesCountForTheSharingLibraryDB
+./internal/notifications TestScopedReleaseInOverlappingLibraryDB
+./internal/scanner TestClearedLinksLeaveSharingLibrariesDB
+./internal/scanner TestEbookMoveOutOfSharingLibraryDB
+./internal/scanner TestOverlappingLibrariesDropGoneTitlesDB
+./internal/scanner TestOverlappingLibrariesKeepSharedFilesPlayableDB
+./internal/scanner TestOverlappingLibraryKeepsFileItsOwnerIgnoresDB
