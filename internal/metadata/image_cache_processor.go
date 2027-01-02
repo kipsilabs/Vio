@@ -1118,7 +1118,7 @@ func (p *ImageCacheProcessor) runUntilIdle(ctx context.Context, workerID string,
 	if discover && !p.enabled.Load() {
 		return total, ErrImageCachingDisabled
 	}
-	// The backlog counts every queued job; with caching off this run touches
+	// The backlog counts due and running jobs; with caching off this run touches
 	// none of them, so it reports no denominator.
 	if p.enabled.Load() {
 		total.Backlog = p.sampleBacklog(ctx)

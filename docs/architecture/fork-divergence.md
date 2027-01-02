@@ -496,3 +496,9 @@ deferrals). Git history preserves the earlier text.
 
 - Merged upstream `Silo-Server/silo-server` main `1f43696fd2` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork mediaprobe shape.
 - Adopted #7601 in fork shape: Dolby Atmos and HE-AAC detection now reads the audio frames in the container probe fastpath (`container_aac.go`, AC-3/E-AC-3 frame parsing, Matroska/MP4 wiring) instead of falling back to FFprobe, with the upstream mediaprobe and scanner parity tests.
+
+## 2027-01-02 upstream merge 592fda18e1
+
+- Merged upstream `Silo-Server/silo-server` main `592fda18e1` into `edge` with a real merge commit, keeping edge at upstream ancestry parity and the fork metadata/TV shapes.
+- Adopted #7579 in fork shape: artwork image-cache queue metrics now count only due and running jobs instead of waiting jobs, with updated workmetrics rules/docs/tests. Kept the fork processor without the absent upstream `storageHeld` guard and recorded that prerequisite in the follow-up note.
+- Deferred #7557 admin channel-collection ordering to the sync contract/web/TV slice: it changes sync-owned OpenAPI/fixtures/operations/schema and locale catalogs plus admin TV web UI, and needs coordinated client work. Kept fork files across that surface rather than silently dropping the feature.
